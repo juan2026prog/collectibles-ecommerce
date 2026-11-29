@@ -9,6 +9,10 @@ import {
   sanitizeStoredRecipients,
   STABLE_ADMIN_EMAIL,
 } from "../_shared/email-guard.ts";
+import {
+  mintOneSignalIdentityJwt,
+  checkIdentityTokenRateLimit,
+} from "../_shared/onesignal-identity.ts";
 
 declare const Deno: any;
 
@@ -3362,7 +3366,85 @@ serve(async (req: Request) => {
       }
     }
 
-    // 5D. SERVER-VERIFIED DEVICE REGISTRATION & UNREGISTRATION (Prevents cross-user subscription hijacking)
+    // 5D. ONESIGNAL TOKEN IDENTITY VERIFICATION (Authenticated User Only — ES256 JWT)
+    if (event_type === 'get_onesignal_identity_token') {
+      if (!authUserId || isSystemCaller) {
+        return new Response(
+          JSON.stringify({ error: 'Authenticated user session required' }),
+          { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
+        );
+      }
+
+      // Reject any client attempt to mint a token for a different external_id / user_id
+      const requestedExternalId =
+        typeof body.external_id === 'string' ? body.external_id.trim() :
+        typeof body.user_id === 'string' ? body.user_id.trim() : '';
+      if (requestedExternalId && requestedExternalId !== authUserId) {
+        return new Response(
+          JSON.stringify({ error: 'Forbidden: cannot mint identity token for another user' }),
+          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
+        );
+      }
+
+      const rateCheck = checkIdentityTokenRateLimit(authUserId);
+      if (!rateCheck.allowed) {
+        return new Response(
+          JSON.stringify({ error: 'Too many identity token requests. Try again shortly.' }),
+          {
+            status: 429,
+            headers: {
+              ...corsHeaders,
+              'Content-Type': 'application/json',
+              'Cache-Control': 'no-store',
+              'Retry-After': String(rateCheck.retryAfterSeconds),
+            },
+          }
+        );
+      }
+
+      const identityPrivateKey = Deno.env.get('ONESIGNAL_IDENTITY_VERIFICATION_KEY') || '';
+      if (!ONESIGNAL_APP_ID || !identityPrivateKey.trim()) {
+        return new Response(
+          JSON.stringify({ error: 'OneSignal identity verification key is not configured on the server.' }),
+          { status: 503, headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
+        );
+      }
+
+      try {
+        const minted = await mintOneSignalIdentityJwt({
+          appId: ONESIGNAL_APP_ID,
+          externalId: authUserId,
+          privateKeyPem: identityPrivateKey,
+          ttlSeconds: 1800,
+        });
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            token: minted.token,
+            external_id: authUserId,
+            expires_at: minted.expiresAt,
+            ttl_seconds: minted.ttlSeconds,
+          }),
+          {
+            status: 200,
+            headers: {
+              ...corsHeaders,
+              'Content-Type': 'application/json',
+              'Cache-Control': 'no-store',
+            },
+          }
+        );
+      } catch (signErr: any) {
+        console.error('[OneSignal Identity JWT] Signing error');
+        return new Response(
+          JSON.stringify({ error: signErr?.message || 'Failed to mint OneSignal identity token' }),
+          { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
+        );
+      }
+    }
+
+    // 5E. SERVER-VERIFIED DEVICE REGISTRATION & UNREGISTRATION (Prevents cross-user subscription hijacking)
     if (event_type === 'register_device') {
       if (!authUserId) {
         return new Response(JSON.stringify({ error: 'Authentication required' }), { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });

@@ -84,6 +84,80 @@ let lastInitError: string | null = null;
 let listenersInitialized = false;
 let activeExternalUserId: string | null = null;
 let authQueue: Promise<unknown> = Promise.resolve();
+let identityTokenCache: { userId: string; token: string; expiresAtMs: number } | null = null;
+let pendingTokenFetch: { userId: string; promise: Promise<string | null> } | null = null;
+
+/**
+ * Fetches and caches a short-lived ES256 OneSignal Identity Verification JWT
+ * from the authenticated backend endpoint. Automatically renews 2 minutes before expiry.
+ * Never falls back to client-side signing or unauthenticated tokens.
+ */
+export async function fetchOneSignalIdentityToken(
+  userId: string,
+  options?: { forceRefresh?: boolean }
+): Promise<string | null> {
+  if (!userId) return null;
+
+  const nowMs = Date.now();
+  if (
+    !options?.forceRefresh &&
+    identityTokenCache &&
+    identityTokenCache.userId === userId &&
+    nowMs < identityTokenCache.expiresAtMs - 120_000
+  ) {
+    return identityTokenCache.token;
+  }
+
+  if (!options?.forceRefresh && pendingTokenFetch && pendingTokenFetch.userId === userId) {
+    return pendingTokenFetch.promise;
+  }
+
+  const fetchPromise = (async (): Promise<string | null> => {
+    try {
+      const { data, error } = await supabase.functions.invoke('notification-dispatcher', {
+        body: { event_type: 'get_onesignal_identity_token' },
+      });
+
+      if (error || !data?.token || typeof data.token !== 'string') {
+        console.warn('[OneSignal] Failed to obtain signed identity token');
+        return null;
+      }
+
+      if (data.external_id && data.external_id !== userId) {
+        console.warn('[OneSignal] Identity token external_id mismatch rejected');
+        return null;
+      }
+
+      const parts = data.token.split('.');
+      if (parts.length !== 3) {
+        console.warn('[OneSignal] Malformed identity JWT rejected');
+        return null;
+      }
+
+      const expiresAtMs =
+        typeof data.expires_at === 'number'
+          ? data.expires_at * 1000
+          : Date.now() + 1800_000;
+
+      identityTokenCache = {
+        userId,
+        token: data.token,
+        expiresAtMs,
+      };
+      return data.token;
+    } catch {
+      console.warn('[OneSignal] Exception requesting identity token');
+      return null;
+    } finally {
+      if (pendingTokenFetch?.userId === userId) {
+        pendingTokenFetch = null;
+      }
+    }
+  })();
+
+  pendingTokenFetch = { userId, promise: fetchPromise };
+  return fetchPromise;
+}
 
 function enqueueAuthOp<T>(fn: () => Promise<T>): Promise<T> {
   const next = authQueue.then(fn, fn);
@@ -439,6 +513,8 @@ export async function loginOneSignalUser(userId: string): Promise<boolean> {
       if (!initialized || !sdk) return false;
 
       if (activeExternalUserId && activeExternalUserId !== userId) {
+        identityTokenCache = null;
+        pendingTokenFetch = null;
         const subId = sdk.User?.PushSubscription?.id || null;
         if (subId) {
           await syncDeviceToDatabase(activeExternalUserId, subId, false);
@@ -450,7 +526,13 @@ export async function loginOneSignalUser(userId: string): Promise<boolean> {
         }
       }
 
-      await sdk.login(userId);
+      const jwtToken = await fetchOneSignalIdentityToken(userId);
+      if (!jwtToken) {
+        // Fail-closed: never fall back to unverified login(userId) without JWT
+        return false;
+      }
+
+      await sdk.login(userId, jwtToken);
       activeExternalUserId = userId;
 
       const subId = sdk.User?.PushSubscription?.id || null;
@@ -471,6 +553,8 @@ export async function logoutOneSignalUser(previousUserId?: string | null): Promi
   return enqueueAuthOp(async () => {
     const sdk = getActiveSDK();
     const targetPrevUser = previousUserId || activeExternalUserId;
+    identityTokenCache = null;
+    pendingTokenFetch = null;
     try {
       const currentSubId = sdk?.User?.PushSubscription?.id || null;
       if (targetPrevUser && currentSubId) {
@@ -710,10 +794,23 @@ export async function requestAndRegisterPush(
       };
     }
 
-    await enqueueAuthOp(async () => {
-      await sdk.login(userId);
+    const loginOk = await enqueueAuthOp(async () => {
+      const jwtToken = await fetchOneSignalIdentityToken(userId);
+      if (!jwtToken) {
+        return false;
+      }
+      await sdk.login(userId, jwtToken);
       activeExternalUserId = userId;
+      return true;
     });
+
+    if (!loginOk) {
+      return {
+        success: false,
+        state: 'error',
+        error: 'No se pudo verificar la identidad del usuario para notificaciones privadas.',
+      };
+    }
 
     if (sdk.User?.PushSubscription?.optIn) {
       await sdk.User.PushSubscription.optIn();
@@ -1013,6 +1110,8 @@ export function __resetOneSignalStateForTests(): void {
   lastInitError = null;
   listenersInitialized = false;
   activeExternalUserId = null;
+  identityTokenCache = null;
+  pendingTokenFetch = null;
   authQueue = Promise.resolve();
 }
 

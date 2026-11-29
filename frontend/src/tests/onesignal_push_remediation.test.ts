@@ -192,7 +192,18 @@ describe('OneSignal SDK v16 Initialization, Permissions, and Sync', () => {
     setMockNavigator('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0 Safari/537.36');
     installPushGlobals('default');
     mockUpsert.mockResolvedValue({ error: null });
-    mockInvoke.mockResolvedValue({ data: { success: true, ownership_verified: true }, error: null });
+    mockInvoke.mockImplementation(async (_fn: string, opts: any) => {
+      if (opts?.body?.event_type === 'get_onesignal_identity_token') {
+        return {
+          data: {
+            token: 'hdr.pld.sig',
+            expires_at: Math.floor(Date.now() / 1000) + 1800,
+          },
+          error: null,
+        };
+      }
+      return { data: { success: true, ownership_verified: true }, error: null };
+    });
     mockUpdateEq.mockResolvedValue({ error: null });
     mockSelectEq.mockResolvedValue({ data: [], error: null });
     mockGetSession.mockResolvedValue({ data: { session: null } });
@@ -272,7 +283,12 @@ describe('OneSignal SDK v16 Initialization, Permissions, and Sync', () => {
       (window as any).Notification.permission = 'granted';
       return 'granted';
     });
-    mockInvoke.mockResolvedValueOnce({ data: null, error: { message: 'Forbidden: cross-user ownership rejected' } });
+    mockInvoke.mockImplementation(async (_fn: string, opts: any) => {
+      if (opts?.body?.event_type === 'get_onesignal_identity_token') {
+        return { data: { token: 'hdr.pld.sig', expires_at: Math.floor(Date.now() / 1000) + 1800 }, error: null };
+      }
+      return { data: null, error: { message: 'Forbidden: cross-user ownership rejected' } };
+    });
 
     const sdk = createMockOneSignal({ permission: true, subId: 'sub-fail-1', optedIn: true });
     const regPromise = requestAndRegisterPush('user-1');
@@ -296,11 +312,11 @@ describe('OneSignal SDK v16 Initialization, Permissions, and Sync', () => {
     await pInit;
 
     await loginOneSignalUser('user-A');
-    expect(sdk.login).toHaveBeenCalledWith('user-A');
+    expect(sdk.login).toHaveBeenCalledWith('user-A', 'hdr.pld.sig');
 
     await loginOneSignalUser('user-B');
     expect(sdk.logout).toHaveBeenCalledTimes(1);
-    expect(sdk.login).toHaveBeenCalledWith('user-B');
+    expect(sdk.login).toHaveBeenCalledWith('user-B', 'hdr.pld.sig');
 
     await logoutOneSignalUser('user-B');
     expect(sdk.logout).toHaveBeenCalledTimes(2);
