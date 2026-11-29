@@ -2,7 +2,7 @@ export const CANONICAL_SITE_ORIGIN = 'https://collectibles.com.uy';
 export const WWW_SITE_ORIGIN = 'https://www.collectibles.com.uy';
 export const VERCEL_FALLBACK_ORIGIN = 'https://collectibles-ecommerce.vercel.app';
 
-const PROD_ONESIGNAL_APP_ID = '00a0c8cc-6b24-4ad1-9503-2e329ee5c566';
+const PROD_ONESIGNAL_APP_ID = '31d7552d-3914-4da9-893d-1d7a956549c0';
 
 function getEnvVar(key: string): string {
   try {
@@ -50,7 +50,7 @@ export type OneSignalOriginDecision = {
 /**
  * Evaluates whether OneSignal Web Push is authorized to initialize on the current origin.
  * Security invariants:
- * - Production App ID (`00a0c8cc-6b24-4ad1-9503-2e329ee5c566`) ONLY runs on `https://collectibles.com.uy`.
+ * - Production App ID (`31d7552d-3914-4da9-893d-1d7a956549c0`) ONLY runs on `https://collectibles.com.uy`.
  * - `www.collectibles.com.uy` must redirect to `https://collectibles.com.uy` before initiating a subscription.
  * - `collectibles.uy`, `*.collectibles.uy`, `*.vercel.app` (including `collectibles-ecommerce.vercel.app` & previews),
  *   and external domains are strictly blocked from initializing the production App ID.

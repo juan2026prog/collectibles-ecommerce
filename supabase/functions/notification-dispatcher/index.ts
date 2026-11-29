@@ -366,7 +366,7 @@ serve(async (req: Request) => {
     // ════════════════════════════════════════════════════════════════════════
     // 2. LOAD PROVIDER SECRETS & CONFIGURATION
     // ════════════════════════════════════════════════════════════════════════
-    const ONESIGNAL_APP_ID = Deno.env.get('ONESIGNAL_APP_ID') || '00a0c8cc-6b24-4ad1-9503-2e329ee5c566';
+    const ONESIGNAL_APP_ID = (Deno.env.get('ONESIGNAL_APP_ID') || '').trim();
     const ONESIGNAL_REST_API_KEY = Deno.env.get('ONESIGNAL_REST_API_KEY') || '';
 
     const { data: waSettings } = await supabaseAdmin

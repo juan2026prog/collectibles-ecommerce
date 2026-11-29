@@ -66,7 +66,7 @@ describe('OneSignal ES256 Token Identity Verification (Backend Signer)', () => {
 
     const nowSec = 1_700_000_000;
     const result = await mintOneSignalIdentityJwt({
-      appId: '00a0c8cc-6b24-4ad1-9503-2e329ee5c566',
+      appId: '31d7552d-3914-4da9-893d-1d7a956549c0',
       externalId: 'user-uuid-abc',
       privateKeyPem: pem,
       ttlSeconds: 1800,
@@ -80,7 +80,7 @@ describe('OneSignal ES256 Token Identity Verification (Backend Signer)', () => {
     const payload = JSON.parse(new TextDecoder().decode(base64UrlToUint8Array(parts[1])));
     expect(header).toEqual({ alg: 'ES256', typ: 'JWT' });
     expect(payload).toEqual({
-      iss: '00a0c8cc-6b24-4ad1-9503-2e329ee5c566',
+      iss: '31d7552d-3914-4da9-893d-1d7a956549c0',
       iat: nowSec,
       exp: nowSec + 1800,
       identity: { external_id: 'user-uuid-abc' },

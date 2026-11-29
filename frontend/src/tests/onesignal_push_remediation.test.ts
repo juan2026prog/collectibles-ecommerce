@@ -146,7 +146,7 @@ describe('OneSignal Origin Security Policy', () => {
     });
     expect(res.allowed).toBe(true);
     expect(res.reason).toBe('canonical_production');
-    expect(res.appId).toBe('00a0c8cc-6b24-4ad1-9503-2e329ee5c566');
+    expect(res.appId).toBe('31d7552d-3914-4da9-893d-1d7a956549c0');
   });
 
   it('requires redirect from www.collectibles.com.uy to canonical origin', () => {
