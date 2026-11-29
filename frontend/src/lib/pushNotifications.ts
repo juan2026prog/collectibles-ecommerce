@@ -322,34 +322,137 @@ function setStoredAppIdForMigration(targetAppId: string): void {
   }
 }
 
+function extractAppIdFromScriptUrl(scriptUrl: string): string | null {
+  try {
+    const parsed = new URL(scriptUrl, 'https://collectibles.com.uy');
+    const appIdParam = parsed.searchParams.get('appId');
+    return appIdParam ? appIdParam.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function isOneSignalServiceWorkerUrl(scriptUrl: string): boolean {
+  if (!scriptUrl) return false;
+  return (
+    scriptUrl.includes('OneSignalSDKWorker.js') ||
+    scriptUrl.includes('OneSignalSDKUpdaterWorker.js')
+  );
+}
+
+async function readOneSignalIndexedDbAppId(): Promise<string | null> {
+  try {
+    if (typeof indexedDB === 'undefined') return null;
+    if (typeof indexedDB.databases === 'function') {
+      const dbs = await Promise.race([
+        indexedDB.databases(),
+        new Promise<IDBDatabaseInfo[]>((r) => setTimeout(() => r([]), 800)),
+      ]);
+      if (!dbs.some((d) => d.name === 'ONE_SIGNAL_SDK_DB')) {
+        return null;
+      }
+    } else {
+      return null;
+    }
+
+    return await Promise.race([
+      new Promise<string | null>((resolve) => {
+        try {
+          const req = indexedDB.open('ONE_SIGNAL_SDK_DB');
+          req.onerror = () => resolve(null);
+          req.onblocked = () => resolve(null);
+          req.onsuccess = () => {
+            try {
+              const db = req.result;
+              if (!db.objectStoreNames.contains('Ids')) {
+                db.close();
+                resolve(null);
+                return;
+              }
+              const tx = db.transaction('Ids', 'readonly');
+              const store = tx.objectStore('Ids');
+              const getReq = store.get('appId');
+              getReq.onsuccess = () => {
+                const val = getReq.result;
+                const found = typeof val === 'string' ? val : val?.value || val?.id || null;
+                db.close();
+                resolve(found ? String(found).trim() : null);
+              };
+              getReq.onerror = () => {
+                db.close();
+                resolve(null);
+              };
+            } catch {
+              resolve(null);
+            }
+          };
+        } catch {
+          resolve(null);
+        }
+      }),
+      new Promise<null>((r) => setTimeout(() => r(null), 1000)),
+    ]);
+  } catch {
+    return null;
+  }
+}
+
 async function ensureCleanAppIdMigration(targetAppId: string): Promise<void> {
   try {
     const previousAppId = getStoredAppIdForMigration();
-    if (previousAppId && previousAppId !== targetAppId) {
-      // Unsubscribe any stale PushManager subscription bound to the previous OneSignal App ID's VAPID key
-      try {
-        const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
-        if (sw && typeof sw.getRegistrations === 'function') {
-          const regs = await Promise.race([
-            sw.getRegistrations(),
-            new Promise<readonly ServiceWorkerRegistration[]>((r) => setTimeout(() => r([]), 1500)),
-          ]);
-          for (const reg of regs) {
+    const dbAppId = await readOneSignalIndexedDbAppId();
+    const hasAppIdMismatch =
+      (Boolean(previousAppId) && previousAppId !== targetAppId) ||
+      (Boolean(dbAppId) && dbAppId !== targetAppId);
+
+    try {
+      const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
+      if (sw && typeof sw.getRegistrations === 'function') {
+        const regs = await Promise.race([
+          sw.getRegistrations(),
+          new Promise<readonly ServiceWorkerRegistration[]>((r) => setTimeout(() => r([]), 1500)),
+        ]);
+
+        for (const reg of regs) {
+          const scriptUrls = [
+            reg.active?.scriptURL || '',
+            reg.waiting?.scriptURL || '',
+            reg.installing?.scriptURL || '',
+          ].filter(Boolean);
+
+          // Never touch non-OneSignal PWA Service Workers
+          if (!scriptUrls.some(isOneSignalServiceWorkerUrl)) {
+            continue;
+          }
+
+          const scriptAppIds = scriptUrls
+            .map(extractAppIdFromScriptUrl)
+            .filter((id): id is string => Boolean(id));
+          const isLegacyUpdater = scriptUrls.some((u) => u.includes('OneSignalSDKUpdaterWorker.js'));
+          const hasScriptAppIdMismatch = scriptAppIds.some((id) => id !== targetAppId);
+
+          if (isLegacyUpdater || hasScriptAppIdMismatch || hasAppIdMismatch) {
             try {
               const existingSub = await reg.pushManager?.getSubscription?.();
               if (existingSub) {
                 await existingSub.unsubscribe().catch(() => undefined);
               }
             } catch {
-              // ignore individual registration errors
+              // ignore pushManager errors
+            }
+            try {
+              await reg.unregister().catch(() => undefined);
+            } catch {
+              // ignore unregister errors
             }
           }
         }
-      } catch {
-        // ignore SW cleanup errors
       }
+    } catch {
+      // ignore SW cleanup errors
+    }
 
-      // Clear stale OneSignal IndexedDB state from the previous App ID
+    if (hasAppIdMismatch) {
       try {
         if (typeof indexedDB !== 'undefined' && typeof indexedDB.deleteDatabase === 'function') {
           await Promise.race([
@@ -366,6 +469,7 @@ async function ensureCleanAppIdMigration(targetAppId: string): Promise<void> {
         // ignore IndexedDB errors
       }
     }
+
     setStoredAppIdForMigration(targetAppId);
   } catch {
     // ignore storage errors
@@ -374,7 +478,14 @@ async function ensureCleanAppIdMigration(targetAppId: string): Promise<void> {
 
 function waitForOneSignalInitAttempt(appId: string, timeoutMs: number): Promise<boolean> {
   const previousAppId = getStoredAppIdForMigration();
-  if (previousAppId && previousAppId !== appId) {
+  const hasBrowserSwInspection =
+    typeof navigator !== 'undefined' &&
+    typeof navigator.serviceWorker?.getRegistrations === 'function';
+  const needsAsyncInspection =
+    (Boolean(previousAppId) && previousAppId !== appId) ||
+    (!previousAppId && hasBrowserSwInspection);
+
+  if (needsAsyncInspection) {
     return ensureCleanAppIdMigration(appId).then(() => runOneSignalInitAttempt(appId, timeoutMs));
   }
   setStoredAppIdForMigration(appId);
@@ -633,6 +744,45 @@ function setupOneSignalListeners(OneSignal: any) {
   }
 }
 
+async function extractFunctionsInvokeError(error: any, data: any): Promise<string> {
+  if (data && typeof data.error === 'string' && data.error.trim()) {
+    return data.error.trim();
+  }
+  try {
+    const ctx = error?.context;
+    if (ctx && typeof ctx.clone === 'function') {
+      const json = await ctx.clone().json().catch(() => null);
+      if (json && typeof json.error === 'string' && json.error.trim()) {
+        return json.error.trim();
+      }
+      const text = await ctx.clone().text().catch(() => '');
+      if (text && text.trim()) {
+        return text.trim().slice(0, 240);
+      }
+    }
+  } catch {
+    // ignore response parse errors
+  }
+  return error?.message || 'Error desconocido al sincronizar dispositivo con Supabase.';
+}
+
+async function waitForOneSignalExternalId(sdk: any, userId: string, attempts = 6, delayMs = 250): Promise<boolean> {
+  const userObj = sdk?.User;
+  if (!userObj || !('externalId' in userObj)) {
+    return true;
+  }
+  if (userObj.externalId === userId) {
+    return true;
+  }
+  for (let i = 0; i < attempts; i++) {
+    await new Promise((r) => setTimeout(r, delayMs));
+    if (sdk?.User?.externalId === userId) {
+      return true;
+    }
+  }
+  return sdk?.User?.externalId === userId;
+}
+
 export async function syncDeviceToDatabase(
   userId: string,
   subscriptionId: string,
@@ -660,7 +810,8 @@ export async function syncDeviceToDatabase(
     });
 
     if (error || (data && data.error)) {
-      console.error('[OneSignal Server Sync Error]:', error?.message || data?.error);
+      const realError = await extractFunctionsInvokeError(error, data);
+      console.error('[OneSignal Server Sync Error]:', realError);
       if (active) setSyncPendingFlag(subscriptionId, userId);
       return false;
     }
@@ -706,6 +857,11 @@ export async function loginOneSignalUser(userId: string): Promise<boolean> {
       }
 
       await sdk.login(userId, jwtToken);
+      const identityConfirmed = await waitForOneSignalExternalId(sdk, userId);
+      if (!identityConfirmed) {
+        console.warn('[OneSignal] login completed but externalId did not match auth.uid(); skipping register_device');
+        return false;
+      }
       activeExternalUserId = userId;
 
       const subId = sdk.User?.PushSubscription?.id || null;
@@ -1008,6 +1164,10 @@ export async function requestAndRegisterPush(
         return false;
       }
       await sdk.login(userId, jwtToken);
+      const identityConfirmed = await waitForOneSignalExternalId(sdk, userId);
+      if (!identityConfirmed) {
+        return false;
+      }
       activeExternalUserId = userId;
       return true;
     });

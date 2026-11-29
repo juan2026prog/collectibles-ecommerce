@@ -523,12 +523,14 @@ describe('OneSignal SDK v16 Terminal Init Errors (Hotfix)', () => {
       value: {
         getRegistrations: vi.fn().mockResolvedValue([
           {
+            active: { scriptURL: 'https://collectibles.com.uy/OneSignalSDKWorker.js' },
             pushManager: {
               getSubscription: vi.fn().mockResolvedValue({
                 endpoint: 'https://fcm.googleapis.com/fcm/send/old-token',
                 unsubscribe: mockUnsubscribe,
               }),
             },
+            unregister: vi.fn().mockResolvedValue(true),
           },
         ]),
       },
@@ -570,5 +572,88 @@ describe('OneSignal SDK v16 Terminal Init Errors (Hotfix)', () => {
     const status = await getPushStatus();
     expect(status.hasSubscription).toBe(false);
     expect(status.state).toBe('default');
+  });
+
+  it('removes only obsolete OneSignal SWs when collectibles_onesignal_app_id_v1 is null, preserving valid new SW and PWA SW', async () => {
+    window.localStorage.removeItem('collectibles_onesignal_app_id_v1');
+
+    const oldUnsub = vi.fn().mockResolvedValue(true);
+    const oldUnreg = vi.fn().mockResolvedValue(true);
+    const newUnsub = vi.fn().mockResolvedValue(true);
+    const newUnreg = vi.fn().mockResolvedValue(true);
+    const pwaUnsub = vi.fn().mockResolvedValue(true);
+    const pwaUnreg = vi.fn().mockResolvedValue(true);
+
+    Object.defineProperty(window.navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        getRegistrations: vi.fn().mockResolvedValue([
+          {
+            active: { scriptURL: 'https://collectibles.com.uy/OneSignalSDKWorker.js?appId=00a0c8cc-6b24-4ad1-9503-2e329ee5c566' },
+            pushManager: { getSubscription: vi.fn().mockResolvedValue({ endpoint: 'old', unsubscribe: oldUnsub }) },
+            unregister: oldUnreg,
+          },
+          {
+            active: { scriptURL: 'https://collectibles.com.uy/OneSignalSDKWorker.js?appId=31d7552d-3914-4da9-893d-1d7a956549c0' },
+            pushManager: { getSubscription: vi.fn().mockResolvedValue({ endpoint: 'new', unsubscribe: newUnsub }) },
+            unregister: newUnreg,
+          },
+          {
+            active: { scriptURL: 'https://collectibles.com.uy/sw.js' },
+            pushManager: { getSubscription: vi.fn().mockResolvedValue({ endpoint: 'pwa', unsubscribe: pwaUnsub }) },
+            unregister: pwaUnreg,
+          },
+        ]),
+      },
+    });
+
+    const sdk = createMockOneSignal();
+    const pInit = initOneSignalSDK({ timeoutMs: 1000, maxRetries: 0 });
+    await new Promise((r) => setTimeout(r, 20));
+    for (const cb of window.OneSignalDeferred || []) {
+      await cb(sdk);
+    }
+
+    expect(await pInit).toBe(true);
+    expect(oldUnsub).toHaveBeenCalledTimes(1);
+    expect(oldUnreg).toHaveBeenCalledTimes(1);
+    expect(newUnsub).not.toHaveBeenCalled();
+    expect(newUnreg).not.toHaveBeenCalled();
+    expect(pwaUnsub).not.toHaveBeenCalled();
+    expect(pwaUnreg).not.toHaveBeenCalled();
+  });
+
+  it('logs the real Supabase JSON error message on 403 instead of generic invoke error', async () => {
+    installPushGlobals('granted');
+    const sdk = createMockOneSignal({ permission: true, subId: 'sub-403-test', optedIn: true });
+    (sdk.User as any).externalId = 'user-403';
+
+    const pInit = initOneSignalSDK({ timeoutMs: 1000, maxRetries: 0 });
+    await new Promise((r) => setTimeout(r, 15));
+    for (const cb of window.OneSignalDeferred || []) {
+      await cb(sdk);
+    }
+    await pInit;
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mockInvoke.mockImplementation(async (fnName: string, opts: any) => {
+      if (opts?.body?.event_type === 'get_onesignal_identity_token') {
+        return { data: { token: 'a.b.c', external_id: 'user-403', expires_at: Math.floor(Date.now() / 1000) + 1800 }, error: null };
+      }
+      return {
+        data: null,
+        error: {
+          message: 'Edge Function returned a non-2xx status code',
+          context: new Response(JSON.stringify({ error: 'No se pudo verificar la suscripción en OneSignal (HTTP 404).' }), { status: 403 }),
+        },
+      };
+    });
+
+    await loginOneSignalUser('user-403');
+    expect(errSpy).toHaveBeenCalledWith(
+      '[OneSignal Server Sync Error]:',
+      'No se pudo verificar la suscripción en OneSignal (HTTP 404).'
+    );
+    errSpy.mockRestore();
   });
 });
