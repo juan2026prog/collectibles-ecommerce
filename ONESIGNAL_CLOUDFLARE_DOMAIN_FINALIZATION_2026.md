@@ -160,3 +160,38 @@ Se reemplazó el registro directo desde cliente y el trigger permisivo de la ses
 4. **Suscripción en dispositivo real:** Aceptar permisos push desde `https://collectibles.com.uy` con sesión autenticada y verificar que `user_notification_devices` registra la fila con `ownership_verified = true` y `subscription_origin = 'https://collectibles.com.uy'`.
 5. **Prueba de envío real (`test_notification`):** Ejecutar envío de prueba y confirmar recepción real en el navegador/dispositivo.
 6. **Cierre final:** Una vez completados los pasos 1–5, emitir `PRODUCTION_CERTIFIED` y eliminar la rama temporal `fix/onesignal-cloudflare-domain-finalization` si ya no se requiere para rollback.
+
+
+---
+
+## 8. Hotfix OneSignal Producción — Diagnóstico Real y Corrección (29/11/2026)
+
+### 8.1 Diagnóstico de los Errores Observados en Producción
+1. **App ID efectivo verificado en producción:** `00a0c8cc-6b24-4ad1-9503-2e329ee5c566` (confirmado en [onesignal.ts](file:///c:/Projects/Collectibles2026/frontend/src/config/onesignal.ts) y en el bundle vivo de `https://collectibles.com.uy`).
+2. **Causa raíz de `Error: Can only be used on: https://collectibles.uy`:**
+   - Al consultar la configuración remota pública de OneSignal (`GET https://api.onesignal.com/sync/00a0c8cc-6b24-4ad1-9503-2e329ee5c566/web`), OneSignal devuelve actualmente:
+     - `features.restrict_origin.enable = true`
+     - `config.siteInfo.origin = "https://collectibles.uy"`
+     - `config.origin = "https://collectibles.uy"`
+     - `config.prompts.slidedown.autoPrompt = true`
+     - `config.welcomeNotification.url = "https://collectibles.com.uy"`
+   - Aunque `welcomeNotification.url` fue actualizado a `https://collectibles.com.uy`, el **Site URL** de la app en OneSignal Dashboard sigue apuntando a `https://collectibles.uy`, por lo que el SDK v16 rechaza `OneSignal.init()` en `https://collectibles.com.uy`.
+3. **Causa raíz de `Error: SDK already initialized`:**
+   - En [pushNotifications.ts](file:///c:/Projects/Collectibles2026/frontend/src/lib/pushNotifications.ts), `initOneSignalSDK()` tenía `maxRetries = 1` y liberaba `sdkInitPromise = null` al fallar `OneSignal.init()`.
+   - OneSignal Web SDK v16 consume su ciclo único de inicialización en el documento al invocar `OneSignal.init()`, incluso cuando rechaza por restricción de origen. El reintento automático (`350 ms` después) y las llamadas posteriores desde `AuthContext` (`INITIAL_SESSION`, `SIGNED_IN`, `TOKEN_REFRESHED`) volvían a invocar `OneSignal.init()`, disparando `Error: SDK already initialized`.
+
+### 8.2 Correcciones Implementadas (commit `680454b3`)
+- **[pushNotifications.ts](file:///c:/Projects/Collectibles2026/frontend/src/lib/pushNotifications.ts):**
+  - Se incorporó `oneSignalInitConsumed` (marcado justo antes de `OneSignal.init()`) y `terminalInitError` para separar errores recuperables (fallo de red/timeout previo a invocar `OneSignal.init`) de errores terminales (`Can only be used on: ...`, `SDK already initialized`, `invalid app id` o cualquier rechazo posterior a invocar `OneSignal.init()`).
+  - Garantía estricta de **una única invocación de `OneSignal.init()` por documento**, sin reintentos ni callbacks diferidos duplicados tras errores terminales.
+- **[AuthContext.tsx](file:///c:/Projects/Collectibles2026/frontend/src/contexts/AuthContext.tsx):**
+  - Deduplicación por usuario mediante `oneSignalSyncedUserIdRef` para evitar llamadas redundantes a `loginOneSignalUser` en `TOKEN_REFRESHED` o eventos repetidos de `SIGNED_IN`/`INITIAL_SESSION` para el mismo `user.id`, manteniendo `SIGNED_OUT` limpio y asegurando que ningún fallo de OneSignal bloquee ni interfiera con la autenticación de Supabase.
+- **Tests agregados:**
+  - [onesignal_push_remediation.test.ts](file:///c:/Projects/Collectibles2026/frontend/src/tests/onesignal_push_remediation.test.ts): reproducción exacta de `Error: Can only be used on: https://collectibles.uy` y `Error: SDK already initialized`, verificando `sdk.init` llamado `1` sola vez y `0` callbacks diferidos duplicados.
+  - [onesignal_auth_resilience.test.tsx](file:///c:/Projects/Collectibles2026/frontend/src/tests/onesignal_auth_resilience.test.tsx): verificación de `INITIAL_SESSION`, `SIGNED_IN`, `TOKEN_REFRESHED` y `SIGNED_OUT` con fallos simulados de OneSignal sin afectar la sesión de Supabase.
+- **Validación técnica:** `5/5` archivos (`37/37` tests Vitest `PASS`) y `npm run build` (`tsc --noEmit` + `vite build`) `PASS` (`BUILD_EXIT=0`).
+
+### 8.3 Acción Manual Obligatoria en OneSignal Dashboard
+Para que `https://collectibles.com.uy` quede habilitado en el SDK sin error de origen, actualizar en **OneSignal Dashboard** (*App `00a0c8cc-6b24-4ad1-9503-2e329ee5c566` > Settings > Web Push / All Browsers*):
+- Cambiar **Site URL** de `https://collectibles.uy` a `https://collectibles.com.uy` (verificando luego `https://api.onesignal.com/sync/00a0c8cc-6b24-4ad1-9503-2e329ee5c566/web` → `"origin": "https://collectibles.com.uy"`).
+- Desactivar el **Slidedown autoPrompt** duplicado en Dashboard si se desea usar únicamente el flujo controlado de la aplicación.
