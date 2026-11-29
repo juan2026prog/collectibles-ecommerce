@@ -394,53 +394,35 @@ export async function syncDeviceToDatabase(
 ): Promise<boolean> {
   if (!userId || !subscriptionId) return false;
 
-  const nowIso = new Date().toISOString();
   const origin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : null;
   const platform = getMobilePlatform();
 
-  const fullPayload: Record<string, any> = {
-    user_id: userId,
-    vendor_id: vendorId,
-    provider: 'onesignal',
-    provider_subscription_id: subscriptionId,
-    device_name: getDeviceName(),
-    user_agent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
-    platform,
-    subscription_origin: origin,
-    active,
-    last_seen_at: nowIso,
-    updated_at: nowIso,
-  };
-
   try {
-    let { error } = await supabase
-      .from('user_notification_devices')
-      .upsert(fullPayload, {
-        onConflict: 'user_id,provider_subscription_id',
-      });
+    const eventType = active ? 'register_device' : 'unregister_device';
+    const { data, error } = await supabase.functions.invoke('notification-dispatcher', {
+      body: {
+        event_type: eventType,
+        subscription_id: subscriptionId,
+        vendor_id: vendorId,
+        device_name: getDeviceName(),
+        user_agent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
+        platform,
+        subscription_origin: origin,
+        active,
+      },
+    });
 
-    // Backward-compatible fallback if migration adding platform/subscription_origin/updated_at is pending
-    if (error && /column .* does not exist/i.test(error.message || '')) {
-      const { platform: _p, subscription_origin: _o, updated_at: _u, ...legacyPayload } = fullPayload;
-      const retry = await supabase
-        .from('user_notification_devices')
-        .upsert(legacyPayload, {
-          onConflict: 'user_id,provider_subscription_id',
-        });
-      error = retry.error;
-    }
-
-    if (error) {
-      console.error('[OneSignal DB Sync Error]:', error.message);
-      setSyncPendingFlag(subscriptionId, userId);
+    if (error || (data && data.error)) {
+      console.error('[OneSignal Server Sync Error]:', error?.message || data?.error);
+      if (active) setSyncPendingFlag(subscriptionId, userId);
       return false;
     }
 
     setSyncPendingFlag(null, null);
     return true;
   } catch (err: any) {
-    console.error('[OneSignal DB Sync Exception]:', err?.message || err);
-    setSyncPendingFlag(subscriptionId, userId);
+    console.error('[OneSignal Server Sync Exception]:', err?.message || err);
+    if (active) setSyncPendingFlag(subscriptionId, userId);
     return false;
   }
 }
@@ -791,14 +773,8 @@ export async function unregisterCurrentDevice(userId: string): Promise<boolean> 
     }
 
     if (currentSubscriptionId && userId) {
-      const { error } = await supabase
-        .from('user_notification_devices')
-        .update({ active: false, last_seen_at: new Date().toISOString() })
-        .eq('user_id', userId)
-        .eq('provider_subscription_id', currentSubscriptionId);
-
-      if (error) {
-        console.error('[Deactivate Current Device DB Error]:', error.message);
+      const deactivated = await syncDeviceToDatabase(userId, currentSubscriptionId, false);
+      if (!deactivated) {
         return false;
       }
     }

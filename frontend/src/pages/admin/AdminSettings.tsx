@@ -488,10 +488,17 @@ export default function AdminSettings() {
   const [userDevices, setUserDevices] = useState<DeviceSubscriptionRecord[]>([]);
   const [pushStatus, setPushStatus] = useState<PushStatusInfo>({
     state: 'default',
+    browserPermission: 'default',
     isIOSNonStandalone: false,
     subscriptionId: null,
+    hasSubscription: false,
     optedIn: false,
+    syncPending: false,
+    initError: null,
     appIdConfigured: true,
+    originAllowed: true,
+    originReason: 'canonical_production',
+    canonicalRedirectUrl: null,
   });
 
   const loadPushState = async () => {
