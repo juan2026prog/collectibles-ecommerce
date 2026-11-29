@@ -26,9 +26,13 @@ import { useAuth } from '../../contexts/AuthContext';
 import {
   requestAndRegisterPush,
   unregisterCurrentDevice,
+  deactivateDeviceById,
   getPushStatus,
+  getUserDevices,
   type PushStatusInfo,
+  type DeviceSubscriptionRecord,
 } from '../../lib/pushNotifications';
+import { MobilePushSetup } from './MobilePushSetup';
 import type { NotificationRoleScope, UserNotificationItem } from './NotificationBell';
 
 interface NotificationCenterPanelProps {
@@ -193,12 +197,22 @@ export function NotificationCenterPanel({
   // Push device state
   const [pushStatus, setPushStatus] = useState<PushStatusInfo>({
     state: 'default',
+    browserPermission: 'default',
     isIOSNonStandalone: false,
     subscriptionId: null,
+    hasSubscription: false,
     optedIn: false,
+    syncPending: false,
+    initError: null,
     appIdConfigured: true,
+    originAllowed: true,
+    originReason: 'canonical_production',
+    canonicalRedirectUrl: null,
   });
   const [registeringPush, setRegisteringPush] = useState(false);
+  const [sendingTestPush, setSendingTestPush] = useState(false);
+  const [userDevices, setUserDevices] = useState<DeviceSubscriptionRecord[]>([]);
+  const [pushActionMsg, setPushActionMsg] = useState<string | null>(null);
 
   const loadActivity = useCallback(async () => {
     if (!user) return;
@@ -258,8 +272,12 @@ export function NotificationCenterPanel({
   const loadPreferences = useCallback(async () => {
     if (!user || !showPreferences) return;
     try {
-      const status = await getPushStatus();
+      const [status, devs] = await Promise.all([
+        getPushStatus(),
+        getUserDevices(user.id),
+      ]);
       setPushStatus(status);
+      setUserDevices(devs);
 
       const { data } = await supabase
         .from('notification_preferences')
@@ -341,19 +359,64 @@ export function NotificationCenterPanel({
   const handleTogglePushDevice = async () => {
     if (!user) return;
     setRegisteringPush(true);
+    setPushActionMsg(null);
     try {
       if (pushStatus.state === 'granted') {
         await unregisterCurrentDevice(user.id);
+        setPushActionMsg('Notificaciones desactivadas en este dispositivo.');
       } else {
-        await requestAndRegisterPush(
+        const res = await requestAndRegisterPush(
           user.id,
           roleScope === 'vendor' ? user.id : null
         );
+        if (!res.success && res.error) {
+          setPushActionMsg(res.error);
+        } else if (res.success) {
+          setPushActionMsg('Dispositivo activado correctamente.');
+        }
       }
-      const status = await getPushStatus();
+      const [status, devs] = await Promise.all([
+        getPushStatus(),
+        getUserDevices(user.id),
+      ]);
       setPushStatus(status);
+      setUserDevices(devs);
     } finally {
       setRegisteringPush(false);
+    }
+  };
+
+  const handleDeactivateDeviceById = async (deviceId: string) => {
+    if (!user) return;
+    const ok = await deactivateDeviceById(user.id, deviceId);
+    if (ok) {
+      const devs = await getUserDevices(user.id);
+      setUserDevices(devs);
+      setPushActionMsg('Dispositivo desvinculado de tu cuenta.');
+    }
+  };
+
+  const handleSendTestPush = async (e: React.MouseEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    setSendingTestPush(true);
+    setPushActionMsg(null);
+    try {
+      const { error: fnErr } = await supabase.functions.invoke('notification-dispatcher', {
+        body: {
+          event_type: 'test_notification',
+          scope: roleScope,
+          vendor_id: roleScope === 'vendor' ? user.id : null,
+          user_ids: [user.id],
+          subscription_id: pushStatus.subscriptionId || undefined,
+        },
+      });
+      if (fnErr) throw fnErr;
+      setPushActionMsg('Notificación de prueba enviada a este dispositivo.');
+    } catch (err: any) {
+      setPushActionMsg(err?.message || 'Error al enviar la prueba.');
+    } finally {
+      setSendingTestPush(false);
     }
   };
 
@@ -719,6 +782,28 @@ export function NotificationCenterPanel({
               </span>
             )}
           </div>
+
+          {/* Device Push Setup & Registered Devices */}
+          {user && (
+            <div>
+              <MobilePushSetup
+                userId={user.id}
+                vendorId={roleScope === 'vendor' ? user.id : null}
+                pushStatus={pushStatus}
+                devices={userDevices}
+                onActivate={handleTogglePushDevice}
+                onDeactivate={handleTogglePushDevice}
+                onDeactivateDevice={handleDeactivateDeviceById}
+                onTest={handleSendTestPush}
+                registeringPush={registeringPush}
+                sendingTest={sendingTestPush}
+                theme={theme}
+              />
+              {pushActionMsg && (
+                <p className="text-xs font-medium text-indigo-500 -mt-3 mb-4">{pushActionMsg}</p>
+              )}
+            </div>
+          )}
 
           {/* Channels */}
           <div>

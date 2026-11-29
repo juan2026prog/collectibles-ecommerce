@@ -1,0 +1,426 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import React from 'react';
+import { render, screen, fireEvent } from '@testing-library/react';
+
+const { mockUpsert, mockUpdateEq, mockSelectEq, mockGetSession, mockInvoke } = vi.hoisted(() => ({
+  mockUpsert: vi.fn(),
+  mockUpdateEq: vi.fn(),
+  mockSelectEq: vi.fn(),
+  mockGetSession: vi.fn(),
+  mockInvoke: vi.fn(),
+}));
+
+vi.mock('../lib/supabase', () => ({
+  supabase: {
+    auth: {
+      getSession: mockGetSession,
+    },
+    functions: {
+      invoke: mockInvoke,
+    },
+    from: vi.fn(() => ({
+      upsert: mockUpsert,
+      update: vi.fn(() => ({
+        eq: vi.fn(() => ({
+          eq: mockUpdateEq,
+        })),
+      })),
+      select: vi.fn(() => ({
+        eq: vi.fn(() => ({
+          eq: vi.fn(() => ({
+            order: mockSelectEq,
+          })),
+        })),
+      })),
+    })),
+  },
+}));
+
+import { evaluateOneSignalOrigin } from '../config/onesignal';
+import {
+  initOneSignalSDK,
+  getPushStatus,
+  requestAndRegisterPush,
+  loginOneSignalUser,
+  logoutOneSignalUser,
+  unregisterCurrentDevice,
+  deactivateDeviceById,
+  requestVisitorCommercialPush,
+  optOutVisitorCommercialPush,
+  getVisitorCommercialPreferences,
+  dismissVisitorCommercialPrompt,
+  __resetOneSignalStateForTests,
+} from '../lib/pushNotifications';
+import { MobilePushSetup } from '../components/common/MobilePushSetup';
+
+function setMockLocation(urlStr: string) {
+  const u = new URL(urlStr);
+  Object.defineProperty(window, 'location', {
+    configurable: true,
+    value: {
+      href: u.href,
+      origin: u.origin,
+      protocol: u.protocol,
+      hostname: u.hostname,
+      pathname: u.pathname,
+      search: u.search,
+      hash: u.hash,
+      assign: vi.fn(),
+    },
+  });
+}
+
+function setMockNavigator(ua: string, maxTouchPoints = 0) {
+  Object.defineProperty(window.navigator, 'userAgent', {
+    configurable: true,
+    value: ua,
+  });
+  Object.defineProperty(window.navigator, 'maxTouchPoints', {
+    configurable: true,
+    value: maxTouchPoints,
+  });
+  Object.defineProperty(window.navigator, 'serviceWorker', {
+    configurable: true,
+    value: {},
+  });
+}
+
+function installPushGlobals(permission: NotificationPermission = 'default') {
+  (window as any).PushManager = function () {};
+  (window as any).Notification = {
+    permission,
+    requestPermission: vi.fn().mockResolvedValue(permission),
+  };
+  (window as any).matchMedia = vi.fn().mockReturnValue({ matches: false });
+}
+
+function createMockOneSignal(opts?: {
+  permission?: boolean;
+  subId?: string | null;
+  optedIn?: boolean;
+}) {
+  let currentSubId = opts && 'subId' in opts ? (opts.subId ?? null) : 'sub-uuid-123';
+  let currentOptedIn = opts && 'optedIn' in opts ? Boolean(opts.optedIn) : true;
+  const mock = {
+    init: vi.fn().mockResolvedValue(undefined),
+    login: vi.fn().mockResolvedValue(undefined),
+    logout: vi.fn().mockResolvedValue(undefined),
+    Notifications: {
+      permission: opts?.permission ?? true,
+      requestPermission: vi.fn().mockImplementation(async () => {
+        if (typeof (window as any).Notification?.requestPermission === 'function') {
+          await (window as any).Notification.requestPermission();
+        }
+        return (window as any).Notification?.permission === 'granted';
+      }),
+      addEventListener: vi.fn(),
+    },
+    User: {
+      addTags: vi.fn().mockResolvedValue(undefined),
+      PushSubscription: {
+        get id() {
+          return currentSubId;
+        },
+        get optedIn() {
+          return currentOptedIn;
+        },
+        optIn: vi.fn().mockImplementation(async () => {
+          currentOptedIn = true;
+        }),
+        optOut: vi.fn().mockImplementation(async () => {
+          currentOptedIn = false;
+        }),
+        addEventListener: vi.fn(),
+      },
+    },
+  };
+  return mock;
+}
+
+describe('OneSignal Origin Security Policy', () => {
+  it('allows canonical https://collectibles.com.uy', () => {
+    const res = evaluateOneSignalOrigin({
+      protocol: 'https:',
+      hostname: 'collectibles.com.uy',
+      pathname: '/',
+    });
+    expect(res.allowed).toBe(true);
+    expect(res.reason).toBe('canonical_production');
+    expect(res.appId).toBe('00a0c8cc-6b24-4ad1-9503-2e329ee5c566');
+  });
+
+  it('requires redirect from www.collectibles.com.uy to canonical origin', () => {
+    const res = evaluateOneSignalOrigin({
+      protocol: 'https:',
+      hostname: 'www.collectibles.com.uy',
+      pathname: '/account',
+      search: '?tab=notifications',
+    });
+    expect(res.allowed).toBe(false);
+    expect(res.reason).toBe('redirect_to_canonical');
+    expect(res.canonicalRedirectUrl).toBe('https://collectibles.com.uy/account?tab=notifications');
+  });
+
+  it('strictly blocks collectibles.uy, www.collectibles.uy, vercel previews and external hosts', () => {
+    for (const host of [
+      'collectibles.uy',
+      'www.collectibles.uy',
+      'sub.collectibles.uy',
+      'collectibles-ecommerce.vercel.app',
+      'collectibles-ecommerce-git-feat.vercel.app',
+      'evil.example.com',
+      'localhost',
+    ]) {
+      const res = evaluateOneSignalOrigin({
+        protocol: 'https:',
+        hostname: host,
+        pathname: '/',
+      });
+      expect(res.allowed).toBe(false);
+      expect(res.appId).toBe('');
+    }
+  });
+});
+
+describe('OneSignal SDK v16 Initialization, Permissions, and Sync', () => {
+  beforeEach(() => {
+    __resetOneSignalStateForTests();
+    document.head.innerHTML = '';
+    localStorage.clear();
+    vi.clearAllMocks();
+    setMockLocation('https://collectibles.com.uy/account?tab=notifications');
+    setMockNavigator('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0 Safari/537.36');
+    installPushGlobals('default');
+    mockUpsert.mockResolvedValue({ error: null });
+    mockInvoke.mockImplementation(async (_fn: string, opts: any) => {
+      if (opts?.body?.event_type === 'get_onesignal_identity_token') {
+        return {
+          data: {
+            token: 'hdr.pld.sig',
+            expires_at: Math.floor(Date.now() / 1000) + 1800,
+          },
+          error: null,
+        };
+      }
+      return { data: { success: true, ownership_verified: true }, error: null };
+    });
+    mockUpdateEq.mockResolvedValue({ error: null });
+    mockSelectEq.mockResolvedValue({ data: [], error: null });
+    mockGetSession.mockResolvedValue({ data: { session: null } });
+  });
+
+  afterEach(() => {
+    delete (window as any).OneSignalDeferred;
+    delete (window as any).OneSignal;
+  });
+
+  it('initializes SDK once even under StrictMode concurrent calls without duplicate scripts', async () => {
+    const sdk = createMockOneSignal();
+    const p1 = initOneSignalSDK({ timeoutMs: 2000, maxRetries: 0 });
+    const p2 = initOneSignalSDK({ timeoutMs: 2000, maxRetries: 0 });
+
+    expect(document.querySelectorAll('#onesignal-sdk-v16').length).toBe(1);
+    for (const cb of window.OneSignalDeferred || []) {
+      await cb(sdk);
+    }
+
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).toBe(true);
+    expect(r2).toBe(true);
+    expect(sdk.init).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers cleanly after script load error (adblocker/CDN failure)', async () => {
+    const pFail = initOneSignalSDK({ timeoutMs: 1000, maxRetries: 0 });
+    const script = document.getElementById('onesignal-sdk-v16') as HTMLScriptElement;
+    script.dispatchEvent(new Event('error'));
+    expect(await pFail).toBe(false);
+
+    // Retry should succeed when SDK becomes available
+    const sdk = createMockOneSignal();
+    const pRecover = initOneSignalSDK({ timeoutMs: 1000, maxRetries: 0 });
+    for (const cb of window.OneSignalDeferred || []) {
+      await cb(sdk);
+    }
+    expect(await pRecover).toBe(true);
+  });
+
+  it('releases promise on timeout so future calls are not stuck', async () => {
+    const pTimeout = initOneSignalSDK({ timeoutMs: 50, maxRetries: 0 });
+    expect(await pTimeout).toBe(false);
+
+    const sdk = createMockOneSignal();
+    const pNext = initOneSignalSDK({ timeoutMs: 1000, maxRetries: 0 });
+    for (const cb of window.OneSignalDeferred || []) {
+      await cb(sdk);
+    }
+    expect(await pNext).toBe(true);
+  });
+
+  it('distinguishes default (pending) from denied in getPushStatus()', async () => {
+    installPushGlobals('default');
+    const sdk = createMockOneSignal({ permission: false, subId: null, optedIn: false });
+    const statusPromise = getPushStatus();
+    for (const cb of window.OneSignalDeferred || []) {
+      await cb(sdk);
+    }
+    const status = await statusPromise;
+    expect(status.state).toBe('default');
+    expect(status.browserPermission).toBe('default');
+    expect(status.optedIn).toBe(false);
+    expect(status.hasSubscription).toBe(false);
+  });
+
+  it('reports denied when browser permission is denied', async () => {
+    installPushGlobals('denied');
+    const status = await getPushStatus();
+    expect(status.state).toBe('denied');
+  });
+
+  it('does not return success when Supabase sync fails (prevents false positive)', async () => {
+    installPushGlobals('default');
+    (window as any).Notification.requestPermission = vi.fn().mockImplementation(async () => {
+      (window as any).Notification.permission = 'granted';
+      return 'granted';
+    });
+    mockInvoke.mockImplementation(async (_fn: string, opts: any) => {
+      if (opts?.body?.event_type === 'get_onesignal_identity_token') {
+        return { data: { token: 'hdr.pld.sig', expires_at: Math.floor(Date.now() / 1000) + 1800 }, error: null };
+      }
+      return { data: null, error: { message: 'Forbidden: cross-user ownership rejected' } };
+    });
+
+    const sdk = createMockOneSignal({ permission: true, subId: 'sub-fail-1', optedIn: true });
+    const regPromise = requestAndRegisterPush('user-1');
+    // Flush microtask so OneSignalDeferred is populated
+    await new Promise((r) => setTimeout(r, 10));
+    for (const cb of window.OneSignalDeferred || []) {
+      await cb(sdk);
+    }
+    const res = await regPromise;
+    expect(res.success).toBe(false);
+    expect(res.syncPending).toBe(true);
+    expect(res.state).toBe('error');
+  });
+
+  it('deactivates previous user device on logout and account switch', async () => {
+    const sdk = createMockOneSignal({ permission: true, subId: 'sub-shared-browser', optedIn: true });
+    const pInit = initOneSignalSDK({ timeoutMs: 1000, maxRetries: 0 });
+    for (const cb of window.OneSignalDeferred || []) {
+      await cb(sdk);
+    }
+    await pInit;
+
+    await loginOneSignalUser('user-A');
+    expect(sdk.login).toHaveBeenCalledWith('user-A', 'hdr.pld.sig');
+
+    await loginOneSignalUser('user-B');
+    expect(sdk.logout).toHaveBeenCalledTimes(1);
+    expect(sdk.login).toHaveBeenCalledWith('user-B', 'hdr.pld.sig');
+
+    await logoutOneSignalUser('user-B');
+    expect(sdk.logout).toHaveBeenCalledTimes(2);
+
+    await unregisterCurrentDevice('user-B');
+    expect(sdk.User.PushSubscription.optOut).toHaveBeenCalled();
+
+    const deactivated = await deactivateDeviceById('user-B', 'row-1');
+    expect(deactivated).toBe(true);
+  });
+
+  it('handles anonymous visitor commercial opt-in without Supabase login', async () => {
+    installPushGlobals('default');
+    (window as any).Notification.requestPermission = vi.fn().mockImplementation(async () => {
+      (window as any).Notification.permission = 'granted';
+      return 'granted';
+    });
+    const sdk = createMockOneSignal({ permission: true, subId: 'anon-sub-1', optedIn: true });
+
+    const pVisitor = requestVisitorCommercialPush(['launches', 'offers']);
+    await new Promise((r) => setTimeout(r, 10));
+    for (const cb of window.OneSignalDeferred || []) {
+      await cb(sdk);
+    }
+    const res = await pVisitor;
+    expect(res.success).toBe(true);
+    expect(sdk.login).not.toHaveBeenCalled();
+    expect(sdk.User.addTags).toHaveBeenCalledWith(
+      expect.objectContaining({
+        audience: 'visitor_commercial',
+        commercial_opt_in: 'true',
+        topic_launches: 'true',
+        topic_offers: 'true',
+      })
+    );
+    expect(getVisitorCommercialPreferences().optedIn).toBe(true);
+
+    await optOutVisitorCommercialPush();
+    expect(getVisitorCommercialPreferences().optedIn).toBe(false);
+
+    dismissVisitorCommercialPrompt();
+    expect(getVisitorCommercialPreferences().dismissedAt).not.toBeNull();
+  });
+});
+
+describe('MobilePushSetup UI (Desktop, Android, iOS PWA, iOS Safari)', () => {
+  const baseStatus = {
+    state: 'default' as const,
+    browserPermission: 'default' as const,
+    isIOSNonStandalone: false,
+    subscriptionId: null,
+    hasSubscription: false,
+    optedIn: false,
+    syncPending: false,
+    initError: null,
+    appIdConfigured: true,
+    originAllowed: true,
+    originReason: 'canonical_production' as const,
+    canonicalRedirectUrl: null,
+  };
+
+  it('renders on Desktop with "Notificaciones en esta computadora"', () => {
+    setMockNavigator('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0 Safari/537.36');
+    render(
+      React.createElement(MobilePushSetup, {
+        userId: 'u1',
+        pushStatus: baseStatus,
+        onActivate: vi.fn(),
+        onDeactivate: vi.fn(),
+        onTest: vi.fn(),
+      })
+    );
+    expect(screen.getByText(/Notificaciones en esta computadora/i)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Activar notificaciones/i })).toBeTruthy();
+  });
+
+  it('renders on Android with "Notificaciones en este celular"', () => {
+    setMockNavigator('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36');
+    render(
+      React.createElement(MobilePushSetup, {
+        userId: 'u1',
+        pushStatus: baseStatus,
+        onActivate: vi.fn(),
+        onDeactivate: vi.fn(),
+        onTest: vi.fn(),
+      })
+    );
+    expect(screen.getByText(/Notificaciones en este celular/i)).toBeTruthy();
+  });
+
+  it('renders iOS PWA install instructions when iOS is non-standalone', () => {
+    setMockNavigator('Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1');
+    (window as any).matchMedia = vi.fn().mockReturnValue({ matches: false });
+    render(
+      React.createElement(MobilePushSetup, {
+        userId: 'u1',
+        pushStatus: { ...baseStatus, state: 'not_supported', isIOSNonStandalone: true },
+        onActivate: vi.fn(),
+        onDeactivate: vi.fn(),
+        onTest: vi.fn(),
+      })
+    );
+    const howBtn = screen.getByRole('button', { name: /Cómo instalar/i });
+    fireEvent.click(howBtn);
+    expect(screen.getByTestId('ios-pwa-instructions')).toBeTruthy();
+  });
+});

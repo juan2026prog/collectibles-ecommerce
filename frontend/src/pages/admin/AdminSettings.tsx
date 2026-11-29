@@ -18,6 +18,7 @@ import {
   getPushStatus,
   getUserDevices,
   getMobilePlatform,
+  getDevicePushTitle,
   type PushStatusInfo,
   type DeviceSubscriptionRecord
 } from '../../lib/pushNotifications';
@@ -487,10 +488,17 @@ export default function AdminSettings() {
   const [userDevices, setUserDevices] = useState<DeviceSubscriptionRecord[]>([]);
   const [pushStatus, setPushStatus] = useState<PushStatusInfo>({
     state: 'default',
+    browserPermission: 'default',
     isIOSNonStandalone: false,
     subscriptionId: null,
+    hasSubscription: false,
     optedIn: false,
+    syncPending: false,
+    initError: null,
     appIdConfigured: true,
+    originAllowed: true,
+    originReason: 'canonical_production',
+    canonicalRedirectUrl: null,
   });
 
   const loadPushState = async () => {
@@ -2663,7 +2671,7 @@ export default function AdminSettings() {
             {/* Row 2: Notificaciones en este celular */}
             <div className="space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                <h4 className="text-sm font-bold text-gray-900">Notificaciones en este celular</h4>
+                <h4 className="text-sm font-bold text-gray-900">{getDevicePushTitle(getMobilePlatform())}</h4>
                 {pushStatus.state === 'granted' ? (
                   <span className="text-xs text-emerald-600 font-bold flex items-center gap-1">
                     ✓ Activo en este dispositivo

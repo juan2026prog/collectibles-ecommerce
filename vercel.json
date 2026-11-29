@@ -47,6 +47,31 @@
       ]
     },
     {
+      "source": "/OneSignalSDKWorker.js",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/javascript; charset=utf-8"
+        },
+        {
+          "key": "Service-Worker-Allowed",
+          "value": "/"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, no-store, must-revalidate"
+        },
+        {
+          "key": "CDN-Cache-Control",
+          "value": "no-store"
+        },
+        {
+          "key": "Vercel-CDN-Cache-Control",
+          "value": "no-store"
+        }
+      ]
+    },
+    {
       "source": "/api/merchant-feed",
       "headers": [
         {
@@ -151,6 +176,31 @@
         {
           "key": "Vercel-CDN-Cache-Control",
           "value": "public, s-maxage=3600, stale-while-revalidate=14400"
+        }
+      ]
+    },
+    {
+      "source": "/OneSignalSDKWorker.js",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/javascript; charset=utf-8"
+        },
+        {
+          "key": "Service-Worker-Allowed",
+          "value": "/"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, no-store, must-revalidate"
+        },
+        {
+          "key": "CDN-Cache-Control",
+          "value": "no-store"
+        },
+        {
+          "key": "Vercel-CDN-Cache-Control",
+          "value": "no-store"
         }
       ]
     },
@@ -576,7 +626,7 @@
       "destination": "/api/seo-prerender?type=home"
     },
     {
-      "source": "/((?!api).*)",
+      "source": "/((?!api|OneSignalSDKWorker\\.js|manifest\\.webmanifest).*)",
       "destination": "/index.html"
     }
   ]

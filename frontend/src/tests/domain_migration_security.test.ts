@@ -269,7 +269,7 @@ describe('Phase 2 Security & Domain Migration Regression Suite (collectibles.uy 
       expect(isAllowedWorkerOrigin('https://collectibles.com.uy', workerProdEnv)).toBe(true);
       expect(isAllowedWorkerOrigin('https://www.collectibles.com.uy', workerProdEnv)).toBe(true);
       expect(isAllowedWorkerOrigin('https://collectibles-ecommerce.vercel.app', workerProdEnv)).toBe(true);
-      expect(isAllowedWorkerOrigin('https://collectibles-ecommerce-git-fix-juans.vercel.app', workerProdEnv)).toBe(true);
+      expect(isAllowedWorkerOrigin('https://collectibles-ecommerce-git-fix-juans.vercel.app', workerProdEnv)).toBe(false);
 
       expect(isAllowedWorkerOrigin('https://collectibles.uy', workerProdEnv)).toBe(false);
       expect(isAllowedWorkerOrigin('https://www.collectibles.uy', workerProdEnv)).toBe(false);

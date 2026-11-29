@@ -203,7 +203,7 @@ export function isAllowedWorkerOrigin(rawOrigin: string | null | undefined, env:
     }
   }
 
-  if (PROJECT_VERCEL_PREVIEW_REGEX.test(host) && !parsed.port) {
+  if (!isProd && PROJECT_VERCEL_PREVIEW_REGEX.test(host) && !parsed.port) {
     return true;
   }
 

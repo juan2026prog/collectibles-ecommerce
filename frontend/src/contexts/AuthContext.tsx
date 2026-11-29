@@ -99,7 +99,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           fetchProfile(session.user.id);
         }
       } else {
-        void logoutOneSignalUser().catch((err) => {
+        const previousUserId = fetchedUserIdRef.current;
+        void logoutOneSignalUser(previousUserId).catch((err) => {
           console.warn('[AuthContext] OneSignal logout failed (non-blocking):', err);
         });
         fetchedUserIdRef.current = null;

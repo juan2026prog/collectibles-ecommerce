@@ -27,13 +27,29 @@ export function isAutomatedBotUserAgent(): boolean {
   return /(meta-externalagent|facebookexternalhit|facebot|Googlebot|AdsBot-Google|Mediapartners-Google|bingbot|Applebot|Linespider|ByteSpider|PetalBot|SemrushBot|AhrefsBot|MJ12bot|YandexBot|DuckDuckBot|Twitterbot|LinkedInBot|Slackbot|WhatsApp|Discordbot|HeadlessChrome|PhantomJS|Prerender)/i.test(ua);
 }
 
+export function isAllowedMetaTrackingHost(hostname?: string): boolean {
+  const rawHost =
+    hostname ??
+    (typeof window !== 'undefined' && window.location?.hostname ? window.location.hostname : '');
+  const host = rawHost.trim().toLowerCase().replace(/\.$/, '');
+  if (!host || host === 'collectibles.uy' || host.endsWith('.collectibles.uy')) return false;
+  if (host.endsWith('.vercel.app')) return false;
+  if (host === 'collectibles.com.uy' || host === 'www.collectibles.com.uy') return true;
+  if (host === 'localhost' || host === '127.0.0.1') {
+    return import.meta.env.MODE === 'test' || import.meta.env.VITE_META_ALLOW_LOCALHOST === 'true';
+  }
+  return false;
+}
+
 /**
  * Validates if Meta Tracking is allowed.
- * Respects user cookie consent (declined = Solo Esenciales) and blocks automated crawlers.
+ * Respects user cookie consent (declined = Solo Esenciales), blocks automated crawlers,
+ * and prevents commercial events from Vercel previews or untrusted domains.
  */
 export function canTrackMeta(): boolean {
   if (!PIXEL_ID) return false;
   if (isAutomatedBotUserAgent()) return false;
+  if (!isAllowedMetaTrackingHost()) return false;
   try {
     const consent = typeof localStorage !== 'undefined' ? localStorage.getItem('cookieSettings') : null;
     if (consent === 'declined') return false;
