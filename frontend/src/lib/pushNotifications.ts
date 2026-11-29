@@ -303,10 +303,28 @@ export function getRawBrowserPermission(): NotificationPermission | 'not_support
   return Notification.permission;
 }
 
+function getStoredAppIdForMigration(): string | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    return window.localStorage.getItem(APP_ID_MIGRATION_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function setStoredAppIdForMigration(targetAppId: string): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(APP_ID_MIGRATION_STORAGE_KEY, targetAppId);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 async function ensureCleanAppIdMigration(targetAppId: string): Promise<void> {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return;
-    const previousAppId = window.localStorage.getItem(APP_ID_MIGRATION_STORAGE_KEY);
+    const previousAppId = getStoredAppIdForMigration();
     if (previousAppId && previousAppId !== targetAppId) {
       // Unsubscribe any stale PushManager subscription bound to the previous OneSignal App ID's VAPID key
       try {
@@ -348,14 +366,22 @@ async function ensureCleanAppIdMigration(targetAppId: string): Promise<void> {
         // ignore IndexedDB errors
       }
     }
-    window.localStorage.setItem(APP_ID_MIGRATION_STORAGE_KEY, targetAppId);
+    setStoredAppIdForMigration(targetAppId);
   } catch {
     // ignore storage errors
   }
 }
 
-async function waitForOneSignalInitAttempt(appId: string, timeoutMs: number): Promise<boolean> {
-  await ensureCleanAppIdMigration(appId);
+function waitForOneSignalInitAttempt(appId: string, timeoutMs: number): Promise<boolean> {
+  const previousAppId = getStoredAppIdForMigration();
+  if (previousAppId && previousAppId !== appId) {
+    return ensureCleanAppIdMigration(appId).then(() => runOneSignalInitAttempt(appId, timeoutMs));
+  }
+  setStoredAppIdForMigration(appId);
+  return runOneSignalInitAttempt(appId, timeoutMs);
+}
+
+function runOneSignalInitAttempt(appId: string, timeoutMs: number): Promise<boolean> {
 
   // If OneSignal.init() is already in flight (e.g. an earlier caller timed out),
   // race the existing in-flight promise instead of rejecting with oneSignalInitConsumed.
