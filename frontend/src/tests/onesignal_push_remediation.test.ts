@@ -687,6 +687,24 @@ describe('OneSignal SDK v16 Terminal Init Errors (Hotfix)', () => {
     initPixel({ em: 'hashed-email' });
 
     expect(fbqMock).not.toHaveBeenCalledWith('init', expect.anything(), expect.anything());
-    expect(fbqMock).toHaveBeenCalledWith('set', 'userData', { em: 'hashed-email' });
+    expect(fbqMock).toHaveBeenCalledWith('set', 'userData', '1623445247816011', { em: 'hashed-email' });
+  });
+
+  it('removes failed OneSignal script element on ERR_CONNECTION_CLOSED so retry creates a fresh script', async () => {
+    const pFail = initOneSignalSDK({ timeoutMs: 1000, maxRetries: 0 });
+    const firstScript = document.getElementById('onesignal-sdk-v16') as HTMLScriptElement;
+    expect(firstScript).toBeTruthy();
+    firstScript.dispatchEvent(new Event('error'));
+    expect(await pFail).toBe(false);
+    expect(document.getElementById('onesignal-sdk-v16')).toBeNull();
+
+    const sdk = createMockOneSignal();
+    const pRetry = initOneSignalSDK({ timeoutMs: 1000, maxRetries: 0 });
+    const secondScript = document.getElementById('onesignal-sdk-v16') as HTMLScriptElement;
+    expect(secondScript).toBeTruthy();
+    for (const cb of window.OneSignalDeferred || []) {
+      await cb(sdk);
+    }
+    expect(await pRetry).toBe(true);
   });
 });

@@ -543,10 +543,16 @@ function runOneSignalInitAttempt(appId: string, timeoutMs: number): Promise<bool
     };
 
     const timer = window.setTimeout(() => {
+      if (!oneSignalInitConsumed && scriptEl && !initializedSDK && scriptEl.parentNode) {
+        scriptEl.parentNode.removeChild(scriptEl);
+      }
       finish(false, 'Tiempo de espera agotado al inicializar OneSignal SDK.');
     }, timeoutMs);
 
     const onScriptError = () => {
+      if (scriptEl && scriptEl.parentNode) {
+        scriptEl.parentNode.removeChild(scriptEl);
+      }
       finish(false, 'No se pudo cargar OneSignal SDK (bloqueador de anuncios o error de red).');
     };
 
@@ -739,6 +745,18 @@ function setupOneSignalListeners(OneSignal: any) {
         await syncDeviceToDatabase(session.user.id, currentSubId, optedIn);
       }
     });
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('online', async () => {
+        if (!hasSyncPendingFlag()) return;
+        const { data: { session } } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+        const currentSubId = OneSignal.User?.PushSubscription?.id || null;
+        const optedIn = Boolean(OneSignal.User?.PushSubscription?.optedIn);
+        if (session?.user && currentSubId && optedIn && getRawBrowserPermission() === 'granted') {
+          await syncDeviceToDatabase(session.user.id, currentSubId, true);
+        }
+      });
+    }
   } catch (err) {
     console.error('[OneSignal] Error setting up listeners:', err);
   }
@@ -889,21 +907,22 @@ export async function logoutOneSignalUser(previousUserId?: string | null): Promi
   return enqueueAuthOp(async () => {
     const sdk = getActiveSDK();
     const targetPrevUser = previousUserId || activeExternalUserId;
+    activeExternalUserId = null;
     identityTokenCache = null;
     pendingTokenFetch = null;
     try {
       const currentSubId = sdk?.User?.PushSubscription?.id || null;
-      if (targetPrevUser && currentSubId) {
-        await syncDeviceToDatabase(targetPrevUser, currentSubId, false);
-      }
+      // Dissociate OneSignal external_id first so even if network/timeout interrupts DB sync,
+      // the device cannot remain linked to the previous user in OneSignal.
       if (sdk && typeof sdk.logout === 'function') {
         await sdk.logout();
       }
-      activeExternalUserId = null;
+      if (targetPrevUser && currentSubId) {
+        await syncDeviceToDatabase(targetPrevUser, currentSubId, false);
+      }
       return true;
     } catch (err) {
       console.error('[OneSignal Logout Error]:', err);
-      activeExternalUserId = null;
       return false;
     }
   });

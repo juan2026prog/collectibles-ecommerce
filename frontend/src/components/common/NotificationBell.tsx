@@ -84,8 +84,10 @@ export function NotificationBell({
       ? '/affiliate?tab=notifications'
       : '/account?tab=notifications');
 
+  const userId = user?.id || null;
+
   const fetchNotifications = useCallback(async () => {
-    if (!user) return;
+    if (!userId) return;
     setLoading(true);
     setError(null);
     try {
@@ -97,11 +99,11 @@ export function NotificationBell({
         .limit(25);
 
       if (roleScope === 'customer') {
-        query = query.eq('user_id', user.id);
+        query = query.eq('user_id', userId);
       } else if (roleScope === 'vendor') {
-        query = query.or(`user_id.eq.${user.id},vendor_id.eq.${user.id}`);
+        query = query.or(`user_id.eq.${userId},vendor_id.eq.${userId}`);
       } else if (roleScope === 'affiliate') {
-        query = query.or(`user_id.eq.${user.id},affiliate_id.eq.${user.id}`);
+        query = query.or(`user_id.eq.${userId},affiliate_id.eq.${userId}`);
       }
 
       const { data, error: fetchErr } = await query;
@@ -116,15 +118,15 @@ export function NotificationBell({
     } finally {
       setLoading(false);
     }
-  }, [user, roleScope]);
+  }, [userId, roleScope]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!userId) return;
     fetchNotifications();
 
     const pollInterval = window.setInterval(fetchNotifications, 60000);
 
-    const channelName = `bell:${roleScope}:${user.id}`;
+    const channelName = `bell:${roleScope}:${userId}`;
     const channel = supabase
       .channel(channelName)
       .on(
@@ -139,9 +141,9 @@ export function NotificationBell({
           const rec = (payload.new || payload.old) as any;
           if (
             roleScope === 'admin' ||
-            rec?.user_id === user.id ||
-            rec?.vendor_id === user.id ||
-            rec?.affiliate_id === user.id
+            rec?.user_id === userId ||
+            rec?.vendor_id === userId ||
+            rec?.affiliate_id === userId
           ) {
             fetchNotifications();
           }
@@ -153,7 +155,7 @@ export function NotificationBell({
       window.clearInterval(pollInterval);
       supabase.removeChannel(channel);
     };
-  }, [user, roleScope, fetchNotifications]);
+  }, [userId, roleScope, fetchNotifications]);
 
   useEffect(() => {
     function handleOutsideClick(e: MouseEvent) {

@@ -72,7 +72,7 @@ export function initPixel(userData?: any) {
   if (window._metaPixelInitialized) {
     if (window._metaPixelLastUserData !== userDataString && userData && Object.keys(userData).length > 0) {
       try {
-        window.fbq('set', 'userData', userData);
+        window.fbq('set', 'userData', PIXEL_ID, userData);
       } catch (err) {
         if (IS_DEBUG) console.warn('[Meta] fbq set userData warning:', err);
       }
