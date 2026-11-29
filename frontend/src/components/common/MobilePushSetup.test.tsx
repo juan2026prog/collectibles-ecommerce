@@ -10,10 +10,17 @@ describe('MobilePushSetup Component', () => {
     vendorId: 'vendor-456',
     pushStatus: {
       state: 'default' as const,
+      browserPermission: 'default' as const,
       isIOSNonStandalone: false,
-      subscriptionId: null,
+      subscriptionId: null as string | null,
+      hasSubscription: false,
       optedIn: false,
+      syncPending: false,
+      initError: null,
       appIdConfigured: true,
+      originAllowed: true,
+      originReason: 'canonical_production' as const,
+      canonicalRedirectUrl: null,
     },
     onActivate: vi.fn(),
     onDeactivate: vi.fn(),
@@ -26,13 +33,13 @@ describe('MobilePushSetup Component', () => {
     vi.restoreAllMocks();
   });
 
-  // Test 1: Desktop -> Tarjeta no aparece
-  it('1. does NOT render card on desktop platform', () => {
+  // Test 1: Desktop -> Tarjeta aparece con texto adaptado a computadora
+  it('1. renders push setup card on desktop platform', () => {
     vi.spyOn(pushLib, 'getMobilePlatform').mockReturnValue('desktop');
     const props = createProps();
-    const { container } = render(<MobilePushSetup {...props} />);
-    expect(container.firstChild).toBeNull();
-    expect(screen.queryByTestId('mobile-push-setup-card')).not.toBeInTheDocument();
+    render(<MobilePushSetup {...props} />);
+    expect(screen.getByTestId('mobile-push-setup-card')).toBeInTheDocument();
+    expect(screen.getByText(/Notificaciones en esta computadora/i)).toBeInTheDocument();
   });
 
   // Test 2: Android -> Tarjeta aparece
@@ -50,6 +57,8 @@ describe('MobilePushSetup Component', () => {
     const props = createProps();
     props.pushStatus.state = 'granted';
     props.pushStatus.optedIn = true;
+    props.pushStatus.subscriptionId = 'sub-android-1';
+    props.pushStatus.hasSubscription = true;
     render(<MobilePushSetup {...props} />);
     expect(screen.getByText(/Este celular recibe notificaciones en segundo plano/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Enviar prueba/i })).toBeInTheDocument();
@@ -107,6 +116,8 @@ describe('MobilePushSetup Component', () => {
     const props = createProps();
     props.pushStatus.state = 'granted';
     props.pushStatus.optedIn = true;
+    props.pushStatus.subscriptionId = 'sub-android-1';
+    props.pushStatus.hasSubscription = true;
     render(<MobilePushSetup {...props} />);
 
     expect(screen.getByText(/Collectibles está instalado en este celular/i)).toBeInTheDocument();

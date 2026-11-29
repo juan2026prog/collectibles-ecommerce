@@ -2,17 +2,21 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 
-const { mockUpsert, mockUpdateEq, mockSelectEq, mockGetSession } = vi.hoisted(() => ({
+const { mockUpsert, mockUpdateEq, mockSelectEq, mockGetSession, mockInvoke } = vi.hoisted(() => ({
   mockUpsert: vi.fn(),
   mockUpdateEq: vi.fn(),
   mockSelectEq: vi.fn(),
   mockGetSession: vi.fn(),
+  mockInvoke: vi.fn(),
 }));
 
 vi.mock('../lib/supabase', () => ({
   supabase: {
     auth: {
       getSession: mockGetSession,
+    },
+    functions: {
+      invoke: mockInvoke,
     },
     from: vi.fn(() => ({
       upsert: mockUpsert,
@@ -95,15 +99,20 @@ function createMockOneSignal(opts?: {
   subId?: string | null;
   optedIn?: boolean;
 }) {
-  let currentSubId = opts?.subId ?? 'sub-uuid-123';
-  let currentOptedIn = opts?.optedIn ?? true;
+  let currentSubId = opts && 'subId' in opts ? (opts.subId ?? null) : 'sub-uuid-123';
+  let currentOptedIn = opts && 'optedIn' in opts ? Boolean(opts.optedIn) : true;
   const mock = {
     init: vi.fn().mockResolvedValue(undefined),
     login: vi.fn().mockResolvedValue(undefined),
     logout: vi.fn().mockResolvedValue(undefined),
     Notifications: {
       permission: opts?.permission ?? true,
-      requestPermission: vi.fn().mockResolvedValue(true),
+      requestPermission: vi.fn().mockImplementation(async () => {
+        if (typeof (window as any).Notification?.requestPermission === 'function') {
+          await (window as any).Notification.requestPermission();
+        }
+        return (window as any).Notification?.permission === 'granted';
+      }),
       addEventListener: vi.fn(),
     },
     User: {
@@ -183,6 +192,7 @@ describe('OneSignal SDK v16 Initialization, Permissions, and Sync', () => {
     setMockNavigator('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0 Safari/537.36');
     installPushGlobals('default');
     mockUpsert.mockResolvedValue({ error: null });
+    mockInvoke.mockResolvedValue({ data: { success: true, ownership_verified: true }, error: null });
     mockUpdateEq.mockResolvedValue({ error: null });
     mockSelectEq.mockResolvedValue({ data: [], error: null });
     mockGetSession.mockResolvedValue({ data: { session: null } });
@@ -262,7 +272,7 @@ describe('OneSignal SDK v16 Initialization, Permissions, and Sync', () => {
       (window as any).Notification.permission = 'granted';
       return 'granted';
     });
-    mockUpsert.mockResolvedValueOnce({ error: { message: 'RLS error' } });
+    mockInvoke.mockResolvedValueOnce({ data: null, error: { message: 'Forbidden: cross-user ownership rejected' } });
 
     const sdk = createMockOneSignal({ permission: true, subId: 'sub-fail-1', optedIn: true });
     const regPromise = requestAndRegisterPush('user-1');
