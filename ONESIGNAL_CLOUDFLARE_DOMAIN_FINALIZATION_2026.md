@@ -2,10 +2,10 @@
 
 **Fecha de cierre:** 29 de noviembre de 2026  
 **Proyecto:** `C:\Projects\Collectibles2026`  
-**Rama:** `fix/onesignal-cloudflare-domain-finalization` (integrada con `origin/main` hasta `19df18c5`)  
+**Rama:** `main` (`3c0e97bb`, merge de PR #52 desde `fix/onesignal-cloudflare-domain-finalization`)  
 **Dominio oficial:** `https://collectibles.com.uy`  
-**Estado emitido:** **`READY_FOR_PRODUCTION_APPROVAL`**  
-*(No se declara `PRODUCTION_CERTIFIED` hasta ejecutar el despliegue autorizado a producción, verificar recepción push real en `https://collectibles.com.uy` y redesplegar el Worker de Cloudflare).*
+**Estado emitido:** **`PRODUCTION_DEPLOYED_PENDING_MANUAL_VERIFICATION`**  
+*(No se declara `PRODUCTION_CERTIFIED` hasta completar las acciones manuales de Fase 6 en OneSignal Dashboard, verificar `get_onesignal_identity_token` con sesión autenticada real, activar Token Identity Verification y comprobar recepción push real en dispositivo).*
 
 ---
 
@@ -107,3 +107,56 @@ Se reemplazó el registro directo desde cliente y el trigger permisivo de la ses
 - **Supabase BD:** Deshabilitar trigger (`DROP TRIGGER IF EXISTS trg_enforce_strict_device_ownership ON public.user_notification_devices;`) y limpiar marca legacy (`UPDATE public.user_notification_devices SET subscription_origin = NULL WHERE subscription_origin = 'legacy_untrusted_origin';`).
 - **Edge Function `notification-dispatcher`:** Redeploy de la versión previa en Supabase.
 - **Cloudflare Worker:** `npx wrangler rollback` manteniendo `CATALOG_RUNTIME_ENABLED = "false"`.
+
+---
+
+## 7. Despliegue Controlado a Producción Ejecutado (29/11/2026)
+
+### 7.1 Integración GitHub & Rollback Points
+- **Merge autorizado PR #52:** `fix/onesignal-cloudflare-domain-finalization` (`bc257c88`) → `main` (`3c0e97bb`).
+- **Rollback SHA previo en `main`:** `19df18c563805fe0f5822d3e95ed2be75f9bc804`.
+- **Rama preservada:** `fix/onesignal-cloudflare-domain-finalization` se conserva temporalmente hasta completar la certificación final de Fase 6.
+
+### 7.2 Supabase Producción (`cobtsgkwcftvexaarwmo`)
+- **Migraciones aplicadas:** `harden_user_notification_devices` y `strict_device_ownership_and_verification` (`{"success":true}`).
+- **Preservación de suscriptores:** Las 2 filas legacy en `public.user_notification_devices` (`5888f027-ad48-40f4-a298-0b4c75c3f9b9`, `b02ac656-1765-4644-ab40-08fb0945edca`) se preservaron intactas con `subscription_origin = 'legacy_untrusted_origin'` y `ownership_verified = false`.
+- **Controles activos en BD:** Trigger `trg_enforce_strict_device_ownership` (`strict_trigger_count = 1`) e índice único parcial `uq_active_notification_device_subscription` (`unique_idx_count = 1`).
+- **Secretos verificados (sin exponer valores):** `ONESIGNAL_APP_ID`, `ONESIGNAL_REST_API_KEY` y `ONESIGNAL_IDENTITY_VERIFICATION_KEY` presentes. Plan Free y Web Push Webhooks desactivados mantenidos.
+- **Edge Function `notification-dispatcher`:** Desplegada en Producción (`DEPLOY_PROD_EXIT=0`).
+  - `OPTIONS` (`Origin: https://collectibles.com.uy`) → `HTTP/1.1 200 OK` (`Access-Control-Allow-Origin: https://collectibles.com.uy`).
+  - `OPTIONS` (`Origin: https://collectibles.uy`) → `HTTP/1.1 403 Forbidden`.
+  - `POST` anónimos a `get_onesignal_identity_token`, `register_device` y `onesignal_delivery_webhook` → `HTTP 401 Unauthorized`.
+
+### 7.3 Cloudflare Worker (`collectibles-catalog-api`)
+- **Despliegue:** `npx wrangler deploy` (`WRANGLER_DEPLOY_EXIT=0`, Version ID `dd243626-4874-4be1-8665-a7c7fe1b0e16`), manteniendo `CATALOG_RUNTIME_ENABLED = "false"` y D1 `collectibles-catalog`.
+- **Verificación en vivo `/api/v1/runtime-config`:**
+  - `https://collectibles.com.uy`, `https://www.collectibles.com.uy`, `https://collectibles-ecommerce.vercel.app` → `OPTIONS 204` / `GET 200` con `Access-Control-Allow-Origin` exacto.
+  - `https://collectibles.uy`, `https://www.collectibles.uy`, `https://example.com` y `https://collectibles-ecommerce-unauthorized-123.vercel.app` → `OPTIONS 403 Forbidden` y sin cabecera `Access-Control-Allow-Origin` en `GET`.
+
+### 7.4 Vercel Producción (`https://collectibles.com.uy`)
+- **Estado del despliegue:** `success` para `3c0e97bb` (`2026-11-29T06:14:46Z`, `J2eChAC1TDvTPDchybQk4Brqphdu`).
+- **Verificación HTTP no destructiva en vivo:**
+  - `/`, `/shop`, `/login` → `200 OK` (`text/html`).
+  - `https://www.collectibles.com.uy/` → `308 Permanent Redirect` → `https://collectibles.com.uy/`.
+  - `/OneSignalSDKWorker.js` → `200 OK` (`application/javascript`, `276` bytes, OneSignal SDK v16).
+  - `/manifest.webmanifest` (`200`), `/robots.txt` (`200`), `/sitemap.xml` (`200`), `/merchant-feed.xml` (`200`, `1.56 MB`), `/meta-catalog.csv` (`200`, `1.29 MB`).
+  - `0` referencias a `https://collectibles.uy` / `http://collectibles.uy` en HTML, los 28 chunks JS referenciados, `OneSignalSDKWorker.js`, `manifest.webmanifest`, `robots.txt`, `sitemap.xml`, `merchant-feed.xml` y `meta-catalog.csv`.
+  - Bundle vivo (`/assets/AuthContext-Ck45vvnq.js`) contiene `00a0c8cc-6b24-4ad1-9503-2e329ee5c566` y `get_onesignal_identity_token`. Meta Pixel (`1623445247816011`) y Clarity (`x2n71yquay`) verificados en HTML vivo.
+
+### 7.5 Clasificación Final por Componente
+| Componente | Estado |
+|---|---|
+| Supabase Migraciones & RLS (`cobtsgkwcftvexaarwmo`) | `PASS` |
+| Edge Function `notification-dispatcher` (Prod) | `PASS` |
+| Cloudflare Worker CORS & `CATALOG_RUNTIME_ENABLED=false` | `PASS` |
+| Vercel Frontend, SW, Feeds & Dominio `collectibles.com.uy` | `PASS` |
+| OneSignal Token Identity Verification (`Dashboard` + sesión real) | `PENDING_MANUAL_VERIFICATION` |
+| Recepción Push Real en Dispositivo Autorizado | `PENDING_MANUAL_VERIFICATION` |
+
+### 7.6 Checklist Obligatorio de Fase 6 (Acciones Manuales del Propietario)
+1. **OneSignal Dashboard (`00a0c8cc-6b24-4ad1-9503-2e329ee5c566`, Plan Free):** Confirmar `Site URL = https://collectibles.com.uy` y mantener desactivados prompts automáticos duplicados y Web Push Webhooks.
+2. **Verificación previa de `get_onesignal_identity_token`:** Iniciar sesión con un usuario real en `https://collectibles.com.uy` y confirmar en DevTools/Network que `notification-dispatcher` (`action: get_onesignal_identity_token`) devuelve un JWT `ES256` válido (`HTTP 200`).
+3. **Activar Token Identity Verification:** Recién después del paso 2, activar **Token Identity Verification** en OneSignal Dashboard (*Settings > Keys & IDs > Identity Verification*).
+4. **Suscripción en dispositivo real:** Aceptar permisos push desde `https://collectibles.com.uy` con sesión autenticada y verificar que `user_notification_devices` registra la fila con `ownership_verified = true` y `subscription_origin = 'https://collectibles.com.uy'`.
+5. **Prueba de envío real (`test_notification`):** Ejecutar envío de prueba y confirmar recepción real en el navegador/dispositivo.
+6. **Cierre final:** Una vez completados los pasos 1–5, emitir `PRODUCTION_CERTIFIED` y eliminar la rama temporal `fix/onesignal-cloudflare-domain-finalization` si ya no se requiere para rollback.
