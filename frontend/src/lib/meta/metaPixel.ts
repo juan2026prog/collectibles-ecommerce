@@ -66,18 +66,9 @@ export function initPixel(userData?: any) {
   if (!canTrackMeta()) return;
   if (!window.fbq) return;
 
-  const userDataString = userData ? JSON.stringify(userData) : '{}';
-
-  // Evitar inicialización duplicada si el Pixel ya fue inicializado (por index.html o llamada previa)
+  // Evitar inicialización duplicada si el Pixel ya fue inicializado (por index.html o llamada previa).
+  // Meta fbevents.js no soporta fbq('set', 'userData', ...); los datos de usuario post-login se envían por CAPI (metaCapi.ts).
   if (window._metaPixelInitialized) {
-    if (window._metaPixelLastUserData !== userDataString && userData && Object.keys(userData).length > 0) {
-      try {
-        window.fbq('set', 'userData', PIXEL_ID, userData);
-      } catch (err) {
-        if (IS_DEBUG) console.warn('[Meta] fbq set userData warning:', err);
-      }
-      window._metaPixelLastUserData = userDataString;
-    }
     return;
   }
 
@@ -90,7 +81,7 @@ export function initPixel(userData?: any) {
   }
 
   window._metaPixelInitialized = true;
-  window._metaPixelLastUserData = userDataString;
+  window._metaPixelLastUserData = userData ? JSON.stringify(userData) : '{}';
 }
 
 /**

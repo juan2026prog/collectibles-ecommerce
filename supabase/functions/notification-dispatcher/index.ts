@@ -3529,8 +3529,9 @@ serve(async (req: Request) => {
 
           if (osRes.ok) {
             const osIdentityData = await osRes.json().catch(() => ({}));
-            const remoteExternalId = osIdentityData?.identity?.external_id
-              ? String(osIdentityData.identity.external_id).trim()
+            const identityObj = osIdentityData?.identity || osIdentityData?.user?.identity || {};
+            const remoteExternalId = identityObj?.external_id
+              ? String(identityObj.external_id).trim()
               : '';
             if (remoteExternalId && remoteExternalId !== authUserId) {
               console.warn('[register_device] Ownership mismatch', { subIdPrefix: subId.slice(0, 8) });
@@ -3546,57 +3547,73 @@ serve(async (req: Request) => {
           }
 
           // If subscription identity hasn't propagated yet or returned 404/empty external_id,
-          // cross-check the user's subscriptions by external_id in OneSignal.
+          // cross-check by external_id and perform bounded retries for OneSignal login propagation.
           if (!ownershipVerified) {
-            const extRes = await fetch(
-              `https://api.onesignal.com/apps/${encodeURIComponent(ONESIGNAL_APP_ID)}/users/by/external_id/${encodeURIComponent(authUserId)}`,
-              {
-                method: 'GET',
-                headers: {
-                  'Authorization': `Key ${ONESIGNAL_REST_API_KEY}`,
-                  'Accept': 'application/json',
-                },
-                signal: AbortSignal.timeout(8000),
+            const retryDelaysMs = [0, 600, 1200];
+            let lastExtStatus = 0;
+
+            for (let attempt = 0; attempt < retryDelaysMs.length && !ownershipVerified; attempt++) {
+              if (retryDelaysMs[attempt] > 0) {
+                await new Promise((r) => setTimeout(r, retryDelaysMs[attempt]));
+                const retryIdentityRes = await fetch(
+                  `https://api.onesignal.com/apps/${encodeURIComponent(ONESIGNAL_APP_ID)}/subscriptions/${encodeURIComponent(subId)}/user/identity`,
+                  {
+                    method: 'GET',
+                    headers: {
+                      'Authorization': `Key ${ONESIGNAL_REST_API_KEY}`,
+                      'Accept': 'application/json',
+                    },
+                    signal: AbortSignal.timeout(5000),
+                  }
+                );
+                if (retryIdentityRes.ok) {
+                  const retryData = await retryIdentityRes.json().catch(() => ({}));
+                  const retryIdentity = retryData?.identity || retryData?.user?.identity || {};
+                  const retryExtId = retryIdentity?.external_id
+                    ? String(retryIdentity.external_id).trim()
+                    : '';
+                  if (retryExtId && retryExtId !== authUserId) {
+                    return new Response(
+                      JSON.stringify({ error: 'Titularidad de suscripción rechazada: el dispositivo está vinculado a otro usuario en OneSignal.' }),
+                      { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+                    );
+                  }
+                  if (retryExtId === authUserId) {
+                    ownershipVerified = true;
+                    verificationMethod = attempt === 0 ? 'onesignal_external_id_match' : 'onesignal_external_id_match_retry';
+                    break;
+                  }
+                }
               }
-            );
-            if (extRes.ok) {
-              const osUser = await extRes.json().catch(() => ({}));
-              const subs: any[] = Array.isArray(osUser?.subscriptions) ? osUser.subscriptions : [];
-              const hasSub = subs.some((s: any) => String(s?.id || '').trim() === subId);
-              if (hasSub) {
-                ownershipVerified = true;
-                verificationMethod = 'onesignal_external_id_subscriptions_match';
-              }
-            }
-            if (!ownershipVerified) {
-              // Brief retry to allow OneSignal.login() external_id propagation
-              await new Promise((r) => setTimeout(r, 400));
-              const retryRes = await fetch(
-                `https://api.onesignal.com/apps/${encodeURIComponent(ONESIGNAL_APP_ID)}/subscriptions/${encodeURIComponent(subId)}/user/identity`,
+
+              const extRes = await fetch(
+                `https://api.onesignal.com/apps/${encodeURIComponent(ONESIGNAL_APP_ID)}/users/by/external_id/${encodeURIComponent(authUserId)}`,
                 {
                   method: 'GET',
                   headers: {
                     'Authorization': `Key ${ONESIGNAL_REST_API_KEY}`,
                     'Accept': 'application/json',
                   },
-                  signal: AbortSignal.timeout(5000),
+                  signal: AbortSignal.timeout(6000),
                 }
               );
-              if (retryRes.ok) {
-                const retryData = await retryRes.json().catch(() => ({}));
-                const retryExtId = retryData?.identity?.external_id
-                  ? String(retryData.identity.external_id).trim()
-                  : '';
-                if (retryExtId === authUserId) {
+              lastExtStatus = extRes.status;
+              if (extRes.ok) {
+                const osUser = await extRes.json().catch(() => ({}));
+                const subs: any[] = Array.isArray(osUser?.subscriptions) ? osUser.subscriptions : [];
+                const hasSub = subs.some((s: any) => String(s?.id || '').trim() === subId);
+                if (hasSub) {
                   ownershipVerified = true;
-                  verificationMethod = 'onesignal_external_id_match_retry';
+                  verificationMethod = 'onesignal_external_id_subscriptions_match';
+                  break;
                 }
               }
             }
+
             if (!ownershipVerified && !osRes.ok) {
               console.warn('[register_device] OneSignal subscription verification failed', {
                 osStatus: osRes.status,
-                extStatus: extRes.status,
+                extStatus: lastExtStatus,
                 subIdPrefix: subId.slice(0, 8),
               });
               return new Response(
@@ -3607,6 +3624,11 @@ serve(async (req: Request) => {
               );
             }
             if (!ownershipVerified) {
+              console.warn('[register_device] Pending external_id propagation', {
+                osStatus: osRes.status,
+                extStatus: lastExtStatus,
+                subIdPrefix: subId.slice(0, 8),
+              });
               verificationMethod = 'pending_external_id_verification';
             }
           }

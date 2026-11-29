@@ -677,7 +677,7 @@ describe('OneSignal SDK v16 Terminal Init Errors (Hotfix)', () => {
     expect(mockInvoke).not.toHaveBeenCalled();
   });
 
-  it('does not call fbq("init", ...) a second time when Meta Pixel is already initialized', () => {
+  it('does not call fbq("init", ...) or unsupported fbq("set", "userData", ...) when Meta Pixel is already initialized', () => {
     setMockLocation('https://collectibles.com.uy/');
     const fbqMock = vi.fn();
     (window as any).fbq = fbqMock;
@@ -686,8 +686,7 @@ describe('OneSignal SDK v16 Terminal Init Errors (Hotfix)', () => {
 
     initPixel({ em: 'hashed-email' });
 
-    expect(fbqMock).not.toHaveBeenCalledWith('init', expect.anything(), expect.anything());
-    expect(fbqMock).toHaveBeenCalledWith('set', 'userData', '1623445247816011', { em: 'hashed-email' });
+    expect(fbqMock).not.toHaveBeenCalled();
   });
 
   it('removes failed OneSignal script element on ERR_CONNECTION_CLOSED so retry creates a fresh script', async () => {

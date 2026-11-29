@@ -841,6 +841,40 @@ export async function syncDeviceToDatabase(
       return false;
     }
 
+    if (
+      active &&
+      data &&
+      data.ownership_verified === false &&
+      data.verification_method === 'pending_external_id_verification'
+    ) {
+      setSyncPendingFlag(subscriptionId, userId);
+      // Bounded background retry for OneSignal server-side external_id propagation
+      if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+        window.setTimeout(async () => {
+          if (activeExternalUserId !== userId || !hasSyncPendingFlag()) return;
+          const { data: { session } } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+          if (!session?.user || session.user.id !== userId) return;
+          await supabase.functions.invoke('notification-dispatcher', {
+            body: {
+              event_type: 'register_device',
+              subscription_id: subscriptionId,
+              vendor_id: vendorId,
+              device_name: getDeviceName(),
+              user_agent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
+              platform,
+              subscription_origin: origin,
+              active: true,
+            },
+          }).then(({ data: retryData }) => {
+            if (retryData?.ownership_verified === true) {
+              setSyncPendingFlag(null, null);
+            }
+          }).catch(() => undefined);
+        }, 3500);
+      }
+      return true;
+    }
+
     setSyncPendingFlag(null, null);
     return true;
   } catch (err: any) {
