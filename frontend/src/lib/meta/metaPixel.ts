@@ -68,8 +68,16 @@ export function initPixel(userData?: any) {
 
   const userDataString = userData ? JSON.stringify(userData) : '{}';
 
-  // Evitar inicialización redundante si ya fue inicializado con la misma información de usuario
-  if (window._metaPixelInitialized && window._metaPixelLastUserData === userDataString) {
+  // Evitar inicialización duplicada si el Pixel ya fue inicializado (por index.html o llamada previa)
+  if (window._metaPixelInitialized) {
+    if (window._metaPixelLastUserData !== userDataString && userData && Object.keys(userData).length > 0) {
+      try {
+        window.fbq('set', 'userData', userData);
+      } catch (err) {
+        if (IS_DEBUG) console.warn('[Meta] fbq set userData warning:', err);
+      }
+      window._metaPixelLastUserData = userDataString;
+    }
     return;
   }
 

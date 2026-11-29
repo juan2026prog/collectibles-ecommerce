@@ -3568,6 +3568,31 @@ serve(async (req: Request) => {
                 verificationMethod = 'onesignal_external_id_subscriptions_match';
               }
             }
+            if (!ownershipVerified) {
+              // Brief retry to allow OneSignal.login() external_id propagation
+              await new Promise((r) => setTimeout(r, 400));
+              const retryRes = await fetch(
+                `https://api.onesignal.com/apps/${encodeURIComponent(ONESIGNAL_APP_ID)}/subscriptions/${encodeURIComponent(subId)}/user/identity`,
+                {
+                  method: 'GET',
+                  headers: {
+                    'Authorization': `Key ${ONESIGNAL_REST_API_KEY}`,
+                    'Accept': 'application/json',
+                  },
+                  signal: AbortSignal.timeout(5000),
+                }
+              );
+              if (retryRes.ok) {
+                const retryData = await retryRes.json().catch(() => ({}));
+                const retryExtId = retryData?.identity?.external_id
+                  ? String(retryData.identity.external_id).trim()
+                  : '';
+                if (retryExtId === authUserId) {
+                  ownershipVerified = true;
+                  verificationMethod = 'onesignal_external_id_match_retry';
+                }
+              }
+            }
             if (!ownershipVerified && !osRes.ok) {
               console.warn('[register_device] OneSignal subscription verification failed', {
                 osStatus: osRes.status,
@@ -3580,6 +3605,9 @@ serve(async (req: Request) => {
                 }),
                 { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
               );
+            }
+            if (!ownershipVerified) {
+              verificationMethod = 'pending_external_id_verification';
             }
           }
         } catch (osErr: any) {

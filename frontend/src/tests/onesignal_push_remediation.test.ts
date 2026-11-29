@@ -37,6 +37,7 @@ vi.mock('../lib/supabase', () => ({
 }));
 
 import { evaluateOneSignalOrigin } from '../config/onesignal';
+import { initPixel } from '../lib/meta/metaPixel';
 import {
   initOneSignalSDK,
   getPushStatus,
@@ -655,5 +656,37 @@ describe('OneSignal SDK v16 Terminal Init Errors (Hotfix)', () => {
       'No se pudo verificar la suscripción en OneSignal (HTTP 404).'
     );
     errSpy.mockRestore();
+  });
+
+  it('skips unregister_device Edge Function call on logout when Supabase session is already absent (prevents 401)', async () => {
+    installPushGlobals('granted');
+    const sdk = createMockOneSignal({ permission: true, subId: 'sub-logout-1', optedIn: true });
+    const pInit = initOneSignalSDK({ timeoutMs: 1000, maxRetries: 0 });
+    await new Promise((r) => setTimeout(r, 15));
+    for (const cb of window.OneSignalDeferred || []) {
+      await cb(sdk);
+    }
+    await pInit;
+
+    mockGetSession.mockResolvedValue({ data: { session: null } });
+    mockInvoke.mockClear();
+
+    const ok = await logoutOneSignalUser('user-logout-1');
+    expect(ok).toBe(true);
+    expect(sdk.logout).toHaveBeenCalledTimes(1);
+    expect(mockInvoke).not.toHaveBeenCalled();
+  });
+
+  it('does not call fbq("init", ...) a second time when Meta Pixel is already initialized', () => {
+    setMockLocation('https://collectibles.com.uy/');
+    const fbqMock = vi.fn();
+    (window as any).fbq = fbqMock;
+    (window as any)._metaPixelInitialized = true;
+    (window as any)._metaPixelLastUserData = '{}';
+
+    initPixel({ em: 'hashed-email' });
+
+    expect(fbqMock).not.toHaveBeenCalledWith('init', expect.anything(), expect.anything());
+    expect(fbqMock).toHaveBeenCalledWith('set', 'userData', { em: 'hashed-email' });
   });
 });

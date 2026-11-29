@@ -76,6 +76,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(!cachedProfile);
   const fetchedUserIdRef = useRef<string | null>(null);
   const oneSignalSyncedUserIdRef = useRef<string | null>(null);
+  const signingOutRef = useRef<boolean>(false);
 
   useEffect(() => {
     // Auth must never leave the whole application behind an infinite spinner.
@@ -107,7 +108,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } else {
         const previousUserId = oneSignalSyncedUserIdRef.current || fetchedUserIdRef.current;
         oneSignalSyncedUserIdRef.current = null;
-        if (previousUserId || event === 'SIGNED_OUT') {
+        if (!signingOutRef.current && (previousUserId || event === 'SIGNED_OUT')) {
           void logoutOneSignalUser(previousUserId).catch((err) => {
             console.warn('[AuthContext] OneSignal logout failed (non-blocking):', err);
           });
@@ -243,14 +244,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signOutFn = useCallback(async () => {
-    // Supabase sign-out is authoritative; push cleanup must not block it.
-    void logoutOneSignalUser().catch((err) => {
-      console.warn('[AuthContext] OneSignal logout failed (non-blocking):', err);
-    });
-    await supabase.auth.signOut();
-    setProfile(null);
-    setCachedProfile(null);
-  }, []);
+    signingOutRef.current = true;
+    const currentUid = oneSignalSyncedUserIdRef.current || fetchedUserIdRef.current || user?.id || null;
+    oneSignalSyncedUserIdRef.current = null;
+    try {
+      // Deactivate private device registration BEFORE invalidating Supabase session JWT (prevents 401),
+      // bounded by a short timeout so sign-out never hangs.
+      await Promise.race([
+        logoutOneSignalUser(currentUid).catch((err) => {
+          console.warn('[AuthContext] OneSignal logout failed (non-blocking):', err);
+        }),
+        new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+      ]);
+      await supabase.auth.signOut();
+      setProfile(null);
+      setCachedProfile(null);
+    } finally {
+      signingOutRef.current = false;
+    }
+  }, [user?.id]);
 
   const isSuperAdmin = Boolean(
     profile?.role === 'super_admin' ||

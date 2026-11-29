@@ -795,6 +795,13 @@ export async function syncDeviceToDatabase(
   const platform = getMobilePlatform();
 
   try {
+    if (!active) {
+      const { data: { session } } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+      if (!session?.access_token) {
+        // Session already invalidated (e.g. post-signOut); skip Edge Function call to avoid 401
+        return false;
+      }
+    }
     const eventType = active ? 'register_device' : 'unregister_device';
     const { data, error } = await supabase.functions.invoke('notification-dispatcher', {
       body: {
