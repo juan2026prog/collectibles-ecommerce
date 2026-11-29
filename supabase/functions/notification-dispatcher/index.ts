@@ -211,7 +211,10 @@ serve(async (req: Request) => {
     const authHeader = req.headers.get('Authorization');
     const token = authHeader?.replace(/^Bearer\s+/i, '').trim();
     const cronSecretHeader = req.headers.get('x-collectibles-cron-secret')?.trim();
-    const webhookSecretHeader = req.headers.get('x-webhook-secret')?.trim() || webhook_secret;
+    const webhookSecretHeader =
+      req.headers.get('x-webhook-secret')?.trim() ||
+      req.headers.get('x-onesignal-signature')?.trim() ||
+      webhook_secret;
     const svixId = req.headers.get('svix-id')?.trim() || null;
     const svixTimestamp = req.headers.get('svix-timestamp')?.trim() || null;
     const svixSignature = req.headers.get('svix-signature')?.trim() || null;
@@ -244,17 +247,23 @@ serve(async (req: Request) => {
       }
     }
 
-    // Layer C: Webhook Secret from site_settings or env
+    // Layer C: Webhook Secret from site_settings or env (Resend / WhatsApp / OneSignal)
     if (!isAuthorized && webhookSecretHeader) {
-      const envWebhookSecret = Deno.env.get('RESEND_WEBHOOK_SECRET') || Deno.env.get('WEBHOOK_SECRET');
-      if (envWebhookSecret && webhookSecretHeader === envWebhookSecret) {
+      const envWebhookSecret =
+        Deno.env.get('RESEND_WEBHOOK_SECRET') ||
+        Deno.env.get('WEBHOOK_SECRET');
+      const envOneSignalSecret = Deno.env.get('ONESIGNAL_WEBHOOK_SECRET');
+      if (
+        (envWebhookSecret && webhookSecretHeader === envWebhookSecret) ||
+        (envOneSignalSecret && webhookSecretHeader === envOneSignalSecret)
+      ) {
         isAuthorized = true;
         isSystemCaller = true;
       } else {
         const { data: secretSettings } = await supabaseAdmin
           .from('site_settings')
           .select('key, value')
-          .in('key', ['whatsapp_webhook_secret', 'resend_webhook_secret']);
+          .in('key', ['whatsapp_webhook_secret', 'resend_webhook_secret', 'onesignal_webhook_secret']);
         const matched = (secretSettings || []).some((s: any) => s.value && s.value === webhookSecretHeader);
         if (matched) {
           isAuthorized = true;
@@ -551,7 +560,7 @@ serve(async (req: Request) => {
       idempotencyKey: string,
       scope: RoleScope,
       evType: string,
-      extraMeta?: { order_id?: string | null; suborder_id?: string | null; affiliate_id?: string | null; outbox_id?: string | null }
+      extraMeta?: { order_id?: string | null; suborder_id?: string | null; affiliate_id?: string | null; outbox_id?: string | null; subscriptionIdsOverride?: string[] }
     ): Promise<{ success: boolean; transientError?: boolean; error?: string }> => {
       if (await isAlreadyDispatched(idempotencyKey)) {
         return { success: true };
@@ -578,21 +587,71 @@ serve(async (req: Request) => {
         return { success: false, transientError: false, error: 'ONESIGNAL_REST_API_KEY no configurado' };
       }
 
+      const safeOrigin = resolveTrustedReturnOrigin(targetUrl);
+      let safeTargetUrl = getOfficialSiteUrl();
+      try {
+        const parsedTarget = new URL(targetUrl, safeOrigin);
+        if (parsedTarget.origin === safeOrigin) {
+          safeTargetUrl = parsedTarget.toString();
+        }
+      } catch {
+        safeTargetUrl = getOfficialSiteUrl();
+      }
+
       const validUserIds = userIds.filter(Boolean);
+      const overrideSubs = (extraMeta?.subscriptionIdsOverride || []).filter(Boolean);
       const payload: any = {
         app_id: ONESIGNAL_APP_ID,
         headings: { es: title, en: title },
         contents: { es: message, en: message },
-        url: targetUrl
+        url: safeTargetUrl,
+        web_url: safeTargetUrl
       };
 
-      if (validUserIds.length > 0) {
-        payload.target_channel = "push";
-        payload.include_aliases = { external_id: validUserIds };
+      if (overrideSubs.length > 0) {
+        payload.include_subscription_ids = overrideSubs;
+      } else if (validUserIds.length > 0) {
+        // Resolve ONLY active, non-legacy subscription IDs from user_notification_devices.
+        // Never use include_aliases: { external_id } directly so legacy collectibles.uy subscriptions
+        // linked in OneSignal cannot receive private or transactional notifications.
+        const { data: userDevices } = await supabaseAdmin
+          .from('user_notification_devices')
+          .select('provider_subscription_id, subscription_origin')
+          .in('user_id', validUserIds)
+          .eq('provider', 'onesignal')
+          .eq('active', true);
+
+        const safeUserSubIds = (userDevices || [])
+          .filter((d: any) => d.subscription_origin !== 'legacy_untrusted_origin')
+          .map((d: any) => d.provider_subscription_id)
+          .filter(Boolean);
+
+        if (safeUserSubIds.length === 0) {
+          await logNotification({
+            scope,
+            vendor_id: vendorId,
+            user_id: validUserIds[0] || null,
+            affiliate_id: extraMeta?.affiliate_id || null,
+            order_id: extraMeta?.order_id || null,
+            suborder_id: extraMeta?.suborder_id || null,
+            outbox_id: extraMeta?.outbox_id || null,
+            event_type: evType,
+            channel: 'push',
+            provider: 'onesignal',
+            recipient: 'Sin dispositivos vigentes',
+            status: 'provider_unavailable',
+            idempotency_key: idempotencyKey,
+            is_permanent_error: true,
+            error_message: 'Sin dispositivos push activos en el dominio actual (suscripciones legacy excluidas).'
+          });
+          return { success: false, transientError: false, error: 'Sin dispositivos push activos en el dominio actual' };
+        }
+
+        payload.include_subscription_ids = safeUserSubIds;
       } else {
         let query = supabaseAdmin
           .from('user_notification_devices')
-          .select('provider_subscription_id')
+          .select('provider_subscription_id, subscription_origin')
           .eq('active', true);
 
         if (vendorId) {
@@ -602,7 +661,10 @@ serve(async (req: Request) => {
         }
 
         const { data: devices } = await query;
-        const subscriptionIds = (devices || []).map((d: any) => d.provider_subscription_id).filter(Boolean);
+        const subscriptionIds = (devices || [])
+          .filter((d: any) => d.subscription_origin !== 'legacy_untrusted_origin')
+          .map((d: any) => d.provider_subscription_id)
+          .filter(Boolean);
 
         if (subscriptionIds.length === 0) {
           await logNotification({
@@ -637,6 +699,16 @@ serve(async (req: Request) => {
         });
 
         const resData = await response.json().catch(() => ({}));
+        const invalidIds: string[] = Array.isArray(resData?.errors?.invalid_player_ids)
+          ? resData.errors.invalid_player_ids
+          : [];
+        if (invalidIds.length > 0) {
+          await supabaseAdmin
+            .from('user_notification_devices')
+            .update({ active: false, last_seen_at: new Date().toISOString() })
+            .in('provider_subscription_id', invalidIds);
+        }
+
         if (!response.ok) {
           const isTransient = response.status >= 500 || response.status === 429;
           const errStr = resData?.errors?.[0] || JSON.stringify(resData);
@@ -669,7 +741,11 @@ serve(async (req: Request) => {
           event_type: evType,
           channel: 'push',
           provider: 'onesignal',
-          recipient: validUserIds.length > 0 ? `${validUserIds.length} usuario(s)` : 'Dispositivo(s) registrados',
+          recipient: overrideSubs.length > 0
+            ? 'Dispositivo seleccionado'
+            : validUserIds.length > 0
+            ? `${validUserIds.length} usuario(s)`
+            : 'Dispositivo(s) registrados',
           status: 'sent', // Accepted by OneSignal (not falsely declared delivered until webhook confirmation)
           idempotency_key: idempotencyKey,
           provider_message_id: resData?.id || null
@@ -2911,8 +2987,42 @@ serve(async (req: Request) => {
       );
     }
 
-    // 5B. ONESIGNAL PUSH DELIVERY WEBHOOK
+    // 5B. ONESIGNAL PUSH DELIVERY WEBHOOK (Fail-Closed)
     if (event_type === 'onesignal_delivery_webhook') {
+      let osWebhookSecret = (Deno.env.get('ONESIGNAL_WEBHOOK_SECRET') || '').trim();
+      if (!osWebhookSecret) {
+        const { data: osSecretRow } = await supabaseAdmin
+          .from('site_settings')
+          .select('value')
+          .eq('key', 'onesignal_webhook_secret')
+          .maybeSingle();
+        osWebhookSecret = (osSecretRow?.value || '').trim();
+      }
+
+      if (!osWebhookSecret || osWebhookSecret.length < 16) {
+        return new Response(
+          JSON.stringify({ error: 'ONESIGNAL_WEBHOOK_SECRET is not configured (fail-closed).' }),
+          { status: 503, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+
+      const providedOsSecret =
+        req.headers.get('x-onesignal-signature')?.trim() ||
+        req.headers.get('x-webhook-secret')?.trim() ||
+        '';
+
+      let sigDiff = providedOsSecret.length === osWebhookSecret.length ? 0 : 1;
+      const cmpLen = Math.min(providedOsSecret.length, osWebhookSecret.length);
+      for (let i = 0; i < cmpLen; i++) {
+        sigDiff |= providedOsSecret.charCodeAt(i) ^ osWebhookSecret.charCodeAt(i);
+      }
+      if (!providedOsSecret || sigDiff !== 0) {
+        return new Response(
+          JSON.stringify({ error: 'Invalid OneSignal webhook signature' }),
+          { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+
       const osEvent = String(body.event || body.webhook_type || '');
       const notificationId = String(body.notification_id || body.provider_message_id || body.id || '').trim();
       const webhookEventId = String(body.webhook_event_id || `${osEvent}:${notificationId}`).trim();
@@ -2922,6 +3032,20 @@ serve(async (req: Request) => {
         return new Response(
           JSON.stringify({ error: 'Invalid OneSignal webhook payload: missing notification_id' }),
           { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+
+      // Replay / Idempotency protection
+      const { data: existingEventLog } = await supabaseAdmin
+        .from('notification_logs')
+        .select('id, status')
+        .eq('webhook_event_id', webhookEventId)
+        .maybeSingle();
+
+      if (existingEventLog) {
+        return new Response(
+          JSON.stringify({ success: true, idempotent: true, webhook_event_id: webhookEventId }),
+          { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
       }
 
@@ -2956,6 +3080,7 @@ serve(async (req: Request) => {
           success: true,
           provider: 'onesignal',
           provider_message_id: notificationId,
+          webhook_event_id: webhookEventId,
           new_status: nextStatus,
           updated_count: updatedOsLogs?.length || 0,
         }),
@@ -3222,12 +3347,24 @@ serve(async (req: Request) => {
       }
     }
 
-    // Test Notification (Admin & Vendor Settings UI)
+    // Test Notification (Customer, Vendor, Affiliate & Admin UI — strictly isolated to current user/device)
     if (event_type === 'test_notification') {
       const testChannel = body.channel || 'push';
       const targetUserId = isSystemCaller ? (body_user_ids?.[0] || authUserId) : authUserId;
       const testKey = `test:${testChannel}:${targetUserId || 'test'}:${Date.now()}`;
-      const scope: RoleScope = body_vendor_id ? 'vendor' : 'admin';
+      const scope: RoleScope = body_vendor_id
+        ? 'vendor'
+        : body.scope === 'customer' || body.scope === 'affiliate'
+        ? body.scope
+        : 'admin';
+      const testActionUrl =
+        scope === 'vendor'
+          ? '/vendor?tab=settings'
+          : scope === 'customer'
+          ? '/account?tab=notifications'
+          : scope === 'affiliate'
+          ? '/affiliate?tab=notifications'
+          : '/admin/notifications';
 
       // Also insert into In-App Activity Center so user sees immediate feedback in bell
       await dispatchInAppNotification({
@@ -3238,7 +3375,7 @@ serve(async (req: Request) => {
         event_type: 'test_notification',
         title: `🔔 Notificación de prueba (${testChannel.toUpperCase()})`,
         body: `Prueba de canal ${testChannel.toUpperCase()} ejecutada correctamente.`,
-        action_url: scope === 'vendor' ? '/vendor?tab=settings' : '/admin/notifications',
+        action_url: testActionUrl,
         severity: 'success',
         idempotency_key: `inapp:${testKey}`
       });
@@ -3283,9 +3420,39 @@ serve(async (req: Request) => {
         const title = body.title || "Collectibles Marketplace";
         const message = body.body || "Esta es una notificación de prueba. Todo está funcionando correctamente. ✅";
         const targetUrl = resolveTrustedReturnOrigin(body.url);
+        const requestedSubId = typeof body.subscription_id === 'string' ? body.subscription_id.trim() : '';
 
         if (targetUserId) {
-          await dispatchPushProvider([targetUserId], body_vendor_id || null, title, message, targetUrl, testKey, scope, 'test_notification');
+          let verifiedSubIds: string[] = [];
+          if (requestedSubId) {
+            const { data: ownedDev } = await supabaseAdmin
+              .from('user_notification_devices')
+              .select('provider_subscription_id')
+              .eq('user_id', targetUserId)
+              .eq('provider_subscription_id', requestedSubId)
+              .eq('active', true)
+              .maybeSingle();
+            if (ownedDev?.provider_subscription_id) {
+              verifiedSubIds = [ownedDev.provider_subscription_id];
+            } else {
+              return new Response(
+                JSON.stringify({ success: false, error: 'El dispositivo seleccionado no pertenece a tu cuenta o no está activo.' }),
+                { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+              );
+            }
+          }
+
+          await dispatchPushProvider(
+            [targetUserId],
+            body_vendor_id || null,
+            title,
+            message,
+            targetUrl,
+            testKey,
+            scope,
+            'test_notification',
+            { subscriptionIdsOverride: verifiedSubIds }
+          );
         } else {
           await logNotification({
             scope,

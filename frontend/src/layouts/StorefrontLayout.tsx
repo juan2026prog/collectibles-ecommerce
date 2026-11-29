@@ -19,6 +19,7 @@ import WhatsAppFAB from '../components/WhatsAppFAB';
 import MobileBottomNav from '../components/MobileBottomNav';
 import { supabase } from '../lib/supabase';
 import CookieConsent from '../components/CookieConsent';
+import VisitorCommercialPushPrompt from '../components/common/VisitorCommercialPushPrompt';
 import CartDrawer from '../components/CartDrawer';
 import CompareTray from '../components/compare/CompareTray';
 import CollectiblesAIAssistant from '../components/support/CollectiblesAIAssistant';
@@ -1133,6 +1134,7 @@ export default function StorefrontLayout() {
       <MobileBottomNav />
       <WhatsAppFAB />
       <CookieConsent />
+      <VisitorCommercialPushPrompt />
       <CartDrawer />
       {isModuleVisible('compare') && <CompareTray />}
       <CollectiblesAIAssistant />

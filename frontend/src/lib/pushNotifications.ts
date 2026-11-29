@@ -1,5 +1,8 @@
 import { supabase } from './supabase';
-import { ONESIGNAL_APP_ID } from '../config/onesignal';
+import {
+  evaluateOneSignalOrigin,
+  type OneSignalOriginDecision,
+} from '../config/onesignal';
 
 declare global {
   interface Window {
@@ -9,12 +12,33 @@ declare global {
 }
 
 export type PushPermissionState =
-  | 'granted'         // Activas en este dispositivo
-  | 'default'         // Permiso pendiente
-  | 'denied'          // Bloqueadas por navegador
-  | 'not_supported'   // Navegador no compatible
-  | 'unconfigured'    // OneSignal no configurado
-  | 'error';          // Error de registro
+  | 'granted'         // Permiso concedido + suscripción activa y opted-in
+  | 'default'         // Permiso pendiente (nunca tratado como denied)
+  | 'denied'          // Bloqueado explícitamente por el navegador
+  | 'not_supported'   // Navegador / contexto no compatible (ej. iOS sin PWA)
+  | 'unconfigured'    // App ID no configurado o bloqueado por dominio/origen
+  | 'error';          // Error de inicialización o sincronización
+
+export type MobilePlatform = 'android' | 'ios' | 'desktop' | 'other_mobile';
+
+export type CommercialTopicKey =
+  | 'launches'
+  | 'restocks'
+  | 'offers'
+  | 'presales'
+  | 'news';
+
+export const COMMERCIAL_TOPICS: Array<{
+  key: CommercialTopicKey;
+  label: string;
+  description: string;
+}> = [
+  { key: 'launches', label: 'Nuevos lanzamientos', description: 'Figuras y preventas recién anunciadas' },
+  { key: 'restocks', label: 'Reposiciones', description: 'Aviso cuando vuelve stock de piezas agotadas' },
+  { key: 'offers', label: 'Ofertas', description: 'Promociones y descuentos por tiempo limitado' },
+  { key: 'presales', label: 'Preventas', description: 'Apertura de reservas y cupos limitados' },
+  { key: 'news', label: 'Novedades de productos', description: 'Nuevas líneas, marcas y colecciones' },
+];
 
 export interface DeviceSubscriptionRecord {
   id?: string;
@@ -24,6 +48,8 @@ export interface DeviceSubscriptionRecord {
   provider_subscription_id: string;
   device_name: string;
   user_agent?: string;
+  platform?: MobilePlatform | string;
+  subscription_origin?: string | null;
   active: boolean;
   created_at?: string;
   last_seen_at?: string;
@@ -31,43 +57,89 @@ export interface DeviceSubscriptionRecord {
 
 export interface PushStatusInfo {
   state: PushPermissionState;
+  browserPermission: NotificationPermission | 'not_supported';
   isIOSNonStandalone: boolean;
   subscriptionId: string | null;
+  hasSubscription: boolean;
   optedIn: boolean;
+  syncPending: boolean;
+  initError: string | null;
   appIdConfigured: boolean;
+  originAllowed: boolean;
+  originReason: OneSignalOriginDecision['reason'];
+  canonicalRedirectUrl: string | null;
 }
 
-let sdkInitPromise: Promise<boolean> | null = null;
-let listenersInitialized = false;
+const ONESIGNAL_SDK_URL = 'https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js';
+const ONESIGNAL_SCRIPT_ID = 'onesignal-sdk-v16';
+const DEFAULT_INIT_TIMEOUT_MS = 8000;
+const SYNC_PENDING_STORAGE_KEY = 'collectibles_push_sync_pending_v1';
+const COMMERCIAL_PREFS_STORAGE_KEY = 'collectibles_visitor_commercial_push_v1';
+const PROMPT_DISMISS_STORAGE_KEY = 'collectibles_visitor_push_dismissed_at_v1';
 
-/**
- * Check if running on local environment (localhost / 127.0.0.1)
- */
+let sdkInitPromise: Promise<boolean> | null = null;
+let initializedSDK: any = null;
+let initializedAppId: string | null = null;
+let lastInitError: string | null = null;
+let listenersInitialized = false;
+let activeExternalUserId: string | null = null;
+let authQueue: Promise<unknown> = Promise.resolve();
+
+function enqueueAuthOp<T>(fn: () => Promise<T>): Promise<T> {
+  const next = authQueue.then(fn, fn);
+  authQueue = next.catch(() => undefined);
+  return next;
+}
+
+function setSyncPendingFlag(subId: string | null, userId: string | null) {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (subId && userId) {
+      window.localStorage.setItem(SYNC_PENDING_STORAGE_KEY, JSON.stringify({ subId, userId, at: Date.now() }));
+    } else {
+      window.localStorage.removeItem(SYNC_PENDING_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function hasSyncPendingFlag(): boolean {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return false;
+    return Boolean(window.localStorage.getItem(SYNC_PENDING_STORAGE_KEY));
+  } catch {
+    return false;
+  }
+}
+
+function getActiveSDK(): any {
+  if (initializedSDK) return initializedSDK;
+  if (typeof window !== 'undefined' && window.OneSignal && typeof window.OneSignal.User === 'object') {
+    return window.OneSignal;
+  }
+  return null;
+}
+
 export function isLocalhost(): boolean {
   if (typeof window === 'undefined') return false;
   const hostname = window.location.hostname;
   return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
 }
 
-/**
- * Helper to get device name / user agent descriptor
- */
 export function getDeviceName(): string {
   if (typeof navigator === 'undefined') return 'Navegador Web';
   const ua = navigator.userAgent;
   if (/android/i.test(ua)) return 'Android Chrome';
   if (/iphone|ipad|ipod/i.test(ua)) return 'iOS Safari';
-  if (/windows/i.test(ua)) return 'Windows Desktop';
-  if (/macintosh/i.test(ua)) return 'Mac Desktop';
+  if (/edg\//i.test(ua) && /windows/i.test(ua)) return 'Windows Edge';
+  if (/windows/i.test(ua)) return 'Windows Chrome';
+  if (/macintosh/i.test(ua) && /safari/i.test(ua) && !/chrome/i.test(ua)) return 'macOS Safari';
+  if (/macintosh/i.test(ua)) return 'macOS Chrome';
   if (/linux/i.test(ua)) return 'Linux Desktop';
   return 'Navegador Web';
 }
 
-export type MobilePlatform = 'android' | 'ios' | 'desktop' | 'other_mobile';
-
-/**
- * Detect current platform combining navigator.userAgent, userAgentData, maxTouchPoints & display-mode standalone
- */
 export function getMobilePlatform(): MobilePlatform {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') {
     return 'desktop';
@@ -76,33 +148,21 @@ export function getMobilePlatform(): MobilePlatform {
   const ua = navigator.userAgent || '';
   const lowerUA = ua.toLowerCase();
 
-  // 1. Android check
-  if (/android/i.test(ua)) {
-    return 'android';
-  }
+  if (/android/i.test(ua)) return 'android';
+  if (/iphone|ipad|ipod/i.test(ua)) return 'ios';
 
-  // 2. iOS (iPhone, iPad, iPod) check
-  if (/iphone|ipad|ipod/i.test(ua)) {
-    return 'ios';
-  }
-
-  // iPad OS 13+ desktop mode sends 'Macintosh' user agent but has touch points
   if (/macintosh/i.test(ua) && typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1) {
     return 'ios';
   }
 
-  // 3. UserAgentData Client Hints check if supported
   const uaData = (navigator as any).userAgentData;
-  if (uaData) {
-    if (uaData.mobile) {
-      const platform = (uaData.platform || '').toLowerCase();
-      if (platform.includes('android')) return 'android';
-      if (platform.includes('ios') || platform.includes('iphone') || platform.includes('ipad')) return 'ios';
-      return 'other_mobile';
-    }
+  if (uaData?.mobile) {
+    const platform = (uaData.platform || '').toLowerCase();
+    if (platform.includes('android')) return 'android';
+    if (platform.includes('ios') || platform.includes('iphone') || platform.includes('ipad')) return 'ios';
+    return 'other_mobile';
   }
 
-  // 4. Other mobile device check
   if (/mobile|tablet|ipod|blackberry|opera mini|iemobile|silk|kindle/i.test(lowerUA)) {
     return 'other_mobile';
   }
@@ -110,39 +170,37 @@ export function getMobilePlatform(): MobilePlatform {
   return 'desktop';
 }
 
-/**
- * Check if device is iOS (iPhone/iPad)
- */
-export function isIOSDevice(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  const platform = getMobilePlatform();
-  return platform === 'ios';
+export function getDevicePushTitle(platform: MobilePlatform = getMobilePlatform()): string {
+  if (platform === 'desktop') return 'Notificaciones en esta computadora';
+  if (platform === 'android' || platform === 'ios' || platform === 'other_mobile') {
+    return 'Notificaciones en este celular';
+  }
+  return 'Notificaciones en este dispositivo';
 }
 
-/**
- * Check if web app is running in Standalone PWA mode (Required for Web Push in iOS 16.4+)
- */
+export function isIOSDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return getMobilePlatform() === 'ios';
+}
+
 export function isStandaloneMode(): boolean {
   if (typeof window === 'undefined') return false;
-  const isStandaloneMatchMedia = window.matchMedia('(display-mode: standalone)').matches;
+  const isStandaloneMatchMedia =
+    typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches;
   const isNavigatorStandalone = (navigator as any).standalone === true;
   return isStandaloneMatchMedia || isNavigatorStandalone;
 }
 
-/**
- * Check if Push Notifications are supported by current browser
- */
 export function isPushSupported(): boolean {
-  if (typeof window === 'undefined') return false;
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
   const hasNotification = 'Notification' in window;
   const hasServiceWorker = 'serviceWorker' in navigator;
   const hasPushManager = 'PushManager' in window;
-  
+
   if (!hasNotification || !hasServiceWorker || !hasPushManager) {
     return false;
   }
 
-  // On iOS, Web Push is only supported on iOS 16.4+ when added to Home Screen (standalone)
   if (isIOSDevice() && !isStandaloneMode()) {
     return false;
   }
@@ -150,91 +208,177 @@ export function isPushSupported(): boolean {
   return true;
 }
 
-/**
- * Get current browser notification permission
- */
 export function getRawBrowserPermission(): NotificationPermission | 'not_supported' {
   if (typeof window === 'undefined' || !('Notification' in window)) return 'not_supported';
   return Notification.permission;
 }
 
+async function waitForOneSignalInitAttempt(appId: string, timeoutMs: number): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') {
+      resolve(false);
+      return;
+    }
+
+    let settled = false;
+    const finish = (ok: boolean, errorMsg: string | null = null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      if (scriptEl) {
+        scriptEl.removeEventListener('error', onScriptError);
+      }
+      lastInitError = errorMsg;
+      resolve(ok);
+    };
+
+    const timer = window.setTimeout(() => {
+      finish(false, 'Tiempo de espera agotado al inicializar OneSignal SDK.');
+    }, timeoutMs);
+
+    const onScriptError = () => {
+      finish(false, 'No se pudo cargar OneSignal SDK (bloqueador de anuncios o error de red).');
+    };
+
+    window.OneSignalDeferred = window.OneSignalDeferred || [];
+
+    let scriptEl = document.getElementById(ONESIGNAL_SCRIPT_ID) as HTMLScriptElement | null;
+    if (!scriptEl) {
+      scriptEl = document.createElement('script');
+      scriptEl.id = ONESIGNAL_SCRIPT_ID;
+      scriptEl.src = ONESIGNAL_SDK_URL;
+      scriptEl.async = true;
+      scriptEl.defer = true;
+      scriptEl.addEventListener('error', onScriptError);
+      document.head.appendChild(scriptEl);
+    } else {
+      scriptEl.addEventListener('error', onScriptError);
+    }
+
+    // If SDK already loaded & initialized in memory for this App ID
+    if (initializedSDK && initializedAppId === appId) {
+      setupOneSignalListeners(initializedSDK);
+      finish(true, null);
+      return;
+    }
+
+    window.OneSignalDeferred.push(async (OneSignal: any) => {
+      if (settled) return;
+      try {
+        if (!OneSignal || typeof OneSignal.init !== 'function') {
+          finish(false, 'Instancia de OneSignal SDK inválida.');
+          return;
+        }
+
+        if (initializedAppId !== appId) {
+          await OneSignal.init({
+            appId,
+            allowLocalhostAsSecureOrigin: isLocalhost(),
+            serviceWorkerPath: 'OneSignalSDKWorker.js',
+            serviceWorkerParam: { scope: '/' },
+            notifyButton: {
+              enable: false,
+            },
+          });
+          initializedAppId = appId;
+        }
+
+        initializedSDK = OneSignal;
+        setupOneSignalListeners(OneSignal);
+        finish(true, null);
+      } catch (err: any) {
+        console.error('[OneSignal SDK v16 Init Error]:', err);
+        finish(false, err?.message || 'Error al inicializar OneSignal SDK v16.');
+      }
+    });
+  });
+}
+
 /**
- * Dynamically load & initialize OneSignal Web SDK v16
+ * Dynamically load & initialize OneSignal Web SDK v16 with:
+ * - Domain origin enforcement
+ * - StrictMode-safe single in-flight promise
+ * - Script error & timeout protection
+ * - Controlled single retry on transient failure
+ * - Promise release on failure so future calls can recover
  */
-export async function initOneSignalSDK(): Promise<boolean> {
-  if (!ONESIGNAL_APP_ID) {
+export async function initOneSignalSDK(options?: {
+  timeoutMs?: number;
+  maxRetries?: number;
+}): Promise<boolean> {
+  const originDecision = evaluateOneSignalOrigin();
+  if (!originDecision.allowed || !originDecision.appId) {
+    lastInitError =
+      originDecision.reason === 'redirect_to_canonical'
+        ? 'Redirección al dominio canónico requerida antes de suscribir.'
+        : null;
     return false;
+  }
+
+  if (!isPushSupported()) {
+    return false;
+  }
+
+  if (initializedSDK && initializedAppId === originDecision.appId) {
+    return true;
   }
 
   if (sdkInitPromise) {
     return sdkInitPromise;
   }
 
-  sdkInitPromise = new Promise<boolean>((resolve) => {
-    if (typeof window === 'undefined') {
-      resolve(false);
-      return;
-    }
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_INIT_TIMEOUT_MS;
+  const maxRetries = options?.maxRetries ?? 1;
 
-    window.OneSignalDeferred = window.OneSignalDeferred || [];
-
-    // Inject SDK script if missing
-    let script = document.getElementById('onesignal-sdk-v16') as HTMLScriptElement | null;
-    if (!script) {
-      script = document.createElement('script');
-      script.id = 'onesignal-sdk-v16';
-      script.src = 'https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js';
-      script.defer = true;
-      document.head.appendChild(script);
-    }
-
-    window.OneSignalDeferred.push(async (OneSignal: any) => {
-      try {
-        await OneSignal.init({
-          appId: ONESIGNAL_APP_ID,
-          allowLocalhostAsSecureOrigin: isLocalhost(),
-          serviceWorkerPath: 'OneSignalSDKWorker.js',
-          notifyButton: {
-            enable: false,
-          },
-        });
-
-        setupOneSignalListeners(OneSignal);
-        resolve(true);
-      } catch (err) {
-        console.error('[OneSignal SDK v16 Init Error]:', err);
-        resolve(false);
+  sdkInitPromise = (async () => {
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const ok = await waitForOneSignalInitAttempt(originDecision.appId, timeoutMs);
+      if (ok) return true;
+      if (attempt < maxRetries) {
+        await new Promise((r) => setTimeout(r, 350));
       }
-    });
-  });
+    }
+    return false;
+  })();
 
-  return sdkInitPromise;
+  const result = await sdkInitPromise;
+  if (!result) {
+    // Release lock on failure so subsequent user gestures / network recovery can retry cleanly
+    sdkInitPromise = null;
+  }
+  return result;
 }
 
-/**
- * Setup SDK event listeners to sync state automatically when permission or subscription changes
- */
 function setupOneSignalListeners(OneSignal: any) {
   if (listenersInitialized || !OneSignal) return;
   listenersInitialized = true;
 
   try {
-    // Listen to permission changes
-    OneSignal.Notifications?.addEventListener('permissionChange', (permission: boolean) => {
+    OneSignal.Notifications?.addEventListener?.('permissionChange', async (permission: boolean) => {
       console.log('[OneSignal] Permission changed:', permission);
+      if (!permission) {
+        const currentSubId = OneSignal.User?.PushSubscription?.id || null;
+        const { data: { session } } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+        if (session?.user && currentSubId) {
+          await syncDeviceToDatabase(session.user.id, currentSubId, false);
+        }
+      }
     });
 
-    // Listen to push subscription changes
-    OneSignal.User?.PushSubscription?.addEventListener('change', async (event: any) => {
-      console.log('[OneSignal] Push subscription changed:', event);
-      const currentSubId = event?.current?.id;
-      const optedIn = event?.current?.optedIn;
+    OneSignal.User?.PushSubscription?.addEventListener?.('change', async (event: any) => {
+      const currentSubId = event?.current?.id || null;
+      const previousSubId = event?.previous?.id || null;
+      const optedIn = Boolean(event?.current?.optedIn);
 
-      if (currentSubId && optedIn) {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (session?.user) {
-          await syncDeviceToDatabase(session.user.id, currentSubId, true);
-        }
+      const { data: { session } } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+      if (!session?.user) return;
+
+      if (previousSubId && currentSubId && previousSubId !== currentSubId) {
+        await syncDeviceToDatabase(session.user.id, previousSubId, false);
+      }
+
+      if (currentSubId) {
+        await syncDeviceToDatabase(session.user.id, currentSubId, optedIn);
       }
     });
   } catch (err) {
@@ -242,9 +386,6 @@ function setupOneSignalListeners(OneSignal: any) {
   }
 }
 
-/**
- * Sync device record to database (user_notification_devices)
- */
 export async function syncDeviceToDatabase(
   userId: string,
   subscriptionId: string,
@@ -253,152 +394,266 @@ export async function syncDeviceToDatabase(
 ): Promise<boolean> {
   if (!userId || !subscriptionId) return false;
 
+  const nowIso = new Date().toISOString();
+  const origin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : null;
+  const platform = getMobilePlatform();
+
+  const fullPayload: Record<string, any> = {
+    user_id: userId,
+    vendor_id: vendorId,
+    provider: 'onesignal',
+    provider_subscription_id: subscriptionId,
+    device_name: getDeviceName(),
+    user_agent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
+    platform,
+    subscription_origin: origin,
+    active,
+    last_seen_at: nowIso,
+    updated_at: nowIso,
+  };
+
   try {
-    const { error } = await supabase
+    let { error } = await supabase
       .from('user_notification_devices')
-      .upsert({
-        user_id: userId,
-        vendor_id: vendorId,
-        provider: 'onesignal',
-        provider_subscription_id: subscriptionId,
-        device_name: getDeviceName(),
-        user_agent: navigator.userAgent,
-        active,
-        last_seen_at: new Date().toISOString(),
-      }, {
-        onConflict: 'user_id,provider_subscription_id'
+      .upsert(fullPayload, {
+        onConflict: 'user_id,provider_subscription_id',
       });
+
+    // Backward-compatible fallback if migration adding platform/subscription_origin/updated_at is pending
+    if (error && /column .* does not exist/i.test(error.message || '')) {
+      const { platform: _p, subscription_origin: _o, updated_at: _u, ...legacyPayload } = fullPayload;
+      const retry = await supabase
+        .from('user_notification_devices')
+        .upsert(legacyPayload, {
+          onConflict: 'user_id,provider_subscription_id',
+        });
+      error = retry.error;
+    }
 
     if (error) {
       console.error('[OneSignal DB Sync Error]:', error.message);
+      setSyncPendingFlag(subscriptionId, userId);
       return false;
     }
+
+    setSyncPendingFlag(null, null);
     return true;
   } catch (err: any) {
-    console.error('[OneSignal DB Sync Exception]:', err.message);
+    console.error('[OneSignal DB Sync Exception]:', err?.message || err);
+    setSyncPendingFlag(subscriptionId, userId);
     return false;
   }
 }
 
-/**
- * Login user to OneSignal using Supabase auth.uid() as External ID
- */
 export async function loginOneSignalUser(userId: string): Promise<boolean> {
-  if (!ONESIGNAL_APP_ID || !userId) return false;
-  try {
-    await initOneSignalSDK();
-    if (window.OneSignal) {
-      await window.OneSignal.login(userId);
+  if (!userId) return false;
+  return enqueueAuthOp(async () => {
+    const originDecision = evaluateOneSignalOrigin();
+    if (!originDecision.allowed) return false;
+
+    try {
+      const initialized = await initOneSignalSDK();
+      const sdk = getActiveSDK();
+      if (!initialized || !sdk) return false;
+
+      if (activeExternalUserId && activeExternalUserId !== userId) {
+        const subId = sdk.User?.PushSubscription?.id || null;
+        if (subId) {
+          await syncDeviceToDatabase(activeExternalUserId, subId, false);
+        }
+        try {
+          await sdk.logout();
+        } catch (logoutErr) {
+          console.warn('[OneSignal] Account switch logout warning:', logoutErr);
+        }
+      }
+
+      await sdk.login(userId);
+      activeExternalUserId = userId;
+
+      const subId = sdk.User?.PushSubscription?.id || null;
+      const optedIn = Boolean(sdk.User?.PushSubscription?.optedIn);
+      if (subId && optedIn && getRawBrowserPermission() === 'granted') {
+        await syncDeviceToDatabase(userId, subId, true);
+      }
+
       return true;
+    } catch (err) {
+      console.error('[OneSignal Login Error]:', err);
+      return false;
     }
-  } catch (err) {
-    console.error('[OneSignal Login Error]:', err);
-  }
-  return false;
+  });
 }
 
-/**
- * Logout user from OneSignal to dissociate current browser from previous user
- */
-export async function logoutOneSignalUser(): Promise<boolean> {
-  if (!ONESIGNAL_APP_ID) return false;
-  try {
-    if (window.OneSignal) {
-      await window.OneSignal.logout();
+export async function logoutOneSignalUser(previousUserId?: string | null): Promise<boolean> {
+  return enqueueAuthOp(async () => {
+    const sdk = getActiveSDK();
+    const targetPrevUser = previousUserId || activeExternalUserId;
+    try {
+      const currentSubId = sdk?.User?.PushSubscription?.id || null;
+      if (targetPrevUser && currentSubId) {
+        await syncDeviceToDatabase(targetPrevUser, currentSubId, false);
+      }
+      if (sdk && typeof sdk.logout === 'function') {
+        await sdk.logout();
+      }
+      activeExternalUserId = null;
       return true;
+    } catch (err) {
+      console.error('[OneSignal Logout Error]:', err);
+      activeExternalUserId = null;
+      return false;
     }
-  } catch (err) {
-    console.error('[OneSignal Logout Error]:', err);
-  }
-  return false;
+  });
 }
 
-/**
- * Get comprehensive push status for UI rendering
- */
 export async function getPushStatus(): Promise<PushStatusInfo> {
   const isIOSNonStandalone = isIOSDevice() && !isStandaloneMode();
+  const originDecision = evaluateOneSignalOrigin();
+  const browserPermission = getRawBrowserPermission();
 
-  if (!ONESIGNAL_APP_ID) {
+  if (!originDecision.allowed) {
     return {
       state: 'unconfigured',
+      browserPermission,
       isIOSNonStandalone,
       subscriptionId: null,
+      hasSubscription: false,
       optedIn: false,
-      appIdConfigured: false,
+      syncPending: hasSyncPendingFlag(),
+      initError: lastInitError,
+      appIdConfigured: Boolean(originDecision.appId),
+      originAllowed: false,
+      originReason: originDecision.reason,
+      canonicalRedirectUrl: originDecision.canonicalRedirectUrl,
     };
   }
 
   if (!isPushSupported()) {
     return {
       state: 'not_supported',
+      browserPermission,
       isIOSNonStandalone,
       subscriptionId: null,
+      hasSubscription: false,
       optedIn: false,
+      syncPending: hasSyncPendingFlag(),
+      initError: null,
       appIdConfigured: true,
+      originAllowed: true,
+      originReason: originDecision.reason,
+      canonicalRedirectUrl: null,
     };
   }
 
-  const browserPerm = getRawBrowserPermission();
-
-  if (browserPerm === 'denied') {
+  if (browserPermission === 'denied') {
     return {
       state: 'denied',
+      browserPermission,
       isIOSNonStandalone,
       subscriptionId: null,
+      hasSubscription: false,
       optedIn: false,
+      syncPending: false,
+      initError: null,
       appIdConfigured: true,
+      originAllowed: true,
+      originReason: originDecision.reason,
+      canonicalRedirectUrl: null,
     };
   }
 
-  // Attempt SDK initialization to check detailed subscription state
   const initialized = await initOneSignalSDK();
-  if (!initialized || !window.OneSignal) {
-    if (browserPerm === 'granted') return { state: 'error', isIOSNonStandalone, subscriptionId: null, optedIn: false, appIdConfigured: true };
-    return { state: 'default', isIOSNonStandalone, subscriptionId: null, optedIn: false, appIdConfigured: true };
+  const sdk = getActiveSDK();
+  if (!initialized || !sdk) {
+    return {
+      state: browserPermission === 'granted' || lastInitError ? 'error' : 'default',
+      browserPermission,
+      isIOSNonStandalone,
+      subscriptionId: null,
+      hasSubscription: false,
+      optedIn: false,
+      syncPending: hasSyncPendingFlag(),
+      initError: lastInitError || 'No se pudo inicializar OneSignal SDK.',
+      appIdConfigured: true,
+      originAllowed: true,
+      originReason: originDecision.reason,
+      canonicalRedirectUrl: null,
+    };
   }
 
   try {
-    const hasPermission = window.OneSignal.Notifications?.permission ?? (browserPerm === 'granted');
-    const subscriptionId = window.OneSignal.User?.PushSubscription?.id || null;
-    const optedIn = window.OneSignal.User?.PushSubscription?.optedIn ?? false;
+    const subscriptionId: string | null = sdk.User?.PushSubscription?.id || null;
+    const optedIn = Boolean(sdk.User?.PushSubscription?.optedIn);
+    const hasSubscription = Boolean(subscriptionId);
+    const sdkPerm = sdk.Notifications?.permission;
+    const effectiveGranted = browserPermission === 'granted' && (sdkPerm === undefined ? true : Boolean(sdkPerm));
 
-    if (hasPermission && optedIn && subscriptionId) {
+    if (effectiveGranted && optedIn && hasSubscription) {
       return {
         state: 'granted',
+        browserPermission,
         isIOSNonStandalone,
         subscriptionId,
+        hasSubscription: true,
         optedIn: true,
+        syncPending: hasSyncPendingFlag(),
+        initError: null,
         appIdConfigured: true,
+        originAllowed: true,
+        originReason: originDecision.reason,
+        canonicalRedirectUrl: null,
       };
     }
 
-    if (!hasPermission) {
-      return { state: 'denied', isIOSNonStandalone, subscriptionId, optedIn, appIdConfigured: true };
-    }
-
+    // Never classify 'default' browser permission as 'denied'
     return {
       state: 'default',
+      browserPermission,
       isIOSNonStandalone,
       subscriptionId,
+      hasSubscription,
       optedIn,
+      syncPending: hasSyncPendingFlag(),
+      initError: null,
       appIdConfigured: true,
+      originAllowed: true,
+      originReason: originDecision.reason,
+      canonicalRedirectUrl: null,
     };
-  } catch (err) {
+  } catch (err: any) {
     console.error('[getPushStatus Error]:', err);
     return {
       state: 'error',
+      browserPermission,
       isIOSNonStandalone,
       subscriptionId: null,
+      hasSubscription: false,
       optedIn: false,
+      syncPending: hasSyncPendingFlag(),
+      initError: err?.message || 'Error consultando el estado de notificaciones.',
       appIdConfigured: true,
+      originAllowed: true,
+      originReason: originDecision.reason,
+      canonicalRedirectUrl: null,
     };
   }
 }
 
+async function resolveSubscriptionIdWithRetry(sdk: any, attempts = 6, delayMs = 450): Promise<string | null> {
+  let subId = sdk.User?.PushSubscription?.id || null;
+  if (subId) return subId;
+  for (let i = 0; i < attempts; i++) {
+    await new Promise((res) => setTimeout(res, delayMs));
+    subId = sdk.User?.PushSubscription?.id || null;
+    if (subId) return subId;
+  }
+  return null;
+}
+
 /**
- * Request notification permission & register user device in OneSignal & Supabase DB
- * MUST BE CALLED EXCLUSIVELY ON USER GESTURE ("Activar notificaciones en este dispositivo")
+ * Request notification permission & register authenticated user device in OneSignal & Supabase DB.
+ * Must be called from a valid user gesture.
  */
 export async function requestAndRegisterPush(
   userId: string,
@@ -407,10 +662,31 @@ export async function requestAndRegisterPush(
   success: boolean;
   state: PushPermissionState;
   subscriptionId?: string;
+  syncPending?: boolean;
   error?: string;
 }> {
-  if (!ONESIGNAL_APP_ID) {
-    return { success: false, state: 'unconfigured', error: 'OneSignal App ID no está configurado.' };
+  if (!userId) {
+    return { success: false, state: 'error', error: 'Usuario no autenticado.' };
+  }
+
+  const originDecision = evaluateOneSignalOrigin();
+  if (originDecision.reason === 'redirect_to_canonical' && originDecision.canonicalRedirectUrl) {
+    if (typeof window !== 'undefined' && window.location?.assign) {
+      window.location.assign(originDecision.canonicalRedirectUrl);
+    }
+    return {
+      success: false,
+      state: 'unconfigured',
+      error: 'Redirigiendo al dominio canónico https://collectibles.com.uy para activar notificaciones.',
+    };
+  }
+
+  if (!originDecision.allowed) {
+    return {
+      success: false,
+      state: 'unconfigured',
+      error: 'Las notificaciones push de producción solo están habilitadas en https://collectibles.com.uy.',
+    };
   }
 
   if (!isPushSupported()) {
@@ -422,100 +698,99 @@ export async function requestAndRegisterPush(
   }
 
   const initialized = await initOneSignalSDK();
-  if (!initialized || !window.OneSignal) {
-    return { success: false, state: 'error', error: 'No se pudo inicializar OneSignal SDK v16.' };
+  const sdk = getActiveSDK();
+  if (!initialized || !sdk) {
+    return {
+      success: false,
+      state: 'error',
+      error: lastInitError || 'No se pudo inicializar OneSignal SDK v16.',
+    };
   }
 
   try {
-    // 1. Request permission explicitly using OneSignal SDK v16 API
-    let permissionGranted = false;
-    if (window.OneSignal.Notifications?.requestPermission) {
-      permissionGranted = await window.OneSignal.Notifications.requestPermission();
+    if (sdk.Notifications?.requestPermission) {
+      await sdk.Notifications.requestPermission();
     } else {
-      const rawPerm = await Notification.requestPermission();
-      permissionGranted = rawPerm === 'granted';
+      await Notification.requestPermission();
     }
 
-    if (!permissionGranted) {
-      const currentPerm = getRawBrowserPermission();
-      const state: PushPermissionState = currentPerm === 'denied' ? 'denied' : 'default';
+    // Do not trust return value of requestPermission() alone; verify real browser permission
+    const realPerm = getRawBrowserPermission();
+    if (realPerm !== 'granted') {
+      const state: PushPermissionState = realPerm === 'denied' ? 'denied' : 'default';
       return {
         success: false,
         state,
-        error: state === 'denied' ? 'Las notificaciones fueron bloqueadas en la configuración del navegador.' : 'El permiso de notificaciones no fue otorgado.'
+        error:
+          state === 'denied'
+            ? 'Las notificaciones están bloqueadas en la configuración de este navegador.'
+            : 'El permiso de notificaciones quedó pendiente.',
       };
     }
 
-    // 2. Login user to link External ID (auth.uid())
-    await window.OneSignal.login(userId);
+    await enqueueAuthOp(async () => {
+      await sdk.login(userId);
+      activeExternalUserId = userId;
+    });
 
-    // 3. Opt in if subscription is opted out
-    if (window.OneSignal.User?.PushSubscription?.optIn) {
-      await window.OneSignal.User.PushSubscription.optIn();
+    if (sdk.User?.PushSubscription?.optIn) {
+      await sdk.User.PushSubscription.optIn();
     }
 
-    // 4. Retrieve Subscription ID
-    const subscriptionId = window.OneSignal.User?.PushSubscription?.id;
-
+    const subscriptionId = await resolveSubscriptionIdWithRetry(sdk);
     if (!subscriptionId) {
-      // Small wait loop for SDK subscription ID assignment if pending
-      let retries = 0;
-      let delayedSubId: string | null = null;
-      while (retries < 6) {
-        await new Promise((res) => setTimeout(res, 500));
-        delayedSubId = window.OneSignal.User?.PushSubscription?.id || null;
-        if (delayedSubId) break;
-        retries++;
-      }
-
-      if (!delayedSubId) {
-        return {
-          success: false,
-          state: 'error',
-          error: 'No se pudo obtener el ID de suscripción de OneSignal. Intenta nuevamente.'
-        };
-      }
-
-      await syncDeviceToDatabase(userId, delayedSubId, true, vendorId);
-      return { success: true, state: 'granted', subscriptionId: delayedSubId };
+      return {
+        success: false,
+        state: 'error',
+        error: 'No se pudo obtener el ID de suscripción de OneSignal. Intentá nuevamente.',
+      };
     }
 
-    // 5. Sync device record to user_notification_devices table
-    await syncDeviceToDatabase(userId, subscriptionId, true, vendorId);
+    const synced = await syncDeviceToDatabase(userId, subscriptionId, true, vendorId);
+    if (!synced) {
+      return {
+        success: false,
+        state: 'error',
+        subscriptionId,
+        syncPending: true,
+        error: 'El navegador otorgó permiso, pero falló la sincronización con el servidor. Reintentá en unos segundos.',
+      };
+    }
 
     return {
       success: true,
       state: 'granted',
       subscriptionId,
+      syncPending: false,
     };
   } catch (err: any) {
     console.error('[requestAndRegisterPush Error]:', err);
     return {
       success: false,
       state: 'error',
-      error: err.message || 'Ocurrió un error al solicitar permiso o registrar el dispositivo.'
+      error: err?.message || 'Ocurrió un error al solicitar permiso o registrar el dispositivo.',
     };
   }
 }
 
 /**
- * Unregister / Opt Out CURRENT device ONLY
+ * Unregister / Opt Out CURRENT device ONLY.
  */
 export async function unregisterCurrentDevice(userId: string): Promise<boolean> {
   try {
+    const sdk = getActiveSDK();
     let currentSubscriptionId: string | null = null;
 
-    if (window.OneSignal) {
-      currentSubscriptionId = window.OneSignal.User?.PushSubscription?.id || null;
+    if (sdk) {
+      currentSubscriptionId = sdk.User?.PushSubscription?.id || null;
       try {
-        await window.OneSignal.User?.PushSubscription?.optOut();
+        await sdk.User?.PushSubscription?.optOut?.();
       } catch (optErr) {
         console.warn('[OneSignal optOut Warning]:', optErr);
       }
     }
 
     if (currentSubscriptionId && userId) {
-      // Deactivate only current subscription record
       const { error } = await supabase
         .from('user_notification_devices')
         .update({ active: false, last_seen_at: new Date().toISOString() })
@@ -524,9 +799,11 @@ export async function unregisterCurrentDevice(userId: string): Promise<boolean> 
 
       if (error) {
         console.error('[Deactivate Current Device DB Error]:', error.message);
+        return false;
       }
     }
 
+    setSyncPendingFlag(null, null);
     return true;
   } catch (err) {
     console.error('[unregisterCurrentDevice Error]:', err);
@@ -535,7 +812,30 @@ export async function unregisterCurrentDevice(userId: string): Promise<boolean> 
 }
 
 /**
- * Fetch active devices registered for user
+ * Deactivate a specific device owned by the authenticated user.
+ */
+export async function deactivateDeviceById(userId: string, deviceRowId: string): Promise<boolean> {
+  if (!userId || !deviceRowId) return false;
+  try {
+    const { error } = await supabase
+      .from('user_notification_devices')
+      .update({ active: false, last_seen_at: new Date().toISOString() })
+      .eq('id', deviceRowId)
+      .eq('user_id', userId);
+
+    if (error) {
+      console.error('[deactivateDeviceById Error]:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.error('[deactivateDeviceById Exception]:', err);
+    return false;
+  }
+}
+
+/**
+ * Fetch active devices registered for user (excluding legacy untrusted origin rows).
  */
 export async function getUserDevices(userId: string): Promise<DeviceSubscriptionRecord[]> {
   if (!userId) return [];
@@ -543,20 +843,216 @@ export async function getUserDevices(userId: string): Promise<DeviceSubscription
     .from('user_notification_devices')
     .select('id, user_id, vendor_id, provider, provider_subscription_id, device_name, active, created_at, last_seen_at')
     .eq('user_id', userId)
-    .eq('active', true);
+    .eq('active', true)
+    .order('last_seen_at', { ascending: false });
 
   if (error || !data) return [];
   return data as DeviceSubscriptionRecord[];
 }
 
 /**
- * Backward compatibility export aliases
+ * Anonymous visitor commercial push opt-in (no fake Supabase user, no OneSignal.login).
+ * Uses OneSignal tags strictly for voluntary commercial notifications.
  */
+export function getVisitorCommercialPreferences(): {
+  optedIn: boolean;
+  topics: CommercialTopicKey[];
+  dismissedAt: number | null;
+} {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return { optedIn: false, topics: ['launches', 'offers'], dismissedAt: null };
+    }
+    const raw = window.localStorage.getItem(COMMERCIAL_PREFS_STORAGE_KEY);
+    const dismissedRaw = window.localStorage.getItem(PROMPT_DISMISS_STORAGE_KEY);
+    const dismissedAt = dismissedRaw ? Number(dismissedRaw) : null;
+    if (!raw) {
+      return { optedIn: false, topics: ['launches', 'offers'], dismissedAt: Number.isFinite(dismissedAt) ? dismissedAt : null };
+    }
+    const parsed = JSON.parse(raw);
+    return {
+      optedIn: Boolean(parsed?.optedIn),
+      topics: Array.isArray(parsed?.topics) ? parsed.topics : ['launches', 'offers'],
+      dismissedAt: Number.isFinite(dismissedAt) ? dismissedAt : null,
+    };
+  } catch {
+    return { optedIn: false, topics: ['launches', 'offers'], dismissedAt: null };
+  }
+}
+
+export function dismissVisitorCommercialPrompt(): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(PROMPT_DISMISS_STORAGE_KEY, String(Date.now()));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export async function requestVisitorCommercialPush(
+  topics: CommercialTopicKey[]
+): Promise<{
+  success: boolean;
+  state: PushPermissionState;
+  subscriptionId?: string;
+  error?: string;
+}> {
+  const originDecision = evaluateOneSignalOrigin();
+  if (originDecision.reason === 'redirect_to_canonical' && originDecision.canonicalRedirectUrl) {
+    if (typeof window !== 'undefined' && window.location?.assign) {
+      window.location.assign(originDecision.canonicalRedirectUrl);
+    }
+    return {
+      success: false,
+      state: 'unconfigured',
+      error: 'Redirigiendo a https://collectibles.com.uy para completar la suscripción.',
+    };
+  }
+
+  if (!originDecision.allowed) {
+    return {
+      success: false,
+      state: 'unconfigured',
+      error: 'Las suscripciones comerciales solo están habilitadas en https://collectibles.com.uy.',
+    };
+  }
+
+  if (!isPushSupported()) {
+    return {
+      success: false,
+      state: 'not_supported',
+      error: 'Tu navegador o dispositivo no admite notificaciones Push.',
+    };
+  }
+
+  const initialized = await initOneSignalSDK();
+  const sdk = getActiveSDK();
+  if (!initialized || !sdk) {
+    return {
+      success: false,
+      state: 'error',
+      error: lastInitError || 'No se pudo inicializar el servicio de notificaciones.',
+    };
+  }
+
+  try {
+    if (sdk.Notifications?.requestPermission) {
+      await sdk.Notifications.requestPermission();
+    } else {
+      await Notification.requestPermission();
+    }
+
+    const realPerm = getRawBrowserPermission();
+    if (realPerm !== 'granted') {
+      const state: PushPermissionState = realPerm === 'denied' ? 'denied' : 'default';
+      return {
+        success: false,
+        state,
+        error:
+          state === 'denied'
+            ? 'Las notificaciones están bloqueadas en tu navegador.'
+            : 'No se otorgó el permiso para recibir alertas.',
+      };
+    }
+
+    if (sdk.User?.PushSubscription?.optIn) {
+      await sdk.User.PushSubscription.optIn();
+    }
+
+    const subscriptionId = await resolveSubscriptionIdWithRetry(sdk);
+    if (!subscriptionId) {
+      return {
+        success: false,
+        state: 'error',
+        error: 'No se pudo confirmar la suscripción en el navegador.',
+      };
+    }
+
+    const tagPayload: Record<string, string> = {
+      audience: 'visitor_commercial',
+      commercial_opt_in: topics.length > 0 ? 'true' : 'false',
+    };
+    for (const t of COMMERCIAL_TOPICS) {
+      tagPayload[`topic_${t.key}`] = topics.includes(t.key) ? 'true' : 'false';
+    }
+
+    if (sdk.User?.addTags) {
+      await sdk.User.addTags(tagPayload);
+    }
+
+    try {
+      window.localStorage.setItem(
+        COMMERCIAL_PREFS_STORAGE_KEY,
+        JSON.stringify({ optedIn: true, topics, updatedAt: Date.now() })
+      );
+    } catch {
+      // ignore
+    }
+
+    return {
+      success: true,
+      state: 'granted',
+      subscriptionId,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      state: 'error',
+      error: err?.message || 'Error al activar las alertas comerciales.',
+    };
+  }
+}
+
+export async function optOutVisitorCommercialPush(): Promise<boolean> {
+  try {
+    const sdk = getActiveSDK();
+    if (sdk?.User?.addTags) {
+      const clearTags: Record<string, string> = { commercial_opt_in: 'false' };
+      for (const t of COMMERCIAL_TOPICS) {
+        clearTags[`topic_${t.key}`] = 'false';
+      }
+      await sdk.User.addTags(clearTags).catch(() => undefined);
+    }
+    await sdk?.User?.PushSubscription?.optOut?.().catch(() => undefined);
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(
+        COMMERCIAL_PREFS_STORAGE_KEY,
+        JSON.stringify({ optedIn: false, topics: [], updatedAt: Date.now() })
+      );
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Internal test reset helper (do not call in production runtime).
+ */
+export function __resetOneSignalStateForTests(): void {
+  sdkInitPromise = null;
+  initializedSDK = null;
+  initializedAppId = null;
+  lastInitError = null;
+  listenersInitialized = false;
+  activeExternalUserId = null;
+  authQueue = Promise.resolve();
+}
+
 export const requestAndRegisterDevice = async (userId: string, vendorId: string | null = null) => {
   const res = await requestAndRegisterPush(userId, vendorId);
   return {
     success: res.success,
-    permission: (res.state === 'granted' ? 'granted' : res.state === 'denied' ? 'denied' : res.state === 'not_supported' ? 'not_supported' : 'default') as PushPermissionState,
+    permission: (
+      res.state === 'granted'
+        ? 'granted'
+        : res.state === 'denied'
+        ? 'denied'
+        : res.state === 'not_supported'
+        ? 'not_supported'
+        : 'default'
+    ) as PushPermissionState,
     subscriptionId: res.subscriptionId,
     error: res.error,
   };

@@ -18,6 +18,7 @@ import {
   getPushStatus,
   getUserDevices,
   getMobilePlatform,
+  getDevicePushTitle,
   type PushStatusInfo,
   type DeviceSubscriptionRecord
 } from '../../lib/pushNotifications';
@@ -158,7 +159,8 @@ export default function VSettings() {
         body: {
           event_type: 'test_notification',
           vendor_id: user.id,
-          user_ids: [user.id]
+          user_ids: [user.id],
+          subscription_id: pushStatus.subscriptionId || undefined,
         }
       });
       if (error) throw error;
@@ -913,10 +915,10 @@ export default function VSettings() {
 
               <hr className="border-gray-200 dark:border-slate-800" />
 
-              {/* Row 2: Notificaciones en este celular */}
+              {/* Row 2: Device Push Setup */}
               <div className="space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                  <h4 className="text-sm font-bold text-gray-900">Notificaciones en este celular</h4>
+                  <h4 className="text-sm font-bold text-gray-900">{getDevicePushTitle(getMobilePlatform())}</h4>
                   {pushStatus.state === 'granted' ? (
                     <span className="text-xs text-emerald-600 font-bold flex items-center gap-1">
                       ✓ Activo en este dispositivo

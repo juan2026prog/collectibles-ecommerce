@@ -1,4 +1,5 @@
 import { supabase } from '../supabase';
+import { isAllowedMetaTrackingHost } from './metaPixel';
 
 const IS_DEBUG = import.meta.env.VITE_META_DEBUG === 'true' || (window as any).metaDebug === true;
 
@@ -17,6 +18,7 @@ export async function sendMetaCapiEvent(
 ) {
   try {
     if (typeof navigator === 'undefined') return;
+    if (!isAllowedMetaTrackingHost()) return;
     const client_user_agent = navigator.userAgent || '';
     if (/(meta-externalagent|facebookexternalhit|facebot|Googlebot|AdsBot-Google|Mediapartners-Google|bingbot|Applebot|Linespider|ByteSpider|PetalBot|SemrushBot|AhrefsBot|MJ12bot|YandexBot|DuckDuckBot|Twitterbot|LinkedInBot|Slackbot|WhatsApp|Discordbot|HeadlessChrome|PhantomJS|Prerender)/i.test(client_user_agent)) {
       return;

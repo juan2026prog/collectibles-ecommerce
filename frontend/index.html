@@ -75,13 +75,17 @@
       s.parentNode.insertBefore(t,s)}(window, document,'script',
       'https://connect.facebook.net/en_US/fbevents.js');
       try {
-        fbq('set', 'autoConfig', false, '1623445247816011');
-        fbq('init', '1623445247816011');
-        window._metaPixelInitialized = true;
-        window._metaPixelLastUserData = '{}';
-        var initialEventId = 'meta_pageview_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
-        window._metaInitialEventId = initialEventId;
-        fbq('track', 'PageView', {}, { eventID: initialEventId });
+        var metaHost = (window.location && window.location.hostname || '').toLowerCase();
+        var isOfficialMetaHost = metaHost === 'collectibles.com.uy' || metaHost === 'www.collectibles.com.uy';
+        if (isOfficialMetaHost) {
+          fbq('set', 'autoConfig', false, '1623445247816011');
+          fbq('init', '1623445247816011');
+          window._metaPixelInitialized = true;
+          window._metaPixelLastUserData = '{}';
+          var initialEventId = 'meta_pageview_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+          window._metaInitialEventId = initialEventId;
+          fbq('track', 'PageView', {}, { eventID: initialEventId });
+        }
       } catch (_) {}
     </script>
     <!-- End Meta Pixel Code -->
