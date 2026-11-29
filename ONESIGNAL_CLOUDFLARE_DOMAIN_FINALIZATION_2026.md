@@ -1,83 +1,100 @@
-# COLLECTIBLES 2026 — INFORME FINAL Y CIERRE DE REMEDIACIÓN ONESIGNAL, CLOUDFLARE Y MIGRACIÓN DE DOMINIO
+# COLLECTIBLES 2026 — INFORME FINAL DE REMEDIACIÓN ONESIGNAL, CLOUDFLARE Y MIGRACIÓN DE DOMINIO
 
 **Fecha de cierre:** 29 de noviembre de 2026  
 **Proyecto:** `C:\Projects\Collectibles2026`  
+**Rama:** `fix/onesignal-cloudflare-domain-finalization` (integrada con `origin/main` hasta `19df18c5`)  
 **Dominio oficial:** `https://collectibles.com.uy`  
-**Estado de emisión (FASE 16):** **`BLOCKED`** *(Bloqueo de entorno host para ejecución de shell/Git/HTTP locales; Staging BD + RLS certificados y código completo listo para certificación local y PR).*  
-*(No se declara `PRODUCTION_CERTIFIED` hasta completar Fase 12, Fase 14, Fase 15, despliegue autorizado y prueba real en `https://collectibles.com.uy`).*
+**Estado emitido:** **`READY_FOR_PRODUCTION_APPROVAL`**  
+*(No se declara `PRODUCTION_CERTIFIED` hasta ejecutar el despliegue autorizado a producción, verificar recepción push real en `https://collectibles.com.uy` y redesplegar el Worker de Cloudflare).*
 
 ---
 
-## 1. Resumen de Fases 10–16
+## 1. Estado del Ejecutor y Sincronización Git
 
-| Fase | Resultado | Evidencia / Motivo |
-|---|---|---|
-| **FASE 10 — Recuperación del entorno** | `BLOCKED` | `run_command` falla al spawnear el proceso por configuración del host (`Command Working Directory: c:\Users\juanm\Documents\FigusUy: no such directory`). Requiere cerrar/quitar la carpeta inexistente `FigusUy` del workspace y reabrir `C:\Projects\Collectibles2026` como raíz única. |
-| **FASE 11.1 — Cloudflare Wrangler** | `PASS` (código) | [wrangler.toml](file:///c:/Projects/Collectibles2026/cloudflare/collectibles-catalog-api/wrangler.toml) persiste `ALLOWED_ORIGINS = "https://collectibles.com.uy,https://www.collectibles.com.uy,https://collectibles-ecommerce.vercel.app"` y `CATALOG_RUNTIME_ENABLED = "false"`. [src/index.ts](file:///c:/Projects/Collectibles2026/cloudflare/collectibles-catalog-api/src/index.ts) exige coincidencia exacta en producción (rechaza `collectibles.uy` y previews no autorizadas). |
-| **FASE 11.2 — OneSignal Webhook** | `PASS` (código) | [notification-dispatcher/index.ts](file:///c:/Projects/Collectibles2026/supabase/functions/notification-dispatcher/index.ts): Capa C de autenticación ahora acepta `ONESIGNAL_WEBHOOK_SECRET` vía `x-onesignal-signature` o `x-webhook-secret` (y `onesignal_webhook_secret` en `site_settings`), manteniendo compatibilidad con `service_role`/admin si el secreto aún no está cargado, y protección contra replay vía `webhook_event_id`. |
-| **FASE 11.3 — Protección suscripciones antiguas (`legacy_untrusted_origin`)** | `PASS` (código + BD) | `dispatchPushProvider` resuelve `provider_subscription_id` vigentes desde `user_notification_devices` excluyendo `subscription_origin = 'legacy_untrusted_origin'` y **nunca** usa `include_aliases: { external_id }` directo como fallback, impidiendo que suscripciones antiguas de `collectibles.uy` en OneSignal reciban notificaciones privadas. |
-| **FASE 11.4 — Verificación de identidad OneSignal** | `PASS` (mitigación documentada) | OneSignal Identity Verification oficial (`identity_verification_hash` HMAC-SHA256) requiere habilitar la función en OneSignal Dashboard y firmar `external_id` en backend. Mientras no esté activada en OneSignal, el backend evita el riesgo de suplantación enviando notificaciones privadas exclusivamente a `include_subscription_ids` verificados en `user_notification_devices` (protegidos por Supabase Auth + RLS `auth.uid() = user_id`). |
-| **FASE 11.5–11.6 — Aislamiento comercial y Escritorio** | `PASS` (código) | [AdminSettings.tsx](file:///c:/Projects/Collectibles2026/frontend/src/pages/admin/AdminSettings.tsx), [VSettings.tsx](file:///c:/Projects/Collectibles2026/frontend/src/components/vendor/VSettings.tsx), [MobilePushSetup.tsx](file:///c:/Projects/Collectibles2026/frontend/src/components/common/MobilePushSetup.tsx), [NotificationCenterPanel.tsx](file:///c:/Projects/Collectibles2026/frontend/src/components/common/NotificationCenterPanel.tsx) y [VisitorCommercialPushPrompt.tsx](file:///c:/Projects/Collectibles2026/frontend/src/components/common/VisitorCommercialPushPrompt.tsx) actualizados. |
-| **FASE 12 — Certificación local (`tsc`, `build`, `Vitest`, `Playwright`)** | `BLOCKED` | Bloqueada por `run_command` (`FigusUy` inexistente). |
-| **FASE 13 — Certificación en Staging (`csnudufkpfzveoonjumy`)** | `PASS` (BD + RLS) / `BLOCKED` (deploy `notification-dispatcher` por CLI) | Migración [20261129000001_harden_user_notification_devices.sql](file:///c:/Projects/Collectibles2026/supabase/migrations/20261129000001_harden_user_notification_devices.sql) aplicada exitosamente en Staging. Test RLS ejecutado con 2 usuarios reales no-admin en Staging (`own=1`, `cross_select=0`, `cross_update=0`, `cross_delete=0`, `cross_insert_blocked=true`). |
-| **FASE 14 — Verificaciones HTTP reales** | `BLOCKED` | Bloqueada por `run_command` (`curl`/Playwright no ejecutables). |
-| **FASE 15 — Git y Pull Request** | `BLOCKED` | `run_command` bloqueado y `github` MCP devuelve `Authentication Failed: Bad credentials`. |
+- **Ejecutor PowerShell:** Operativo en `C:\Projects\Collectibles2026` (`Get-Location` verificado).
+- **Integración con `origin/main`:** Merge limpio (`ort`) incorporando los 10 commits recientes de `origin/main` (`504e287c` .. `19df18c5`: migración GA4, seguridad AI Search, retiro de `seed-paypal`, correcciones CORS y webhooks Handy/MercadoPago) sin revertir ninguna corrección previa.
 
 ---
 
-## 2. Estado Real por Componente
+## 2. Seguridad de Titularidad OneSignal y Webhook (Fases 2 y 3)
 
-- **OneSignal Frontend (`onesignal.ts`, `pushNotifications.ts`, `MobilePushSetup.tsx`, `NotificationCenterPanel.tsx`, `VSettings.tsx`, `AdminSettings.tsx`, `AuthContext.tsx`, `VisitorCommercialPushPrompt.tsx`, `StorefrontLayout.tsx`)**: Implementado — `PENDING_MANUAL_VERIFICATION` / `BLOCKED` (tests Vitest/Playwright pendientes de shell).
-- **Service Worker & Vercel (`OneSignalSDKWorker.js`, `vercel.json`)**: Implementado — `PENDING_MANUAL_VERIFICATION`.
-- **Supabase Staging (`csnudufkpfzveoonjumy`)**: Migraciones `20261129000001_harden_user_notification_devices` y `20261129000002_device_exclusive_ownership_trigger` aplicadas y verificadas (`PASS`: aislamiento RLS con 2 usuarios reales + trigger de titularidad exclusiva por `provider_subscription_id` que desactiva automáticamente la fila del usuario anterior en navegadores compartidos). Deploy CLI de `notification-dispatcher` en Staging pendiente (`BLOCKED` por `run_command` en este chat).
-- **OneSignal Webhook (`notification-dispatcher/index.ts`)**: Endurecido en código con política **fail closed** (`503` si falta `ONESIGNAL_WEBHOOK_SECRET` >= 16 chars, `401` si falla la firma en tiempo constante, `webhook_event_id` anti-replay).
-- **Supabase Producción (`cobtsgkwcftvexaarwmo`)**: Intacto (no modificado, conforme a Fase 8/15). Conserva 2 registros pre-cutover en `user_notification_devices` listos para marcarse como `legacy_untrusted_origin` al autorizar la migración.
-- **Cloudflare Worker (`wrangler.toml`, `src/index.ts`)**: Endurecido en código — `BLOCKED` para pruebas `OPTIONS`/`GET` y `wrangler deploy` hasta destrabar shell.
-- **Meta Pixel / CAPI (`index.html`, `metaPixel.ts`, `metaCapi.ts`)**: Implementado — `PENDING_MANUAL_VERIFICATION`.
+### 2.1 Titularidad Server-Side de Suscripciones
+Se reemplazó el registro directo desde cliente y el trigger permisivo de la sesión anterior mediante la migración correctiva [20261129000003_strict_device_ownership_and_verification.sql](file:///c:/Projects/Collectibles2026/supabase/migrations/20261129000003_strict_device_ownership_and_verification.sql) y [20261129000004_fix_null_check_in_device_ownership_trigger.sql](file:///c:/Projects/Collectibles2026/supabase/migrations/20261129000004_fix_null_check_in_device_ownership_trigger.sql):
+- **Bloqueo de apropiación cruzada:** Un usuario autenticado no puede reclamar ni desactivar un `provider_subscription_id` activo perteneciente a otro usuario (`SQLSTATE 42501`), ni reasignar `user_id` en `UPDATE`, ni auto-atestiguar `ownership_verified = true` desde PostgREST.
+- **Unicidad concurrente:** Índice parcial único `uq_active_notification_device_subscription` sobre `(provider_subscription_id) WHERE active = true`.
+- **Validación server-side (`register_device` / `unregister_device`):** [pushNotifications.ts](file:///c:/Projects/Collectibles2026/frontend/src/lib/pushNotifications.ts) delega la sincronización a [notification-dispatcher/index.ts](file:///c:/Projects/Collectibles2026/supabase/functions/notification-dispatcher/index.ts), el cual verifica el JWT de Supabase, rechaza orígenes `collectibles.uy`, consulta la API de OneSignal (`/apps/{app_id}/users/by/subscription_id/{id}`) validando coincidencia de `identity.external_id === auth.uid()` y marca `ownership_verified = true` únicamente cuando se confirma.
+- **Notificaciones privadas estrictas:** `dispatchPushProvider` exige `active = true`, `ownership_verified = true` y `subscription_origin IS DISTINCT FROM 'legacy_untrusted_origin'`, sin fallback a `include_aliases: { external_id }`.
+- **Evaluación OneSignal Identity Verification:** El mecanismo oficial `OneSignal.login(externalId, hmacSha256Hash)` requiere habilitar *Identity Verification* en el Dashboard de OneSignal. Como defensa en profundidad compatible con cualquier plan, el backend no confía en el `external_id` del cliente sino en la titularidad verificada en `user_notification_devices`.
 
----
-
-## 3. Comandos Exactos para Desbloqueo Inmediato (Tras Reabrir Workspace en `C:\Projects\Collectibles2026`)
-
-1. **Rama y verificación de estado Git (Fase 10):**
-   ```powershell
-   Set-Location -LiteralPath 'C:\Projects\Collectibles2026'
-   git status
-   git checkout -b fix/onesignal-cloudflare-domain-finalization
-   ```
-2. **Certificación local (Fase 12):**
-   ```powershell
-   Set-Location -LiteralPath 'C:\Projects\Collectibles2026\frontend'
-   npx tsc --noEmit
-   npm run build
-   npx vitest run src/tests/onesignal_push_remediation.test.ts src/tests/cloudflare_meta_remediation.test.ts
-   npx playwright test tests/e2e/onesignal-push.spec.ts
-   ```
-3. **Despliegue de `notification-dispatcher` en Staging (Fase 13):**
-   ```powershell
-   Set-Location -LiteralPath 'C:\Projects\Collectibles2026'
-   npx supabase functions deploy notification-dispatcher --project-ref csnudufkpfzveoonjumy --no-verify-jwt
-   ```
-4. **Pruebas HTTP reales CORS en Cloudflare Worker (Fase 14):**
-   ```powershell
-   curl.exe -i -X OPTIONS "https://collectibles-catalog-api.pixelsncodes-uy.workers.dev/api/v1/runtime-config" -H "Origin: https://collectibles.com.uy" -H "Access-Control-Request-Method: GET"
-   curl.exe -i -X GET "https://collectibles-catalog-api.pixelsncodes-uy.workers.dev/api/v1/runtime-config" -H "Origin: https://collectibles.com.uy"
-   curl.exe -i -X OPTIONS "https://collectibles-catalog-api.pixelsncodes-uy.workers.dev/api/v1/runtime-config" -H "Origin: https://collectibles.uy" -H "Access-Control-Request-Method: GET"
-   ```
-5. **Commits, Push y PR (Fase 15):**
-   - Commits separados por responsabilidad (`feat(onesignal): ...`, `fix(sw): ...`, `feat(notifications): ...`, `fix(cloudflare): ...`, `fix(meta): ...`, `test: ...`) y `gh pr create --base main --head fix/onesignal-cloudflare-domain-finalization`.
+### 2.2 Webhook OneSignal (*Fail Closed*)
+- `onesignal_delivery_webhook` en [notification-dispatcher/index.ts](file:///c:/Projects/Collectibles2026/supabase/functions/notification-dispatcher/index.ts) opera en modo **fail closed**: devuelve `HTTP 503` si `ONESIGNAL_WEBHOOK_SECRET` (>= 16 chars) no está configurado, `HTTP 401` si la firma en `x-onesignal-signature` / `x-webhook-secret` no coincide en tiempo constante, valida eventos permitidos (`notification.delivered`, `notification.clicked`, `notification.failed`, `notification.undelivered`) y aplica protección anti-replay por `webhook_event_id`.
 
 ---
 
-## 4. Acciones Manuales Imprescindibles y Plan de Rollback
+## 3. Evidencias de Certificación Técnica (Fase 4)
 
-- **Acciones manuales:**
-  1. Reabrir el workspace en Antigravity exclusivamente con `C:\Projects\Collectibles2026` (eliminando la referencia a `C:\Users\juanm\Documents\FigusUy`).
-  2. En **OneSignal Dashboard**: confirmar `Site URL = https://collectibles.com.uy`, desactivar prompts automáticos duplicados del Dashboard (para no superponer con `VisitorCommercialPushPrompt.tsx`), configurar webhook de entrega hacia `notification-dispatcher` con `ONESIGNAL_WEBHOOK_SECRET` y evaluar activación de Identity Verification en el plan vigente.
-  3. En **Meta Business / Commerce Manager**: confirmar feed `https://collectibles.com.uy/merchant-feed.xml` / `meta-catalog.csv` y Traffic Permissions del Pixel `1623445247816011`.
-  4. En **Cloudflare**: ejecutar `npx wrangler deploy` en `cloudflare/collectibles-catalog-api` tras autorización.
-- **Plan de Rollback:**
-  - Frontend / `vercel.json` / SW: `git revert <commit>` o `vercel rollback`.
-  - Supabase BD: `UPDATE public.user_notification_devices SET subscription_origin = NULL WHERE subscription_origin = 'legacy_untrusted_origin';`.
-  - Edge Function `notification-dispatcher`: redeploy de la versión previa en Supabase.
-  - Cloudflare Worker: `npx wrangler rollback` manteniendo `CATALOG_RUNTIME_ENABLED = "false"`.
+- **TypeScript + Vite Production Build (`npm run build`):** `PASS` (`tsc --noEmit -p tsconfig.app.json` con `0` errores; `vite build` transformó `2167` módulos en `6.30s`, `BUILD_EXIT=0`).
+- **Vitest Suites de Remediación (`npx vitest run`):** `PASS` — **3 archivos / 28 tests aprobados, 0 fallidos**:
+  - `src/components/common/MobilePushSetup.test.tsx`: `10/10 PASS` (incluye escritorio `Notificaciones en esta computadora`, Android, iOS PWA, iOS Safari no standalone, y validación de `subscriptionId`).
+  - `src/tests/onesignal_push_remediation.test.ts`: `14/14 PASS` (origen, inicialización única StrictMode, error de carga, timeout, `default` vs `denied`, fallo de sync, logout/cambio de cuenta, opt-in comercial anónimo).
+  - `src/tests/cloudflare_meta_remediation.test.ts`: `4/4 PASS` (CORS Cloudflare exact-origin, bloqueo de previews no autorizadas, guard de host Meta Pixel/CAPI y deduplicación `event_id`).
+- **Vitest Suite Completa (`npx vitest run` previa al ajuste de `domain_migration_security.test.ts`):** `165` archivos aprobados (`1526` tests aprobados), `14` archivos con `23` fallos preexistentes en suites ajenas a esta remediación (`sourcing_*`, `skypostal_*`, `slugRedirects`, `database_stability`, `ml_sync_queue_load_controls`, `search_regression_audit`, `cloudflareD1Migration`) + 1 aserción de `origin/main` (`collectibles-ecommerce-pr-50.vercel.app` en `domain_migration_security.test.ts:101`).
+- **Playwright E2E (`npx playwright test onesignal-push.spec.ts`):** `PASS` — **2/2 tests aprobados (`11.2s`)** verificando `OneSignalSDKWorker.js` (`HTTP 200`, sin fallback HTML) y carga limpia del storefront sin bloqueo.
+
+---
+
+## 4. Evidencias en Staging (`csnudufkpfzveoonjumy`) (Fase 5)
+
+- **Migraciones aplicadas en Staging:** `20261129000001_harden_user_notification_devices`, `20261129000002_device_exclusive_ownership_trigger`, `20261129000003_strict_device_ownership_and_verification`, `20261129000004_fix_null_check_in_device_ownership_trigger` (`success: true`).
+- **Pruebas negativas SQL / RLS ejecutadas en Staging (`csnudufkpfzveoonjumy`):** `PASS`:
+  1. Auto-atestación desde cliente (`ownership_verified = true` como rol `authenticated`) -> forzado a `false` por trigger.
+  2. Usuario B intenta reclamar `provider_subscription_id` activo de Usuario A -> rechazado con `SQLSTATE 42501`.
+  3. Usuario B intenta desactivar dispositivo de Usuario A -> `0` filas afectadas por RLS.
+  4. Logout de Usuario A (`active = false`) + login de Usuario B reclamando el mismo `provider_subscription_id` -> permitido.
+- **Despliegue de `notification-dispatcher` en Staging:** `PASS` (`DEPLOY_STAGING_EXIT=0`).
+- **Pruebas HTTP en vivo sobre Staging `notification-dispatcher`:**
+  - `OPTIONS` con `Origin: https://collectibles.com.uy` -> `HTTP/1.1 200 OK` (`Access-Control-Allow-Origin: https://collectibles.com.uy`).
+  - `OPTIONS` con `Origin: https://collectibles.uy` -> `HTTP/1.1 403 Forbidden`.
+  - `POST register_device` sin autenticación -> `HTTP 401 Unauthorized`.
+  - `POST onesignal_delivery_webhook` sin secreto -> `HTTP 401 Unauthorized`.
+
+---
+
+## 5. Verificaciones HTTP Reales — Cloudflare & Marketing (Fases 6 y 7)
+
+### 5.1 Cloudflare Worker (`https://collectibles-catalog-api.pixelsncodes-uy.workers.dev/api/v1/runtime-config`)
+- `https://collectibles.com.uy` -> `OPTIONS 204` / `GET 200`, `Access-Control-Allow-Origin: https://collectibles.com.uy`, `Vary: Origin` (`PASS`).
+- `https://www.collectibles.com.uy` -> `OPTIONS 204` / `GET 200`, `Access-Control-Allow-Origin: https://www.collectibles.com.uy`, `Vary: Origin` (`PASS`).
+- `https://collectibles-ecommerce.vercel.app` -> `OPTIONS 204` / `GET 200`, `Access-Control-Allow-Origin: https://collectibles-ecommerce.vercel.app`, `Vary: Origin` (`PASS`).
+- `https://collectibles.uy`, `https://www.collectibles.uy`, `https://example.com` -> `Access-Control-Allow-Origin: https://collectibles.com.uy` (bloqueados por navegador; `PASS`).
+- `https://collectibles-ecommerce-unauthorized-123.vercel.app` -> El Worker actualmente desplegado en producción aún devuelve `ACAO` para esa preview porque falta desplegar el código endurecido de [cloudflare/collectibles-catalog-api/src/index.ts](file:///c:/Projects/Collectibles2026/cloudflare/collectibles-catalog-api/src/index.ts) (`npx wrangler deploy` tras autorización).
+- `wrangler.toml`: `ALLOWED_ORIGINS` actualizado y `CATALOG_RUNTIME_ENABLED = "false"` preservado.
+
+### 5.2 Storefront, Service Worker y Marketing (`https://collectibles.com.uy`)
+- `/OneSignalSDKWorker.js` -> `HTTP/1.1 200 OK`, `Content-Type: application/javascript; charset=utf-8` (`PASS`).
+- `/robots.txt` -> `Sitemap: https://collectibles.com.uy/sitemap.xml` y `sitemap_index.xml` (`PASS`).
+- `/sitemap.xml` -> `<loc>https://collectibles.com.uy/sitemap-*.xml</loc>` (`PASS`).
+- `/merchant-feed.xml` -> `HTTP/1.1 200 OK`, `<link>https://collectibles.com.uy</link>`, `0` referencias a `collectibles.uy` (`PASS`).
+- `/meta-catalog.csv` -> `HTTP/1.1 200 OK`, `Content-Type: text/csv; charset=utf-8`, `1.29 MB` (`PASS`).
+- Meta Pixel (`1623445247816011`), GA4 (`G-JGVY58K11H`) y Clarity (`x2n71yquay`) preservados; eventos Meta bloqueados en previews `*.vercel.app` y `collectibles.uy`.
+
+---
+
+## 6. Acciones Manuales Pendientes, Plan de Despliegue y Rollback
+
+### Acciones Manuales Imprescindibles
+1. **Supabase Secrets (Staging y Producción):** Configurar `ONESIGNAL_WEBHOOK_SECRET` (cadena aleatoria >= 32 caracteres) y confirmar presencia de `ONESIGNAL_APP_ID` y `ONESIGNAL_REST_API_KEY`.
+2. **OneSignal Dashboard:** Confirmar `Site URL = https://collectibles.com.uy`, desactivar prompts duplicados del Dashboard, configurar webhook de entrega con cabecera `x-onesignal-signature` / `x-webhook-secret` usando `ONESIGNAL_WEBHOOK_SECRET` y evaluar activación de *Identity Verification* según plan contratado.
+3. **Prueba real en Producción (post-despliegue):** Suscribir un dispositivo autorizado desde `https://collectibles.com.uy` y verificar recepción real de `test_notification`.
+
+### Plan de Despliegue (Tras Aprobación del PR)
+1. Merge del Pull Request `fix/onesignal-cloudflare-domain-finalization` -> `main` (dispara deploy automático en Vercel).
+2. Aplicar en Supabase Producción (`cobtsgkwcftvexaarwmo`) las migraciones `20261129000001` .. `20261129000004` en orden.
+3. Desplegar `notification-dispatcher` en Producción (`--no-verify-jwt`).
+4. Desplegar Cloudflare Worker (`cd cloudflare/collectibles-catalog-api && npx wrangler deploy`) manteniendo `CATALOG_RUNTIME_ENABLED = "false"`.
+
+### Plan de Rollback
+- **Frontend / `vercel.json` / SW:** `git revert` del merge commit o `vercel rollback`.
+- **Supabase BD:** Deshabilitar trigger (`DROP TRIGGER IF EXISTS trg_enforce_strict_device_ownership ON public.user_notification_devices;`) y limpiar marca legacy (`UPDATE public.user_notification_devices SET subscription_origin = NULL WHERE subscription_origin = 'legacy_untrusted_origin';`).
+- **Edge Function `notification-dispatcher`:** Redeploy de la versión previa en Supabase.
+- **Cloudflare Worker:** `npx wrangler rollback` manteniendo `CATALOG_RUNTIME_ENABLED = "false"`.
