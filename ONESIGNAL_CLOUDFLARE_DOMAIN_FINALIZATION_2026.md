@@ -28,8 +28,13 @@ Se reemplazó el registro directo desde cliente y el trigger permisivo de la ses
   - Backend [onesignal-identity.ts](file:///c:/Projects/Collectibles2026/supabase/functions/_shared/onesignal-identity.ts) + acción autenticada `get_onesignal_identity_token` en [notification-dispatcher/index.ts](file:///c:/Projects/Collectibles2026/supabase/functions/notification-dispatcher/index.ts): valida sesión Supabase, rechaza solicitudes anónimas (`401`) o intentos de suplantación (`external_id !== auth.uid()` -> `403`), aplica rate limiting por usuario (`20 req/min`, `429`), firma JWT `ES256` (ECDSA P-256 + SHA-256, `iss = ONESIGNAL_APP_ID`, `exp = 1800s`, `identity.external_id = auth.uid()`) exclusivamente con `ONESIGNAL_IDENTITY_VERIFICATION_KEY` en backend y `Cache-Control: no-store`.
   - Frontend [pushNotifications.ts](file:///c:/Projects/Collectibles2026/frontend/src/lib/pushNotifications.ts): `fetchOneSignalIdentityToken()` obtiene y cachea el JWT en memoria con renovación automática 2 minutos antes de expirar; `loginOneSignalUser()` y `requestAndRegisterPush()` invocan `OneSignal.login(userId, jwtToken)` y operan **fail-closed** (sin fallback a `login(userId)` sin JWT para notificaciones privadas), preservando suscripciones comerciales anónimas sin `login()`.
 
-### 2.2 Webhook OneSignal (*Fail Closed*)
-- `onesignal_delivery_webhook` en [notification-dispatcher/index.ts](file:///c:/Projects/Collectibles2026/supabase/functions/notification-dispatcher/index.ts) opera en modo **fail closed**: devuelve `HTTP 503` si `ONESIGNAL_WEBHOOK_SECRET` (>= 16 chars) no está configurado, `HTTP 401` si la firma en `x-onesignal-signature` / `x-webhook-secret` no coincide en tiempo constante, valida eventos permitidos (`notification.delivered`, `notification.clicked`, `notification.failed`, `notification.undelivered`) y aplica protección anti-replay por `webhook_event_id`.
+### 2.2 Webhook OneSignal (*Fail Closed* — Opcional Desactivado en Plan Free)
+- **Hallazgo en OneSignal Dashboard (Plan Free):** Los Web Push Webhooks en el plan gratuito solo ofrecen URLs (`displayed`, `clicked`, `dismissed`) y `CORS request headers`, sin soporte para cabeceras de autenticación personalizadas.
+- **Decisión adoptada:**
+  - Mantener **desactivados** los Web Push Webhooks en OneSignal Dashboard (sin incluir secretos en URLs) y conservar el plan Free.
+  - Conservar `onesignal_delivery_webhook` en [notification-dispatcher/index.ts](file:///c:/Projects/Collectibles2026/supabase/functions/notification-dispatcher/index.ts) en modo **fail closed** (`HTTP 503` si falta `ONESIGNAL_WEBHOOK_SECRET`, `HTTP 401` si falla la firma en tiempo constante, anti-replay por `webhook_event_id`) para una futura integración compatible, sin debilitar su seguridad.
+  - **No exigir `ONESIGNAL_WEBHOOK_SECRET`** mientras esta integración opcional permanezca desactivada: el envío de notificaciones (`dispatchPushProvider` → `POST https://api.onesignal.com/notifications`), `get_onesignal_identity_token`, `register_device` y `test_notification` **no dependen** de este webhook.
+  - En `notification_logs`, los envíos aceptados por la API de OneSignal quedan diferenciados con `status: 'sent'` (aceptado por el proveedor) y no se marcan como `'delivered'` (entrega efectivamente confirmada al dispositivo).
 
 ---
 
@@ -41,7 +46,7 @@ Se reemplazó el registro directo desde cliente y el trigger permisivo de la ses
   - `src/components/common/MobilePushSetup.test.tsx`: `10/10 PASS` (incluye escritorio `Notificaciones en esta computadora`, Android, iOS PWA, iOS Safari no standalone, y validación de `subscriptionId`).
   - `src/tests/onesignal_push_remediation.test.ts`: `14/14 PASS` (origen, inicialización única StrictMode, error de carga, timeout, `default` vs `denied`, fallo de sync, logout/cambio de cuenta, opt-in comercial anónimo).
   - `src/tests/cloudflare_meta_remediation.test.ts`: `4/4 PASS` (CORS Cloudflare exact-origin, bloqueo de previews no autorizadas, guard de host Meta Pixel/CAPI y deduplicación `event_id`).
-- **Comparativa contra `origin/main` (`19df18c5`):** Se ejecutó un worktree limpio de `origin/main` sobre los archivos que habían fallado en la corrida general (`slugRedirects`, `database_stability`, `importhub_regression`, `ml_sync_queue_load_controls`, `search_regression_audit`, `domain_migration_security`), confirmando `6/7` archivos fallando idénticamente en `origin/main` (ninguna regresión introducida por esta rama).
+- **Comparativa completa contra `origin/main` (`19df18c5`):** Se ejecutaron en un worktree limpio de `origin/main` todos los archivos que fallaron en la corrida general (`slugRedirects`, `database_stability`, `importhub_regression`, `ml_sync_queue_load_controls`, `search_regression_audit`, `domain_migration_security`, `ai_openai_part2_certification`, `skypostal_multicountry_admin_control`, `skypostal_phase4_golive_readiness`, `sourcing_intelligence_commercial_engine`, `sourcing_live_connectors` y `sourcing_master_final_closure`), confirmando que **12/13 archivos** fallan idénticamente en `origin/main` (y `cloudflareD1Migration.test.ts` aprobó al ejecutarse de forma aislada), demostrando **0 regresiones** introducidas por esta rama.
 - **Playwright E2E (`npx playwright test onesignal-push.spec.ts`):** `PASS` — **2/2 tests aprobados (`9.4s`)** verificando `OneSignalSDKWorker.js` (`HTTP 200`, sin fallback HTML) y carga limpia del storefront sin bloqueo.
 
 ---
@@ -86,17 +91,15 @@ Se reemplazó el registro directo desde cliente y el trigger permisivo de la ses
 ## 6. Acciones Manuales Pendientes, Plan de Despliegue y Rollback
 
 ### Acciones Manuales Imprescindibles
-1. **Supabase Secrets (Staging y Producción):** Configurar `ONESIGNAL_WEBHOOK_SECRET` (cadena aleatoria >= 32 caracteres) y confirmar presencia de `ONESIGNAL_APP_ID` y `ONESIGNAL_REST_API_KEY`.
-2. **OneSignal Dashboard:** Confirmar `Site URL = https://collectibles.com.uy`, desactivar prompts duplicados del Dashboard, configurar webhook de entrega con cabecera `x-onesignal-signature` / `x-webhook-secret` usando `ONESIGNAL_WEBHOOK_SECRET` y evaluar activación de *Identity Verification* según plan contratado.
-3. **Prueba real en Producción (post-despliegue):** Suscribir un dispositivo autorizado desde `https://collectibles.com.uy` y verificar recepción real de `test_notification`.
+1. **OneSignal Dashboard (Plan Free):** Confirmar `Site URL = https://collectibles.com.uy`, mantener **desactivados** los Web Push Webhooks (opcional, sin `ONESIGNAL_WEBHOOK_SECRET` requerido mientras siga desactivado) y desactivar prompts duplicados del Dashboard.
+2. **Prueba real en Producción (post-despliegue):** Suscribir un dispositivo autorizado desde `https://collectibles.com.uy` y verificar recepción real de `test_notification`.
 
 ### Plan de Despliegue y Activación de Token Identity Verification (Orden Obligatorio)
-1. Merge del Pull Request #52 (`fix/onesignal-cloudflare-domain-finalization` -> `main`) para desplegar en Vercel el frontend con `OneSignal.login(userId, jwtToken)`.
-2. Aplicar en Supabase Producción (`cobtsgkwcftvexaarwmo`) las migraciones `20261129000001` .. `20261129000004` en orden.
-3. Desplegar `notification-dispatcher` en Producción (`--no-verify-jwt`), verificando que `ONESIGNAL_APP_ID`, `ONESIGNAL_REST_API_KEY` y `ONESIGNAL_IDENTITY_VERIFICATION_KEY` estén cargados.
-4. Verificar en Producción que `get_onesignal_identity_token` emite un JWT `ES256` válido para una sesión autenticada en `https://collectibles.com.uy`.
-5. **Recién después de los pasos 1–4**, activar **Token Identity Verification** en OneSignal Dashboard (*Settings > Keys & IDs > Identity Verification*). *(No activar antes para evitar rechazos de `OneSignal.login`).*
-6. Desplegar Cloudflare Worker (`cd cloudflare/collectibles-catalog-api && npx wrangler deploy`) manteniendo `CATALOG_RUNTIME_ENABLED = "false"`.
+1. **Migraciones:** Aplicar en Supabase Producción (`cobtsgkwcftvexaarwmo`) las migraciones `20261129000001` .. `20261129000004` en orden.
+2. **Backend:** Desplegar `notification-dispatcher` en Producción (`--no-verify-jwt`), verificando `ONESIGNAL_APP_ID`, `ONESIGNAL_REST_API_KEY` y `ONESIGNAL_IDENTITY_VERIFICATION_KEY` ya cargados.
+3. **Frontend & Cloudflare Worker:** Merge del Pull Request #52 (`fix/onesignal-cloudflare-domain-finalization` → `main`) para desplegar en Vercel el frontend con `OneSignal.login(userId, jwtToken)`, y desplegar Cloudflare Worker (`cd cloudflare/collectibles-catalog-api && npx wrangler deploy`) manteniendo `CATALOG_RUNTIME_ENABLED = "false"`.
+4. **Verificación previa a activación:** Comprobar en Producción que `get_onesignal_identity_token` emite un JWT `ES256` válido para una sesión autenticada en `https://collectibles.com.uy`.
+5. **Activación final:** **Recién después de los pasos 1–4**, activar **Token Identity Verification** en OneSignal Dashboard (*Settings > Keys & IDs > Identity Verification*). *(No activar antes para evitar rechazos de `OneSignal.login`).*
 
 ### Plan de Rollback
 - **Token Identity Verification:** Desactivar primero el toggle de *Token Identity Verification* en OneSignal Dashboard antes de revertir código.
