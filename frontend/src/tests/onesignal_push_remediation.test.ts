@@ -424,3 +424,73 @@ describe('MobilePushSetup UI (Desktop, Android, iOS PWA, iOS Safari)', () => {
     expect(screen.getByTestId('ios-pwa-instructions')).toBeTruthy();
   });
 });
+
+describe('OneSignal SDK v16 Terminal Init Errors (Hotfix)', () => {
+  beforeEach(() => {
+    __resetOneSignalStateForTests();
+    document.head.innerHTML = '';
+    localStorage.clear();
+    vi.clearAllMocks();
+    delete (window as any).OneSignalDeferred;
+    delete (window as any).OneSignal;
+    setMockLocation('https://collectibles.com.uy/login');
+    setMockNavigator('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0 Safari/537.36');
+    installPushGlobals('default');
+  });
+
+  afterEach(() => {
+    delete (window as any).OneSignalDeferred;
+    delete (window as any).OneSignal;
+  });
+
+  it('treats "Can only be used on: https://collectibles.uy" as terminal and never calls OneSignal.init() a second time', async () => {
+    const sdk = createMockOneSignal();
+    let initCalls = 0;
+    sdk.init.mockImplementation(async () => {
+      initCalls += 1;
+      if (initCalls === 1) {
+        throw new Error('Can only be used on: https://collectibles.uy');
+      }
+      throw new Error('SDK already initialized');
+    });
+
+    const p1 = initOneSignalSDK({ timeoutMs: 1000, maxRetries: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(window.OneSignalDeferred?.length).toBe(1);
+    for (const cb of window.OneSignalDeferred || []) {
+      await cb(sdk);
+    }
+
+    expect(await p1).toBe(false);
+    expect(sdk.init).toHaveBeenCalledTimes(1);
+
+    // Subsequent calls (login, status check, manual activation) must not re-invoke OneSignal.init or push duplicate deferred callbacks
+    expect(await initOneSignalSDK({ timeoutMs: 1000, maxRetries: 1 })).toBe(false);
+    expect(await loginOneSignalUser('user-1')).toBe(false);
+    const status = await getPushStatus();
+    expect(status.state).toBe('error');
+    expect(status.initError).toContain('Can only be used on: https://collectibles.uy');
+    const reg = await requestAndRegisterPush('user-1');
+    expect(reg.success).toBe(false);
+    expect(reg.error).toContain('Can only be used on: https://collectibles.uy');
+
+    expect(sdk.init).toHaveBeenCalledTimes(1);
+    expect(window.OneSignalDeferred?.length).toBe(1);
+  });
+
+  it('treats "SDK already initialized" as terminal and avoids repeated init attempts', async () => {
+    const sdk = createMockOneSignal();
+    sdk.init.mockRejectedValue(new Error('SDK already initialized'));
+
+    const p1 = initOneSignalSDK({ timeoutMs: 1000, maxRetries: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+    for (const cb of window.OneSignalDeferred || []) {
+      await cb(sdk);
+    }
+
+    expect(await p1).toBe(false);
+    expect(await initOneSignalSDK({ timeoutMs: 1000, maxRetries: 1 })).toBe(false);
+    expect(sdk.init).toHaveBeenCalledTimes(1);
+    expect(window.OneSignalDeferred?.length).toBe(1);
+  });
+});

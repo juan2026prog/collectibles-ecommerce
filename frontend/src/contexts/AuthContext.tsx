@@ -75,6 +75,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // A cached profile is enough to paint the shell immediately; live auth reconciles in background.
   const [loading, setLoading] = useState(!cachedProfile);
   const fetchedUserIdRef = useRef<string | null>(null);
+  const oneSignalSyncedUserIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     // Auth must never leave the whole application behind an infinite spinner.
@@ -89,20 +90,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setSession(session);
       setUser(session?.user ?? null);
       if (session?.user) {
-        // Push identity is non-critical. Never let OneSignal network latency block auth/admin rendering.
-        void loginOneSignalUser(session.user.id).catch((err) => {
-          console.warn('[AuthContext] OneSignal login failed (non-blocking):', err);
-        });
+        const nextUserId = session.user.id;
+        // Push identity is non-critical. Never let OneSignal network/SDK errors block auth/admin rendering.
+        // Avoid redundant OneSignal login calls on TOKEN_REFRESHED or duplicate events for the same user.
+        if (oneSignalSyncedUserIdRef.current !== nextUserId) {
+          oneSignalSyncedUserIdRef.current = nextUserId;
+          void loginOneSignalUser(nextUserId).catch((err) => {
+            console.warn('[AuthContext] OneSignal login failed (non-blocking):', err);
+          });
+        }
         // Only fetch profile if user changed or profile was not fetched yet
-        if (fetchedUserIdRef.current !== session.user.id || event === 'USER_UPDATED' || event === 'SIGNED_IN') {
-          fetchedUserIdRef.current = session.user.id;
-          fetchProfile(session.user.id);
+        if (fetchedUserIdRef.current !== nextUserId || event === 'USER_UPDATED' || event === 'SIGNED_IN') {
+          fetchedUserIdRef.current = nextUserId;
+          fetchProfile(nextUserId);
         }
       } else {
-        const previousUserId = fetchedUserIdRef.current;
-        void logoutOneSignalUser(previousUserId).catch((err) => {
-          console.warn('[AuthContext] OneSignal logout failed (non-blocking):', err);
-        });
+        const previousUserId = oneSignalSyncedUserIdRef.current || fetchedUserIdRef.current;
+        oneSignalSyncedUserIdRef.current = null;
+        if (previousUserId || event === 'SIGNED_OUT') {
+          void logoutOneSignalUser(previousUserId).catch((err) => {
+            console.warn('[AuthContext] OneSignal logout failed (non-blocking):', err);
+          });
+        }
         fetchedUserIdRef.current = null;
         setProfile(null);
         setCachedProfile(null);

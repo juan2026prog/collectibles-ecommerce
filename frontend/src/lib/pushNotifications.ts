@@ -80,12 +80,26 @@ const PROMPT_DISMISS_STORAGE_KEY = 'collectibles_visitor_push_dismissed_at_v1';
 let sdkInitPromise: Promise<boolean> | null = null;
 let initializedSDK: any = null;
 let initializedAppId: string | null = null;
+let oneSignalInitConsumed = false;
+let terminalInitError: string | null = null;
 let lastInitError: string | null = null;
 let listenersInitialized = false;
 let activeExternalUserId: string | null = null;
 let authQueue: Promise<unknown> = Promise.resolve();
 let identityTokenCache: { userId: string; token: string; expiresAtMs: number } | null = null;
 let pendingTokenFetch: { userId: string; promise: Promise<string | null> } | null = null;
+
+function isTerminalOneSignalInitError(err: unknown): boolean {
+  const msg = String((err as any)?.message ?? err ?? '').toLowerCase();
+  return (
+    msg.includes('can only be used on') ||
+    msg.includes('already initialized') ||
+    msg.includes('invalid app') ||
+    msg.includes('app id') ||
+    msg.includes('missing appid') ||
+    msg.includes('not a valid')
+  );
+}
 
 /**
  * Fetches and caches a short-lived ES256 OneSignal Identity Verification JWT
@@ -344,25 +358,48 @@ async function waitForOneSignalInitAttempt(appId: string, timeoutMs: number): Pr
           return;
         }
 
-        if (initializedAppId !== appId) {
-          await OneSignal.init({
-            appId,
-            allowLocalhostAsSecureOrigin: isLocalhost(),
-            serviceWorkerPath: 'OneSignalSDKWorker.js',
-            serviceWorkerParam: { scope: '/' },
-            notifyButton: {
-              enable: false,
-            },
-          });
-          initializedAppId = appId;
+        if (terminalInitError) {
+          finish(false, terminalInitError);
+          return;
         }
 
+        if (initializedSDK && initializedAppId === appId) {
+          setupOneSignalListeners(initializedSDK);
+          finish(true, null);
+          return;
+        }
+
+        if (oneSignalInitConsumed) {
+          const consumedMsg = terminalInitError || 'OneSignal SDK ya consumió su inicialización en este documento.';
+          terminalInitError = consumedMsg;
+          finish(false, consumedMsg);
+          return;
+        }
+
+        oneSignalInitConsumed = true;
+        await OneSignal.init({
+          appId,
+          allowLocalhostAsSecureOrigin: isLocalhost(),
+          serviceWorkerPath: 'OneSignalSDKWorker.js',
+          serviceWorkerParam: { scope: '/' },
+          notifyButton: {
+            enable: false,
+          },
+        });
+        initializedAppId = appId;
         initializedSDK = OneSignal;
         setupOneSignalListeners(OneSignal);
         finish(true, null);
       } catch (err: any) {
+        const msg = err?.message || 'Error al inicializar OneSignal SDK v16.';
+        // Once OneSignal.init() has been invoked (or throws a terminal origin/already-initialized error),
+        // OneSignal SDK v16 cannot be re-initialized in the same document.
+        if (oneSignalInitConsumed || isTerminalOneSignalInitError(err)) {
+          oneSignalInitConsumed = true;
+          terminalInitError = msg;
+        }
         console.error('[OneSignal SDK v16 Init Error]:', err);
-        finish(false, err?.message || 'Error al inicializar OneSignal SDK v16.');
+        finish(false, msg);
       }
     });
   });
@@ -372,9 +409,9 @@ async function waitForOneSignalInitAttempt(appId: string, timeoutMs: number): Pr
  * Dynamically load & initialize OneSignal Web SDK v16 with:
  * - Domain origin enforcement
  * - StrictMode-safe single in-flight promise
+ * - Strict single OneSignal.init() invocation per document
+ * - Terminal vs recoverable error separation (no retries after init() is consumed)
  * - Script error & timeout protection
- * - Controlled single retry on transient failure
- * - Promise release on failure so future calls can recover
  */
 export async function initOneSignalSDK(options?: {
   timeoutMs?: number;
@@ -397,6 +434,11 @@ export async function initOneSignalSDK(options?: {
     return true;
   }
 
+  if (terminalInitError || (oneSignalInitConsumed && !initializedSDK)) {
+    lastInitError = terminalInitError || 'OneSignal SDK ya consumió su inicialización en este documento.';
+    return false;
+  }
+
   if (sdkInitPromise) {
     return sdkInitPromise;
   }
@@ -406,8 +448,14 @@ export async function initOneSignalSDK(options?: {
 
   sdkInitPromise = (async () => {
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (terminalInitError || (oneSignalInitConsumed && !initializedSDK)) {
+        return false;
+      }
       const ok = await waitForOneSignalInitAttempt(originDecision.appId, timeoutMs);
       if (ok) return true;
+      if (terminalInitError || oneSignalInitConsumed) {
+        return false;
+      }
       if (attempt < maxRetries) {
         await new Promise((r) => setTimeout(r, 350));
       }
@@ -417,7 +465,7 @@ export async function initOneSignalSDK(options?: {
 
   const result = await sdkInitPromise;
   if (!result) {
-    // Release lock on failure so subsequent user gestures / network recovery can retry cleanly
+    // Release lock only on failure; terminalInitError/oneSignalInitConsumed prevents re-calling OneSignal.init
     sdkInitPromise = null;
   }
   return result;
@@ -1107,6 +1155,8 @@ export function __resetOneSignalStateForTests(): void {
   sdkInitPromise = null;
   initializedSDK = null;
   initializedAppId = null;
+  oneSignalInitConsumed = false;
+  terminalInitError = null;
   lastInitError = null;
   listenersInitialized = false;
   activeExternalUserId = null;
