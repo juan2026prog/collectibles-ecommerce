@@ -604,12 +604,34 @@ serve(async (req: Request) => {
 
       const validUserIds = userIds.filter(Boolean);
       const overrideSubs = (extraMeta?.subscriptionIdsOverride || []).filter(Boolean);
+      const normalizedEvType = String(evType || '').toLowerCase();
+      const isCommercialEvent =
+        normalizedEvType.includes('promo') ||
+        normalizedEvType.includes('commercial') ||
+        normalizedEvType.includes('marketing') ||
+        normalizedEvType.includes('newsletter') ||
+        normalizedEvType.includes('campaign') ||
+        normalizedEvType.includes('offer') ||
+        normalizedEvType.includes('launch') ||
+        normalizedEvType.includes('restock');
+      // Transactional notifications (sales, payments, orders, questions, alerts, tests) use high priority (10)
+      // so FCM wakes Android Doze mode immediately; commercial/promotional notifications use normal priority (5).
+      const pushPriority = isCommercialEvent ? 5 : 10;
+      const sentAtMs = Date.now();
+
       const payload: any = {
         app_id: ONESIGNAL_APP_ID,
         headings: { es: title, en: title },
         contents: { es: message, en: message },
         url: safeTargetUrl,
-        web_url: safeTargetUrl
+        web_url: safeTargetUrl,
+        priority: pushPriority,
+        ttl: 86400,
+        data: {
+          sent_at_ms: sentAtMs,
+          priority_tier: isCommercialEvent ? 'normal' : 'high',
+          event_type: evType,
+        },
       };
 
       if (overrideSubs.length > 0) {
@@ -715,9 +737,23 @@ serve(async (req: Request) => {
             .in('provider_subscription_id', invalidIds);
         }
 
-        if (!response.ok) {
+        const arrayErrors: string[] = Array.isArray(resData?.errors)
+          ? resData.errors.map((e: any) => String(e))
+          : [];
+        const hasSemanticFailure =
+          !response.ok ||
+          arrayErrors.length > 0 ||
+          !resData?.id ||
+          resData?.recipients === 0;
+
+        if (hasSemanticFailure) {
           const isTransient = response.status >= 500 || response.status === 429;
-          const errStr = resData?.errors?.[0] || JSON.stringify(resData);
+          const errStr =
+            arrayErrors[0] ||
+            (invalidIds.length > 0 ? `Suscripciones inválidas o no suscritas (${invalidIds.length})` : '') ||
+            (!resData?.id || resData?.recipients === 0
+              ? 'OneSignal no entregó a ningún destinatario (0 suscriptores activos).'
+              : JSON.stringify(resData));
           await logNotification({
             scope,
             vendor_id: vendorId,
@@ -3662,7 +3698,7 @@ serve(async (req: Request) => {
             }
           }
 
-          await dispatchPushProvider(
+          const pushRes = await dispatchPushProvider(
             [targetUserId],
             body_vendor_id || null,
             title,
@@ -3672,6 +3708,10 @@ serve(async (req: Request) => {
             scope,
             'test_notification',
             { subscriptionIdsOverride: verifiedSubIds }
+          );
+          return new Response(
+            JSON.stringify({ success: pushRes.success, error: pushRes.error || null }),
+            { status: pushRes.success ? 200 : 422, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
           );
         } else {
           await logNotification({
@@ -3685,8 +3725,11 @@ serve(async (req: Request) => {
             idempotency_key: testKey,
             error_message: 'No se especificó un usuario autenticado para enviar la prueba.'
           });
+          return new Response(
+            JSON.stringify({ success: false, error: 'No se especificó un usuario autenticado para enviar la prueba.' }),
+            { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          );
         }
-        return new Response(JSON.stringify({ success: true }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
       }
     }
 

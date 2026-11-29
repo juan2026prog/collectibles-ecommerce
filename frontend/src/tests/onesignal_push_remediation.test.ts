@@ -493,4 +493,82 @@ describe('OneSignal SDK v16 Terminal Init Errors (Hotfix)', () => {
     expect(sdk.init).toHaveBeenCalledTimes(1);
     expect(window.OneSignalDeferred?.length).toBe(1);
   });
+
+  it('recovers cleanly when OneSignal.init() finishes after an initial caller timeout', async () => {
+    const sdk = createMockOneSignal();
+    let resolveSlowInit!: () => void;
+    sdk.init.mockImplementation(() => new Promise<void>((r) => { resolveSlowInit = r; }));
+
+    const pTimedOut = initOneSignalSDK({ timeoutMs: 40, maxRetries: 0 });
+    await new Promise((r) => setTimeout(r, 10));
+    for (const cb of window.OneSignalDeferred || []) {
+      void cb(sdk);
+    }
+
+    expect(await pTimedOut).toBe(false);
+    expect(sdk.init).toHaveBeenCalledTimes(1);
+
+    // Subsequent call while OneSignal.init() is still in flight awaits it instead of failing with oneSignalInitConsumed
+    const pSecond = initOneSignalSDK({ timeoutMs: 1000, maxRetries: 0 });
+    resolveSlowInit();
+    expect(await pSecond).toBe(true);
+    expect(sdk.init).toHaveBeenCalledTimes(1);
+  });
+
+  it('unsubscribes stale PushManager subscription when migrating from a previous App ID', async () => {
+    window.localStorage.setItem('collectibles_onesignal_app_id_v1', '00a0c8cc-6b24-4ad1-9503-2e329ee5c566');
+    const mockUnsubscribe = vi.fn().mockResolvedValue(true);
+    Object.defineProperty(window.navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        getRegistrations: vi.fn().mockResolvedValue([
+          {
+            pushManager: {
+              getSubscription: vi.fn().mockResolvedValue({
+                endpoint: 'https://fcm.googleapis.com/fcm/send/old-token',
+                unsubscribe: mockUnsubscribe,
+              }),
+            },
+          },
+        ]),
+      },
+    });
+
+    const sdk = createMockOneSignal();
+    const pInit = initOneSignalSDK({ timeoutMs: 1000, maxRetries: 0 });
+    await new Promise((r) => setTimeout(r, 15));
+    for (const cb of window.OneSignalDeferred || []) {
+      await cb(sdk);
+    }
+
+    expect(await pInit).toBe(true);
+    expect(mockUnsubscribe).toHaveBeenCalledTimes(1);
+    expect(window.localStorage.getItem('collectibles_onesignal_app_id_v1')).toBe('31d7552d-3914-4da9-893d-1d7a956549c0');
+  });
+
+  it('does not report granted if browser PushManager.getSubscription() returns null', async () => {
+    installPushGlobals('granted');
+    Object.defineProperty(window.navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        getRegistration: vi.fn().mockResolvedValue({
+          pushManager: {
+            getSubscription: vi.fn().mockResolvedValue(null),
+          },
+        }),
+      },
+    });
+
+    const sdk = createMockOneSignal({ permission: true, subId: 'stale-sub', optedIn: true });
+    const pInit = initOneSignalSDK({ timeoutMs: 1000, maxRetries: 0 });
+    await new Promise((r) => setTimeout(r, 10));
+    for (const cb of window.OneSignalDeferred || []) {
+      await cb(sdk);
+    }
+    await pInit;
+
+    const status = await getPushStatus();
+    expect(status.hasSubscription).toBe(false);
+    expect(status.state).toBe('default');
+  });
 });

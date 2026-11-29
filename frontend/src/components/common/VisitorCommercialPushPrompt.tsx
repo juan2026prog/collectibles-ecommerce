@@ -7,6 +7,7 @@ import {
   dismissVisitorCommercialPrompt,
   getRawBrowserPermission,
   getVisitorCommercialPreferences,
+  initOneSignalSDK,
   isPushSupported,
   requestVisitorCommercialPush,
   type CommercialTopicKey,
@@ -38,7 +39,10 @@ export function VisitorCommercialPushPrompt() {
     if (prefs.dismissedAt && Date.now() - prefs.dismissedAt < PROMPT_COOLDOWN_MS) return;
 
     const timer = window.setTimeout(() => {
+      if (getRawBrowserPermission() !== 'default') return;
       setVisible(true);
+      // Pre-warm OneSignal SDK v16 in the background so clicking Subscribe doesn't hit cold-start timeout
+      void initOneSignalSDK().catch(() => undefined);
     }, 6000);
 
     return () => window.clearTimeout(timer);

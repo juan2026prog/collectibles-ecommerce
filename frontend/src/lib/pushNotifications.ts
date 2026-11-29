@@ -72,12 +72,14 @@ export interface PushStatusInfo {
 
 const ONESIGNAL_SDK_URL = 'https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js';
 const ONESIGNAL_SCRIPT_ID = 'onesignal-sdk-v16';
-const DEFAULT_INIT_TIMEOUT_MS = 8000;
+const DEFAULT_INIT_TIMEOUT_MS = 15000;
 const SYNC_PENDING_STORAGE_KEY = 'collectibles_push_sync_pending_v1';
 const COMMERCIAL_PREFS_STORAGE_KEY = 'collectibles_visitor_commercial_push_v1';
 const PROMPT_DISMISS_STORAGE_KEY = 'collectibles_visitor_push_dismissed_at_v1';
+const APP_ID_MIGRATION_STORAGE_KEY = 'collectibles_onesignal_app_id_v1';
 
 let sdkInitPromise: Promise<boolean> | null = null;
+let inFlightOneSignalInitPromise: Promise<boolean> | null = null;
 let initializedSDK: any = null;
 let initializedAppId: string | null = null;
 let oneSignalInitConsumed = false;
@@ -301,7 +303,90 @@ export function getRawBrowserPermission(): NotificationPermission | 'not_support
   return Notification.permission;
 }
 
+async function ensureCleanAppIdMigration(targetAppId: string): Promise<void> {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const previousAppId = window.localStorage.getItem(APP_ID_MIGRATION_STORAGE_KEY);
+    if (previousAppId && previousAppId !== targetAppId) {
+      // Unsubscribe any stale PushManager subscription bound to the previous OneSignal App ID's VAPID key
+      try {
+        const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
+        if (sw && typeof sw.getRegistrations === 'function') {
+          const regs = await Promise.race([
+            sw.getRegistrations(),
+            new Promise<readonly ServiceWorkerRegistration[]>((r) => setTimeout(() => r([]), 1500)),
+          ]);
+          for (const reg of regs) {
+            try {
+              const existingSub = await reg.pushManager?.getSubscription?.();
+              if (existingSub) {
+                await existingSub.unsubscribe().catch(() => undefined);
+              }
+            } catch {
+              // ignore individual registration errors
+            }
+          }
+        }
+      } catch {
+        // ignore SW cleanup errors
+      }
+
+      // Clear stale OneSignal IndexedDB state from the previous App ID
+      try {
+        if (typeof indexedDB !== 'undefined' && typeof indexedDB.deleteDatabase === 'function') {
+          await Promise.race([
+            new Promise<void>((resolve) => {
+              const req = indexedDB.deleteDatabase('ONE_SIGNAL_SDK_DB');
+              req.onsuccess = () => resolve();
+              req.onerror = () => resolve();
+              req.onblocked = () => resolve();
+            }),
+            new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+          ]);
+        }
+      } catch {
+        // ignore IndexedDB errors
+      }
+    }
+    window.localStorage.setItem(APP_ID_MIGRATION_STORAGE_KEY, targetAppId);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 async function waitForOneSignalInitAttempt(appId: string, timeoutMs: number): Promise<boolean> {
+  await ensureCleanAppIdMigration(appId);
+
+  // If OneSignal.init() is already in flight (e.g. an earlier caller timed out),
+  // race the existing in-flight promise instead of rejecting with oneSignalInitConsumed.
+  if (inFlightOneSignalInitPromise) {
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const timer = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        lastInitError = 'Tiempo de espera agotado al inicializar OneSignal SDK.';
+        resolve(false);
+      }, timeoutMs);
+
+      inFlightOneSignalInitPromise!.then(
+        (ok) => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          if (ok) lastInitError = null;
+          resolve(ok);
+        },
+        () => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          resolve(false);
+        }
+      );
+    });
+  }
+
   return new Promise<boolean>((resolve) => {
     if (typeof window === 'undefined' || typeof document === 'undefined') {
       resolve(false);
@@ -351,56 +436,70 @@ async function waitForOneSignalInitAttempt(appId: string, timeoutMs: number): Pr
     }
 
     window.OneSignalDeferred.push(async (OneSignal: any) => {
-      if (settled) return;
-      try {
-        if (!OneSignal || typeof OneSignal.init !== 'function') {
-          finish(false, 'Instancia de OneSignal SDK inválida.');
-          return;
-        }
-
-        if (terminalInitError) {
-          finish(false, terminalInitError);
-          return;
-        }
-
-        if (initializedSDK && initializedAppId === appId) {
-          setupOneSignalListeners(initializedSDK);
-          finish(true, null);
-          return;
-        }
-
-        if (oneSignalInitConsumed) {
-          const consumedMsg = terminalInitError || 'OneSignal SDK ya consumió su inicialización en este documento.';
-          terminalInitError = consumedMsg;
-          finish(false, consumedMsg);
-          return;
-        }
-
-        oneSignalInitConsumed = true;
-        await OneSignal.init({
-          appId,
-          allowLocalhostAsSecureOrigin: isLocalhost(),
-          serviceWorkerPath: 'OneSignalSDKWorker.js',
-          serviceWorkerParam: { scope: '/' },
-          notifyButton: {
-            enable: false,
-          },
-        });
-        initializedAppId = appId;
-        initializedSDK = OneSignal;
-        setupOneSignalListeners(OneSignal);
-        finish(true, null);
-      } catch (err: any) {
-        const msg = err?.message || 'Error al inicializar OneSignal SDK v16.';
-        // Once OneSignal.init() has been invoked (or throws a terminal origin/already-initialized error),
-        // OneSignal SDK v16 cannot be re-initialized in the same document.
-        if (oneSignalInitConsumed || isTerminalOneSignalInitError(err)) {
-          oneSignalInitConsumed = true;
-          terminalInitError = msg;
-        }
-        console.error('[OneSignal SDK v16 Init Error]:', err);
-        finish(false, msg);
+      if (!OneSignal || typeof OneSignal.init !== 'function') {
+        finish(false, 'Instancia de OneSignal SDK inválida.');
+        return;
       }
+
+      if (terminalInitError) {
+        finish(false, terminalInitError);
+        return;
+      }
+
+      if (initializedSDK && initializedAppId === appId) {
+        setupOneSignalListeners(initializedSDK);
+        finish(true, null);
+        return;
+      }
+
+      if (inFlightOneSignalInitPromise) {
+        const ok = await inFlightOneSignalInitPromise;
+        finish(ok, ok ? null : lastInitError);
+        return;
+      }
+
+      if (oneSignalInitConsumed) {
+        const consumedMsg = terminalInitError || 'OneSignal SDK ya consumió su inicialización en este documento.';
+        terminalInitError = consumedMsg;
+        finish(false, consumedMsg);
+        return;
+      }
+
+      oneSignalInitConsumed = true;
+      inFlightOneSignalInitPromise = (async () => {
+        try {
+          await OneSignal.init({
+            appId,
+            allowLocalhostAsSecureOrigin: isLocalhost(),
+            serviceWorkerPath: '/OneSignalSDKWorker.js',
+            serviceWorkerParam: { scope: '/' },
+            notifyButton: {
+              enable: false,
+            },
+          });
+          initializedAppId = appId;
+          initializedSDK = OneSignal;
+          lastInitError = null;
+          setupOneSignalListeners(OneSignal);
+          return true;
+        } catch (err: any) {
+          const msg = err?.message || 'Error al inicializar OneSignal SDK v16.';
+          // Once OneSignal.init() has been invoked (or throws a terminal origin/already-initialized error),
+          // OneSignal SDK v16 cannot be re-initialized in the same document.
+          if (oneSignalInitConsumed || isTerminalOneSignalInitError(err)) {
+            oneSignalInitConsumed = true;
+            terminalInitError = msg;
+          }
+          lastInitError = msg;
+          console.error('[OneSignal SDK v16 Init Error]:', err);
+          return false;
+        } finally {
+          inFlightOneSignalInitPromise = null;
+        }
+      })();
+
+      const ok = await inFlightOneSignalInitPromise;
+      finish(ok, ok ? null : (terminalInitError || lastInitError));
     });
   });
 }
@@ -434,7 +533,7 @@ export async function initOneSignalSDK(options?: {
     return true;
   }
 
-  if (terminalInitError || (oneSignalInitConsumed && !initializedSDK)) {
+  if (terminalInitError || (oneSignalInitConsumed && !initializedSDK && !inFlightOneSignalInitPromise)) {
     lastInitError = terminalInitError || 'OneSignal SDK ya consumió su inicialización en este documento.';
     return false;
   }
@@ -448,12 +547,12 @@ export async function initOneSignalSDK(options?: {
 
   sdkInitPromise = (async () => {
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
-      if (terminalInitError || (oneSignalInitConsumed && !initializedSDK)) {
+      if (terminalInitError || (oneSignalInitConsumed && !initializedSDK && !inFlightOneSignalInitPromise)) {
         return false;
       }
       const ok = await waitForOneSignalInitAttempt(originDecision.appId, timeoutMs);
       if (ok) return true;
-      if (terminalInitError || oneSignalInitConsumed) {
+      if (terminalInitError || (oneSignalInitConsumed && !inFlightOneSignalInitPromise)) {
         return false;
       }
       if (attempt < maxRetries) {
@@ -699,7 +798,8 @@ export async function getPushStatus(): Promise<PushStatusInfo> {
   try {
     const subscriptionId: string | null = sdk.User?.PushSubscription?.id || null;
     const optedIn = Boolean(sdk.User?.PushSubscription?.optedIn);
-    const hasSubscription = Boolean(subscriptionId);
+    const browserPushActive = await hasActiveBrowserPushSubscription();
+    const hasSubscription = Boolean(subscriptionId) && browserPushActive !== false;
     const sdkPerm = sdk.Notifications?.permission;
     const effectiveGranted = browserPermission === 'granted' && (sdkPerm === undefined ? true : Boolean(sdkPerm));
 
@@ -754,15 +854,49 @@ export async function getPushStatus(): Promise<PushStatusInfo> {
   }
 }
 
-async function resolveSubscriptionIdWithRetry(sdk: any, attempts = 6, delayMs = 450): Promise<string | null> {
-  let subId = sdk.User?.PushSubscription?.id || null;
-  if (subId) return subId;
+async function hasActiveBrowserPushSubscription(): Promise<boolean | null> {
+  try {
+    const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
+    if (!sw || typeof sw.getRegistration !== 'function') return null;
+    const reg = await Promise.race([
+      sw.getRegistration('/'),
+      new Promise<undefined>((r) => setTimeout(() => r(undefined), 1000)),
+    ]);
+    if (!reg || !reg.pushManager || typeof reg.pushManager.getSubscription !== 'function') {
+      return null;
+    }
+    const sub = await Promise.race([
+      reg.pushManager.getSubscription(),
+      new Promise<undefined>((r) => setTimeout(() => r(undefined), 1000)),
+    ]);
+    if (sub === undefined) return null;
+    return Boolean(sub && sub.endpoint);
+  } catch {
+    return null;
+  }
+}
+
+async function resolveSubscriptionIdWithRetry(sdk: any, attempts = 8, delayMs = 450): Promise<string | null> {
+  const isReady = () => {
+    const sub = sdk.User?.PushSubscription;
+    const id = sub?.id || null;
+    if (!id) return null;
+    // When the real SDK exposes PushSubscription.token (FCM endpoint), prefer waiting until token is present
+    if ('token' in (sub || {}) && !sub.token) {
+      return null;
+    }
+    return id;
+  };
+
+  const immediate = isReady();
+  if (immediate) return immediate;
+
   for (let i = 0; i < attempts; i++) {
     await new Promise((res) => setTimeout(res, delayMs));
-    subId = sdk.User?.PushSubscription?.id || null;
-    if (subId) return subId;
+    const readyId = isReady();
+    if (readyId) return readyId;
   }
-  return null;
+  return sdk.User?.PushSubscription?.id || null;
 }
 
 /**
@@ -1153,6 +1287,7 @@ export async function optOutVisitorCommercialPush(): Promise<boolean> {
  */
 export function __resetOneSignalStateForTests(): void {
   sdkInitPromise = null;
+  inFlightOneSignalInitPromise = null;
   initializedSDK = null;
   initializedAppId = null;
   oneSignalInitConsumed = false;
