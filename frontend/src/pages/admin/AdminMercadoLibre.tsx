@@ -2273,7 +2273,7 @@ export default function AdminMercadoLibre() {
                     if (r.status === 'linked') totalLinked += r.linked_count || 1;
                     else if (r.status === 'staged') totalStaged += r.staged_count || 1;
                     else if (r.status === 'skipped') totalSkipped++;
-                    else if (r.status === 'error') totalErrors++;
+                    else if (r.status === 'error' || r.status === 'conflict') totalErrors++;
                   });
                 } catch (chunkErr: any) {
                   console.error(`Error importando bloque ${i} a ${i + chunk.length}:`, chunkErr);
