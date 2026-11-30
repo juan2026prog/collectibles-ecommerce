@@ -41,7 +41,7 @@ Deno.serve(async (req: Request) => {
       throw new Error("Se requieren permisos de administrador para ejecutar la conciliación de pagos.");
     }
 
-    const { order_id } = await req.json();
+    const { order_id, action = "query", evidence_ref, reason } = await req.json();
     if (!order_id) {
       throw new Error("Debe proporcionar order_id para conciliar.");
     }
@@ -57,7 +57,146 @@ Deno.serve(async (req: Request) => {
       throw new Error(`Orden no encontrada: ${order_id}`);
     }
 
+    const nowStr = new Date().toISOString();
     const provider = String(order.payment_provider || order.payment_method || "").toLowerCase().trim();
+
+    if (action === "confirm_verified_payment") {
+      if (!evidence_ref || !String(evidence_ref).trim()) {
+        throw new Error("Se requiere referencia de evidencia financiera (evidence_ref) para confirmar un pago.");
+      }
+      const paidOrder = await finalizeOrderIfNeeded(
+        supabaseAdmin,
+        SUPABASE_URL,
+        SUPABASE_SERVICE_ROLE_KEY,
+        order.id,
+        String(evidence_ref).trim()
+      );
+      await supabaseAdmin.from("payment_events").insert({
+        order_id: order.id,
+        provider: provider || "unknown",
+        event_type: "admin_reconciliation_confirmed",
+        normalized_status: "approved",
+        provider_status: "admin_verified",
+        provider_event_id: `admin-confirm-${order.id}-${Date.now()}`,
+        source: "reconciliation",
+        payload_sanitized: {
+          admin_id: user.id,
+          previous_status: order.payment_status,
+          new_status: "approved",
+          evidence_ref: String(evidence_ref).trim(),
+          reason: reason || "Confirmación administrativa con evidencia",
+        },
+        processing_result: `Pago confirmado por admin (${user.id}) con evidencia: ${String(evidence_ref).trim()}`,
+        occurred_at: nowStr,
+      });
+      return new Response(JSON.stringify({
+        success: true,
+        order_id: order.id,
+        normalized_status: "approved",
+        order: paidOrder,
+      }), {
+        headers: { ...getCorsHeaders(req), "Content-Type": "application/json" },
+      });
+    }
+
+    if (action === "confirm_unpaid_unlock") {
+      if (order.payment_processed_at && ["approved", "paid", "accredited"].includes(String(order.payment_status || "").toLowerCase())) {
+        throw new Error("No se puede desbloquear como impaga una orden que ya tiene pago confirmado.");
+      }
+      await supabaseAdmin
+        .from("orders")
+        .update({
+          payment_status: "not_started",
+          reconciliation_status: "reconciled_unpaid",
+          last_reconciled_at: nowStr,
+          updated_at: nowStr,
+        })
+        .eq("id", order.id);
+
+      await supabaseAdmin
+        .from("payments")
+        .update({ status: "cancelled", updated_at: nowStr })
+        .eq("order_id", order.id)
+        .in("status", ["pending", "redirected"]);
+
+      await supabaseAdmin.from("payment_events").insert({
+        order_id: order.id,
+        provider: provider || "unknown",
+        event_type: "admin_reconciliation_unpaid_unlock",
+        normalized_status: "not_started",
+        provider_status: "reconciled_unpaid",
+        provider_event_id: `admin-unlock-${order.id}-${Date.now()}`,
+        source: "reconciliation",
+        payload_sanitized: {
+          admin_id: user.id,
+          previous_status: order.payment_status,
+          new_status: "not_started",
+          evidence_ref: evidence_ref || null,
+          reason: reason || "Verificado sin cobro en pasarela; habilitado para reintento/cambio de método",
+        },
+        processing_result: `Admin (${user.id}) verificó ausencia de cobro y habilitó reanudación segura.`,
+        occurred_at: nowStr,
+      });
+
+      return new Response(JSON.stringify({
+        success: true,
+        order_id: order.id,
+        normalized_status: "not_started",
+        reconciliation_status: "reconciled_unpaid",
+      }), {
+        headers: { ...getCorsHeaders(req), "Content-Type": "application/json" },
+      });
+    }
+
+    if (action === "confirm_cancelled") {
+      if (order.payment_processed_at && ["approved", "paid", "accredited"].includes(String(order.payment_status || "").toLowerCase())) {
+        throw new Error("No se puede cancelar como impaga una orden con pago confirmado.");
+      }
+      await supabaseAdmin
+        .from("orders")
+        .update({
+          status: "cancelled",
+          payment_status: "cancelled",
+          reconciliation_status: "reconciled_cancelled",
+          last_reconciled_at: nowStr,
+          updated_at: nowStr,
+        })
+        .eq("id", order.id);
+
+      await supabaseAdmin
+        .from("stock_reservations")
+        .update({ status: "released", updated_at: nowStr })
+        .eq("order_id", order.id)
+        .eq("status", "active");
+
+      await supabaseAdmin.from("payment_events").insert({
+        order_id: order.id,
+        provider: provider || "unknown",
+        event_type: "admin_reconciliation_cancelled",
+        normalized_status: "cancelled",
+        provider_status: "admin_cancelled",
+        provider_event_id: `admin-cancel-${order.id}-${Date.now()}`,
+        source: "reconciliation",
+        payload_sanitized: {
+          admin_id: user.id,
+          previous_status: order.payment_status,
+          new_status: "cancelled",
+          evidence_ref: evidence_ref || null,
+          reason: reason || "Cancelación verificada por administrador",
+        },
+        processing_result: `Orden cancelada por admin (${user.id}); reserva liberada.`,
+        occurred_at: nowStr,
+      });
+
+      return new Response(JSON.stringify({
+        success: true,
+        order_id: order.id,
+        normalized_status: "cancelled",
+      }), {
+        headers: { ...getCorsHeaders(req), "Content-Type": "application/json" },
+      });
+    }
+
     let externalStatus = "unknown";
     let externalStatusDetail = "";
     let rawApiResponse: any = {};
@@ -142,9 +281,7 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    const nowStr = new Date().toISOString();
-
-    // Update existing or latest attempt
+    // Update existing or latest attempt (nowStr defined above)
     let attemptId: string | null = null;
     const attempts = order.payment_attempts || [];
     attempts.sort((a: any, b: any) => b.attempt_number - a.attempt_number);

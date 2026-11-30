@@ -81,6 +81,8 @@ export default function CheckoutSuccess() {
   const [error, setError] = useState('');
   const [paymentUrl, setPaymentUrl] = useState<string | null>(null);
   const [resuming, setResuming] = useState(false);
+  const [resolvingIntent, setResolvingIntent] = useState(false);
+  const [resolutionMessage, setResolutionMessage] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const pollCountRef = useRef(0);
   const purchaseTrackedRef = useRef(false);
@@ -323,6 +325,33 @@ export default function CheckoutSuccess() {
     }
   }
 
+  async function handleResolveIntent(resolution: 'customer_claims_unpaid' | 'customer_claims_paid') {
+    if (!orderId || resolvingIntent) return;
+    setResolvingIntent(true);
+    setError('');
+    try {
+      const { data, error: fnErr } = await supabase.functions.invoke('resolve-payment-intent', {
+        body: {
+          order_id: orderId,
+          order_token: orderToken,
+          resolution,
+        },
+      });
+      if (fnErr) throw fnErr;
+      if (data?.error) throw new Error(data.error);
+      if (data?.order) {
+        setOrder((prev: any) => ({ ...prev, ...data.order }));
+      }
+      if (data?.message) {
+        setResolutionMessage(data.message);
+      }
+    } catch (err: any) {
+      setError(err?.message || 'No pudimos registrar tu aviso. Por favor contactá con soporte.');
+    } finally {
+      setResolvingIntent(false);
+    }
+  }
+
   function copyOrderNumber() {
     navigator.clipboard.writeText(canonicalOrderNumber);
     setCopied(true);
@@ -460,6 +489,13 @@ export default function CheckoutSuccess() {
                 Conservá el comprobante si ya pagaste. No realices un segundo pago hasta confirmar el resultado definitivo.
               </p>
             </div>
+          </div>
+        )}
+
+        {resolutionMessage && (
+          <div className="mb-6 p-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-200 text-sm text-left">
+            <div className="font-bold mb-1 text-emerald-300">Solicitud registrada</div>
+            <div>{resolutionMessage}</div>
           </div>
         )}
 
@@ -620,15 +656,43 @@ export default function CheckoutSuccess() {
           )}
 
           {(scenario === 'verifying' || scenario === 'pending') && (
-            <button
-              type="button"
-              disabled={verifying}
-              onClick={() => fetchOrderStatus({ useConfirmEndpoint: true })}
-              className="px-7 py-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold disabled:opacity-50 inline-flex items-center justify-center gap-2 transition-colors"
-            >
-              <RefreshCcw className={`w-4 h-4 ${verifying ? 'animate-spin' : ''}`} />
-              {verifying ? 'Consultando...' : 'Consultar estado'}
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={verifying}
+                onClick={() => fetchOrderStatus({ useConfirmEndpoint: true })}
+                className="px-7 py-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold disabled:opacity-50 inline-flex items-center justify-center gap-2 transition-colors"
+              >
+                <RefreshCcw className={`w-4 h-4 ${verifying ? 'animate-spin' : ''}`} />
+                {verifying ? 'Consultando...' : 'Consultar estado'}
+              </button>
+              {scenario === 'verifying' && !verifying && (
+                <>
+                  <button
+                    type="button"
+                    disabled={resolvingIntent}
+                    onClick={() => handleResolveIntent('customer_claims_unpaid')}
+                    className="px-5 py-3 rounded-xl border border-white/15 font-bold text-slate-200 hover:border-white/30 transition-colors disabled:opacity-50"
+                  >
+                    No realicé el pago
+                  </button>
+                  <button
+                    type="button"
+                    disabled={resolvingIntent}
+                    onClick={() => handleResolveIntent('customer_claims_paid')}
+                    className="px-5 py-3 rounded-xl border border-amber-500/30 bg-amber-500/10 font-bold text-amber-200 hover:bg-amber-500/20 transition-colors disabled:opacity-50"
+                  >
+                    Ya realicé el pago
+                  </button>
+                  <Link
+                    to="/cart"
+                    className="px-5 py-3 rounded-xl border border-white/15 font-bold text-slate-200 hover:border-white/30 transition-colors inline-flex items-center justify-center gap-2"
+                  >
+                    <ShoppingCart className="w-4 h-4" /> Volver al carrito
+                  </Link>
+                </>
+              )}
+            </>
           )}
 
           {scenario === 'expired' && (

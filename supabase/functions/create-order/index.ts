@@ -1912,6 +1912,41 @@ function sanitizePayloadForLogging(data: any) {
       }
     }
 
+    // FASE 1.4 (P0.3): Prevent accidental bypass of an active/unverified Handy payment intent
+    if (payload.payment_method === "handy") {
+      const thirtyMinsAgo = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+      let dupQuery = supabase
+        .from("orders")
+        .select("id, order_number, total_amount, payment_status, reconciliation_status")
+        .eq("payment_method", "handy")
+        .in("status", ["pending", "awaiting_payment"])
+        .gte("created_at", thirtyMinsAgo)
+        .or("payment_status.in.(initiated,redirected),reconciliation_status.eq.pending_reconciliation");
+
+      if (user?.id) {
+        dupQuery = dupQuery.eq("customer_id", user.id);
+      } else if (payload.customer_email) {
+        dupQuery = dupQuery.ilike("customer_email", payload.customer_email.trim());
+      }
+
+      const { data: activeHandyOrders } = await dupQuery.limit(5);
+      const matchingPending = (activeHandyOrders || []).find(
+        (o: any) => Math.abs(Number(o.total_amount || 0) - Number(totalAmount)) < 0.01
+      );
+      if (matchingPending) {
+        return new Response(
+          JSON.stringify({
+            success: false,
+            code: "PENDING_HANDY_INTENT_EXISTS",
+            existing_order_id: matchingPending.id,
+            existing_order_number: matchingPending.order_number,
+            error: `Ya tenés una orden en verificación con Handy (#${matchingPending.order_number || matchingPending.id.slice(0, 8).toUpperCase()}) por el mismo importe. Consultá o resolvé esa orden antes de generar una nueva.`,
+          }),
+          { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+    }
+
     const { data: orderResult, error: rpcError } = await supabase.rpc("create_order_atomic_v2", {
       p_customer_id: user?.id || null,
       p_total_amount: totalAmount,
