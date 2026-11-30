@@ -87,6 +87,7 @@ let terminalInitError: string | null = null;
 let lastInitError: string | null = null;
 let listenersInitialized = false;
 let activeExternalUserId: string | null = null;
+let rebindAttemptedForUser: string | null = null;
 let authQueue: Promise<unknown> = Promise.resolve();
 let identityTokenCache: { userId: string; token: string; expiresAtMs: number } | null = null;
 let pendingTokenFetch: { userId: string; promise: Promise<string | null> } | null = null;
@@ -848,16 +849,33 @@ export async function syncDeviceToDatabase(
       data.verification_method === 'pending_external_id_verification'
     ) {
       setSyncPendingFlag(subscriptionId, userId);
-      // Bounded background retry for OneSignal server-side external_id propagation
-      if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+      // If OneSignal local SDK already had externalId cached in IndexedDB, sdk.login() short-circuits as a no-op
+      // without transferring the subscription on OneSignal's server. Perform at most one clean logout->login re-bind
+      // per session to force server-side subscription transfer, then re-verify with register_device.
+      if (rebindAttemptedForUser !== userId && typeof window !== 'undefined') {
+        rebindAttemptedForUser = userId;
         window.setTimeout(async () => {
           if (activeExternalUserId !== userId || !hasSyncPendingFlag()) return;
+          const sdk = getActiveSDK();
           const { data: { session } } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
-          if (!session?.user || session.user.id !== userId) return;
+          if (!sdk || !session?.user || session.user.id !== userId) return;
+
+          try {
+            const jwtToken = await fetchOneSignalIdentityToken(userId, { forceRefresh: true });
+            if (jwtToken && typeof sdk.logout === 'function' && typeof sdk.login === 'function') {
+              await sdk.logout();
+              await sdk.login(userId, jwtToken);
+              await waitForOneSignalExternalId(sdk, userId);
+            }
+          } catch {
+            // ignore re-bind errors; register_device below will report final state
+          }
+
+          const latestSubId = sdk.User?.PushSubscription?.id || subscriptionId;
           await supabase.functions.invoke('notification-dispatcher', {
             body: {
               event_type: 'register_device',
-              subscription_id: subscriptionId,
+              subscription_id: latestSubId,
               vendor_id: vendorId,
               device_name: getDeviceName(),
               user_agent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
@@ -870,7 +888,7 @@ export async function syncDeviceToDatabase(
               setSyncPendingFlag(null, null);
             }
           }).catch(() => undefined);
-        }, 3500);
+        }, 1500);
       }
       return true;
     }
@@ -1541,6 +1559,7 @@ export function __resetOneSignalStateForTests(): void {
   lastInitError = null;
   listenersInitialized = false;
   activeExternalUserId = null;
+  rebindAttemptedForUser = null;
   identityTokenCache = null;
   pendingTokenFetch = null;
   authQueue = Promise.resolve();

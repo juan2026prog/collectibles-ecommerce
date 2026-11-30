@@ -3527,9 +3527,13 @@ serve(async (req: Request) => {
             }
           );
 
+          let osOnesignalId = '';
+          let osIdentityKeys: string[] = [];
           if (osRes.ok) {
             const osIdentityData = await osRes.json().catch(() => ({}));
             const identityObj = osIdentityData?.identity || osIdentityData?.user?.identity || {};
+            osIdentityKeys = Object.keys(identityObj || {});
+            osOnesignalId = identityObj?.onesignal_id ? String(identityObj.onesignal_id).trim() : '';
             const remoteExternalId = identityObj?.external_id
               ? String(identityObj.external_id).trim()
               : '';
@@ -3551,6 +3555,8 @@ serve(async (req: Request) => {
           if (!ownershipVerified) {
             const retryDelaysMs = [0, 600, 1200];
             let lastExtStatus = 0;
+            let lastExtOnesignalId = '';
+            let lastExtSubPrefixes: string[] = [];
 
             for (let attempt = 0; attempt < retryDelaysMs.length && !ownershipVerified; attempt++) {
               if (retryDelaysMs[attempt] > 0) {
@@ -3569,6 +3575,9 @@ serve(async (req: Request) => {
                 if (retryIdentityRes.ok) {
                   const retryData = await retryIdentityRes.json().catch(() => ({}));
                   const retryIdentity = retryData?.identity || retryData?.user?.identity || {};
+                  if (!osOnesignalId && retryIdentity?.onesignal_id) {
+                    osOnesignalId = String(retryIdentity.onesignal_id).trim();
+                  }
                   const retryExtId = retryIdentity?.external_id
                     ? String(retryIdentity.external_id).trim()
                     : '';
@@ -3600,7 +3609,9 @@ serve(async (req: Request) => {
               lastExtStatus = extRes.status;
               if (extRes.ok) {
                 const osUser = await extRes.json().catch(() => ({}));
+                lastExtOnesignalId = osUser?.identity?.onesignal_id ? String(osUser.identity.onesignal_id).trim() : '';
                 const subs: any[] = Array.isArray(osUser?.subscriptions) ? osUser.subscriptions : [];
+                lastExtSubPrefixes = subs.map((s: any) => `${String(s?.id || '').slice(0, 8)}:${String(s?.type || '')}:${Boolean(s?.enabled)}`);
                 const hasSub = subs.some((s: any) => String(s?.id || '').trim() === subId);
                 if (hasSub) {
                   ownershipVerified = true;
@@ -3628,6 +3639,11 @@ serve(async (req: Request) => {
                 osStatus: osRes.status,
                 extStatus: lastExtStatus,
                 subIdPrefix: subId.slice(0, 8),
+                osIdentityKeys,
+                sameOnesignalId: Boolean(osOnesignalId && lastExtOnesignalId && osOnesignalId === lastExtOnesignalId),
+                osOnesignalIdPrefix: osOnesignalId.slice(0, 8),
+                extOnesignalIdPrefix: lastExtOnesignalId.slice(0, 8),
+                extSubs: lastExtSubPrefixes,
               });
               verificationMethod = 'pending_external_id_verification';
             }
@@ -3666,7 +3682,11 @@ serve(async (req: Request) => {
       }
 
       return new Response(
-        JSON.stringify({ success: true, ownership_verified: ownershipVerified, verification_method: verificationMethod }),
+        JSON.stringify({
+          success: true,
+          ownership_verified: ownershipVerified,
+          verification_method: verificationMethod,
+        }),
         { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
