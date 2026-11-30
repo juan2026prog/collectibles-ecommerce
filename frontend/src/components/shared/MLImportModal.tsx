@@ -27,6 +27,7 @@ export interface SelectedImportGroup {
   linked_product_id: string | null;
   linked_variant_id: string | null;
   import_status: ImportStatus;
+  category_id?: string;
 }
 
 interface MLImportModalProps {
@@ -89,6 +90,7 @@ export default function MLImportModal({
   const [selectedGroupIds, setSelectedGroupIds] = useState<Set<string>>(new Set());
   const [expandedGroupIds, setExpandedGroupIds] = useState<Set<string>>(new Set());
   const [visualPage, setVisualPage] = useState(1);
+  const [categoryOverrides, setCategoryOverrides] = useState<Record<string, string>>({});
   const [categories, setCategories] = useState<Array<{ id: string; name: string; slug: string }>>([]);
 
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -96,7 +98,7 @@ export default function MLImportModal({
   useEffect(() => {
     supabase
       .from('categories')
-      .select('id, name, slug')
+      .select('id, name, slug').order('name')
       .then(({ data }) => setCategories(data || []));
   }, []);
 
@@ -120,7 +122,7 @@ export default function MLImportModal({
     } else if (t.includes('lego')) slug = 'lego';
 
     const match = categories.find((c) => c.slug === slug) || categories.find((c) => c.slug === 'otras-colecciones');
-    return match ? match.name : 'Otra';
+    return match?.id || '';
   }
 
   async function fetchMLItems() {
@@ -137,6 +139,7 @@ export default function MLImportModal({
     setExistingLinks([]);
     setExistingProducts([]);
     setSelectedGroupIds(new Set());
+    setCategoryOverrides({});
     setVisualPage(1);
 
     try {
@@ -324,11 +327,12 @@ export default function MLImportModal({
     return filteredGroups.slice(start, start + VISUAL_PAGE_SIZE);
   }, [filteredGroups, safePage]);
 
-  const selectableVisible = visibleGroups.filter((g) => g.importStatus !== 'imported');
-  const selectableFiltered = filteredGroups.filter((g) => g.importStatus !== 'imported');
+  const canSelect = (g: MLProductGroup) => !fetching && !fetchError && !isTruncated && isDataComplete && g.conflictReasons.length === 0 && (g.importStatus === 'not_imported' || g.importStatus === 'partial_link');
+  const selectableVisible = visibleGroups.filter(canSelect);
+  const selectableFiltered = filteredGroups.filter(canSelect);
 
   const toggleGroupSelect = (group: MLProductGroup) => {
-    if (group.importStatus === 'imported') return;
+    if (!canSelect(group)) return;
     const next = new Set(selectedGroupIds);
     if (next.has(group.groupId)) next.delete(group.groupId);
     else next.add(group.groupId);
@@ -359,16 +363,20 @@ export default function MLImportModal({
     setSelectedGroupIds(next);
   };
 
-  const selectedGroups = allGroups.filter((g) => selectedGroupIds.has(g.groupId));
+  const selectedGroups = allGroups.filter((g) => selectedGroupIds.has(g.groupId) && canSelect(g));
+  const categoryFor = (g: MLProductGroup) => categoryOverrides[g.groupId] ?? getSuggestedCategory(g.primaryItem.title);
+  const missingCategory = selectedGroups.some((g) => g.importStatus === 'not_imported' && !categoryFor(g));
   const selectedRawCount = selectedGroups.reduce((acc, g) => acc + g.items.length, 0);
 
   const handleConfirmImport = () => {
+    if (loading || missingCategory || selectedGroups.length === 0) return;
     const payload: SelectedImportGroup[] = selectedGroups.map((g) => ({
       primary_ml_id: g.primaryItem.id,
       ml_item_ids: g.items.map((it) => it.id),
       linked_product_id: g.linkedProductId,
       linked_variant_id: g.linkedVariantId,
       import_status: g.importStatus,
+      ...(g.importStatus === 'not_imported' ? { category_id: categoryFor(g) } : {}),
     }));
     onImportGroups(payload);
   };
@@ -426,7 +434,7 @@ export default function MLImportModal({
             <div className="flex items-center gap-2">
               {fetching && (
                 <button
-                  onClick={() => abortControllerRef.current?.abort()}
+                  onClick={() => { abortControllerRef.current?.abort(); setFetching(false); setIsDataComplete(false); setIsTruncated(true); setSelectedGroupIds(new Set()); }}
                   className="px-3 py-1.5 text-xs font-bold text-red-600 bg-red-50 hover:bg-red-100 rounded-lg border border-red-200 transition-colors"
                 >
                   Detener carga
@@ -622,8 +630,7 @@ export default function MLImportModal({
                 {visibleGroups.map((group) => {
                   const isExpanded = expandedGroupIds.has(group.groupId);
                   const isSelected = selectedGroupIds.has(group.groupId);
-                  const isDisabled = group.importStatus === 'imported';
-                  const suggestedCat = getSuggestedCategory(group.primaryItem.title);
+                  const isDisabled = !canSelect(group);
 
                   return (
                     <>
@@ -734,9 +741,20 @@ export default function MLImportModal({
                           </div>
                         </td>
                         <td className="p-4 align-top text-xs">
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-50 text-purple-700 border border-purple-100 truncate max-w-[140px] inline-block">
-                            {suggestedCat}
-                          </span>
+                          {group.importStatus === 'imported' || group.importStatus === 'partial_link' ? (
+                            <span className="text-[10px] text-gray-500">Conserva categoría existente</span>
+                          ) : (
+                            <select
+                              aria-label={`Categoría de ${group.primaryItem.title}`}
+                              className="w-full max-w-[190px] rounded border border-purple-200 bg-white px-1.5 py-1 text-xs text-purple-700"
+                              value={categoryFor(group)}
+                              disabled={loading}
+                              onChange={(e) => setCategoryOverrides((prev) => ({ ...prev, [group.groupId]: e.target.value }))}
+                            >
+                              <option value="">Elegir categoría</option>
+                              {categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
+                            </select>
+                          )}
                           {group.matchReasons.length > 0 && (
                             <span className="block text-[9px] text-blue-600 mt-1 font-semibold">
                               {group.matchReasons[0]}
@@ -750,6 +768,7 @@ export default function MLImportModal({
                         </td>
                         <td className="p-4 align-top text-right pr-6">
                           {renderImportStatusBadge(group.importStatus)}
+                          {group.conflictReasons.length > 0 && <p className="mt-1 text-[10px] text-red-600">Importación bloqueada: revisar publicaciones antes de crear el producto.</p>}
                         </td>
                       </tr>
 
@@ -873,9 +892,10 @@ export default function MLImportModal({
             >
               Cancelar
             </button>
+            {missingCategory && <span className="text-xs text-red-600 self-center">Elegí una categoría para cada producto nuevo.</span>}
             <button
               onClick={handleConfirmImport}
-              disabled={selectedGroups.length === 0 || loading}
+              disabled={selectedGroups.length === 0 || loading || missingCategory}
               className="px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-xs disabled:opacity-50 transition-all shadow-md active:scale-95"
             >
               {loading ? 'PROCESANDO...' : 'CONFIRMAR IMPORTACIÓN'}
