@@ -66,6 +66,55 @@ async function getValidTokenForSeller(supabase: any, sellerId: string, fetchFn: 
   return currentAccessToken;
 }
 
+async function enqueueSiblingMlStockSync(
+  supabase: any,
+  params: {
+    sourceMlItemId: string;
+    sellerId: string;
+    variantId: string | null;
+    vendorProductVariantId: string | null;
+    newStock: number;
+  }
+) {
+  try {
+    let query = supabase
+      .from('ml_catalog_links')
+      .select('product_id, variant_id, ml_item_id, seller_id')
+      .eq('seller_id', params.sellerId)
+      .eq('sync_stock', true)
+      .neq('ml_item_id', params.sourceMlItemId);
+
+    if (params.vendorProductVariantId) {
+      query = query.eq('vendor_product_variant_id', params.vendorProductVariantId);
+    } else if (params.variantId) {
+      query = query.eq('variant_id', params.variantId).is('vendor_product_variant_id', null);
+    } else {
+      return;
+    }
+
+    const { data: siblings } = await query;
+    if (!siblings?.length) return;
+
+    for (const sib of siblings) {
+      await supabase.from('ml_sync_queue').insert({
+        product_id: sib.product_id,
+        variant_id: sib.variant_id,
+        ml_item_id: sib.ml_item_id,
+        seller_id: sib.seller_id,
+        action: 'sync_stock',
+        payload: {
+          inventory_count: Math.max(0, params.newStock),
+          source_ml_item_id: params.sourceMlItemId,
+        },
+        status: 'pending',
+        retry_count: 0,
+      });
+    }
+  } catch (err: any) {
+    console.error('[Webhook Process] Sibling ML stock sync enqueue error:', err.message);
+  }
+}
+
 async function processEvent(supabase: any, eventId: string, fetchFn: typeof fetch = fetch) {
   const { data: event, error: fetchErr } = await supabase
     .from('ml_incoming_events')
@@ -217,6 +266,7 @@ async function processEvent(supabase: any, eventId: string, fetchFn: typeof fetc
             if (invErr) console.error(`[Webhook Process] Master inventory decrement failed:`, invErr.message);
 
             // Deduct vendor variants stock if applicable
+            let resolvedNewStock: number | null = null;
             if (link.vendor_product_variant_id) {
               const { data: vvVariant } = await supabase
                 .from('vendor_product_variants')
@@ -226,6 +276,7 @@ async function processEvent(supabase: any, eventId: string, fetchFn: typeof fetc
 
               if (vvVariant) {
                 const newStock = Math.max((vvVariant.inventory_count || 0) - qty, 0);
+                resolvedNewStock = newStock;
                 const { error: vvErr } = await supabase
                   .from('vendor_product_variants')
                   .update({
@@ -235,6 +286,23 @@ async function processEvent(supabase: any, eventId: string, fetchFn: typeof fetc
                   .eq('id', link.vendor_product_variant_id);
                 if (vvErr) console.error(`[Webhook Process] Vendor product variant decrement failed:`, vvErr.message);
               }
+            } else if (link.variant_id) {
+              const { data: pv } = await supabase
+                .from('product_variants')
+                .select('inventory_count')
+                .eq('id', link.variant_id)
+                .maybeSingle();
+              if (pv) resolvedNewStock = Math.max(pv.inventory_count || 0, 0);
+            }
+
+            if (resolvedNewStock !== null) {
+              await enqueueSiblingMlStockSync(supabase, {
+                sourceMlItemId: mlItemId,
+                sellerId,
+                variantId: link.variant_id || null,
+                vendorProductVariantId: link.vendor_product_variant_id || null,
+                newStock: resolvedNewStock,
+              });
             }
           } else {
             console.warn(`[Webhook Process] Order item ${mlItemId} has no local catalog link. Skipping inventory decrement.`);
@@ -357,11 +425,13 @@ async function processEvent(supabase: any, eventId: string, fetchFn: typeof fetc
       // Handle listing state changes (pause or delete)
       const isPaused = mlItem.status === 'paused' || mlItem.status === 'closed' || mlItem.status === 'under_review';
       
-      // Sync stock and status back to vendor variants
+      // Sync stock and status back to vendor/platform variants
       const { data: links } = await supabase
         .from('ml_catalog_links')
-        .select('vendor_product_id, vendor_product_variant_id')
+        .select('variant_id, vendor_product_id, vendor_product_variant_id')
         .eq('ml_item_id', mlItemId);
+
+      const newMlStock = Number(mlItem.available_quantity || 0);
 
       for (const link of (links || [])) {
         if (isPaused && link.vendor_product_id) {
@@ -377,7 +447,7 @@ async function processEvent(supabase: any, eventId: string, fetchFn: typeof fetc
            const { error: vvErr } = await supabase
              .from('vendor_product_variants')
              .update({ 
-               inventory_count: Number(mlItem.available_quantity || 0),
+               inventory_count: newMlStock,
                skip_ml_sync: true // Prevent anti-loop triggers
              })
              .eq('id', link.vendor_product_variant_id);
@@ -387,7 +457,24 @@ async function processEvent(supabase: any, eventId: string, fetchFn: typeof fetc
            } else {
              console.log(`[Webhook Process] Successfully updated vendor product variant ${link.vendor_product_variant_id} stock to ${mlItem.available_quantity}`);
            }
+        } else if (link.variant_id) {
+           await supabase
+             .from('product_variants')
+             .update({
+               inventory_count: newMlStock,
+               skip_ml_sync: true,
+               updated_at: new Date().toISOString()
+             })
+             .eq('id', link.variant_id);
         }
+
+        await enqueueSiblingMlStockSync(supabase, {
+          sourceMlItemId: mlItemId,
+          sellerId,
+          variantId: link.variant_id || null,
+          vendorProductVariantId: link.vendor_product_variant_id || null,
+          newStock: newMlStock,
+        });
       }
 
       // Log success audit
