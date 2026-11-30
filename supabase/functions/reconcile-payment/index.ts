@@ -84,8 +84,9 @@ Deno.serve(async (req: Request) => {
         throw new Error(rpcErr?.message || "No se pudo ejecutar la conciliación atómica.");
       }
 
-      if (action === "confirm_verified_payment" && !rpcResult.already_confirmed) {
-        // Update suborders & trigger post-payment outbox jobs ONLY after atomic DB confirmation succeeded
+      if (action === "confirm_verified_payment") {
+        // Update suborders & trigger post-payment outbox jobs idempotently.
+        // Even on already_confirmed=true retry, durable order_execution_jobs recovers any failed post-payment action without duplicating completed ones.
         const { data: paidOrder, error: fetchPaidErr } = await supabaseAdmin
           .from("orders")
           .select("*")
@@ -98,7 +99,8 @@ Deno.serve(async (req: Request) => {
         const { data: suborders, error: subErr } = await supabaseAdmin
           .from("order_suborders")
           .select("*")
-          .eq("parent_order_id", order.id);
+          .eq("parent_order_id", order.id)
+          .eq("status", "pending");
         if (subErr) throw subErr;
 
         if (suborders && suborders.length > 0) {
@@ -111,7 +113,8 @@ Deno.serve(async (req: Request) => {
                 vendor_net_amount: vendorNetAmount,
                 updated_at: new Date().toISOString(),
               })
-              .eq("id", sub.id);
+              .eq("id", sub.id)
+              .eq("status", "pending");
             if (subUpdErr) throw subUpdErr;
           }
         }
@@ -120,6 +123,7 @@ Deno.serve(async (req: Request) => {
 
         return new Response(JSON.stringify({
           success: true,
+          already_confirmed: Boolean(rpcResult.already_confirmed),
           order_id: order.id,
           normalized_status: "approved",
           order: paidOrder,
@@ -301,7 +305,8 @@ Deno.serve(async (req: Request) => {
         console.error("[Reconciliation] finalizeOrderIfNeeded error:", finErr);
       }
     } else {
-      await supabaseAdmin
+      // Never overwrite an order that was concurrently confirmed/paid
+      const { error: safeUpdErr } = await supabaseAdmin
         .from("orders")
         .update({
           payment_status: normalizedStatus,
@@ -310,7 +315,10 @@ Deno.serve(async (req: Request) => {
           last_payment_attempt_id: attemptId,
           updated_at: nowStr,
         })
-        .eq("id", order.id);
+        .eq("id", order.id)
+        .is("payment_processed_at", null)
+        .not("payment_status", "in", '("approved","paid","accredited")');
+      if (safeUpdErr) throw safeUpdErr;
     }
 
     return new Response(

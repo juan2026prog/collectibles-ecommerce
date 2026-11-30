@@ -222,7 +222,7 @@ export default function AdminOrders() {
       action === 'confirm_verified_payment'
         ? 'Ingresá el ID de transacción o comprobante verificado en la pasarela (mín. 4 caracteres):'
         : action === 'confirm_unpaid_unlock'
-          ? 'Ingresá la referencia de verificación en el portal de la pasarela (mín. 4 caracteres):'
+          ? 'Ingresá la referencia del portal que confirma que el enlace anterior venció/fue anulado sin cobro (mín. 4 caracteres):'
           : 'Ingresá la referencia de verificación de cancelación (mín. 4 caracteres):';
 
     const refInput = window.prompt(promptTitle);
