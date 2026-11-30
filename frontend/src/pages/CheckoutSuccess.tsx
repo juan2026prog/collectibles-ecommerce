@@ -19,6 +19,7 @@ import {
 import { supabase } from '../lib/supabase';
 import { startCheckoutPayment, isOrderPaymentApproved } from '../lib/payments';
 import { clearRecoveredCheckout } from '../lib/checkout-recovery';
+import { classifyCheckoutHandoff, clearCheckoutHandoff } from '../lib/checkout-navigation';
 import {
   getCanonicalOrderReference,
   getReservationRemainingInfo,
@@ -51,6 +52,7 @@ export default function CheckoutSuccess() {
   const orderId = searchParams.get('order_id');
   const provider = searchParams.get('provider');
   const statusParam = searchParams.get('status');
+  const fromCheckoutReturn = searchParams.get('checkout_return') === '1';
   const orderToken =
     searchParams.get('order_token') ||
     (orderId ? sessionStorage.getItem('order_token_' + orderId) : null) ||
@@ -78,6 +80,7 @@ export default function CheckoutSuccess() {
 
   const [copied, setCopied] = useState(false);
   const [verifying, setVerifying] = useState(false);
+  const [freshReturnOrder, setFreshReturnOrder] = useState<any>(null);
   const [error, setError] = useState('');
   const [paymentUrl, setPaymentUrl] = useState<string | null>(null);
   const [resuming, setResuming] = useState(false);
@@ -147,12 +150,14 @@ export default function CheckoutSuccess() {
           if (fnErr) throw fnErr;
           if (data?.error) throw new Error(data.error);
           if (data?.order) {
+            setFreshReturnOrder(data.order);
             setOrder((prev: any) => ({ ...prev, ...data.order }));
             if (data.order.payment_url) {
               setPaymentUrl(data.order.payment_url);
             }
             if (isOrderPaymentApproved(data.order)) {
               clearRecoveredCheckout(orderId);
+              clearCheckoutHandoff(orderId);
               clearCart();
               sessionStorage.removeItem('pending_checkout_order');
               sessionStorage.removeItem('mp_redirect_started_at');
@@ -167,12 +172,14 @@ export default function CheckoutSuccess() {
           });
 
           if (!statusErr && statusData?.order) {
+            setFreshReturnOrder(statusData.order);
             setOrder((prev: any) => ({ ...prev, ...statusData.order }));
             if (statusData.order.payment_url) {
               setPaymentUrl(statusData.order.payment_url);
             }
             if (isOrderPaymentApproved(statusData.order)) {
               clearRecoveredCheckout(orderId);
+              clearCheckoutHandoff(orderId);
               clearCart();
               sessionStorage.removeItem('pending_checkout_order');
               sessionStorage.removeItem('mp_redirect_started_at');
@@ -277,6 +284,7 @@ export default function CheckoutSuccess() {
     sessionStorage.setItem(`purchase_tracked_${orderId}`, 'true');
     sessionStorage.removeItem('pending_checkout_order');
     clearRecoveredCheckout(orderId);
+              clearCheckoutHandoff(orderId);
   }, [shouldTrackPurchase, orderId, order, purchaseSnapshot, cartItems, cartTotal, clearCart]);
 
   // Technical telemetry: payment_returned
@@ -294,8 +302,11 @@ export default function CheckoutSuccess() {
     }
   }, [orderId, provider, statusParam, order?.payment_method, scenario]);
 
+  const returnRetryAllowed = !fromCheckoutReturn || Boolean(orderId && freshReturnOrder &&
+    classifyCheckoutHandoff({ orderId, provider: String(freshReturnOrder.payment_method || '') }, freshReturnOrder).canRetry);
+
   async function handleResumePayment() {
-    if (!orderId || resuming || verifying) return;
+    if (!orderId || resuming || verifying || !returnRetryAllowed) return;
     const activeProvider = (provider || order?.payment_method || 'handy') as
       | 'dlocal'
       | 'dlocalgo'
@@ -635,7 +646,7 @@ export default function CheckoutSuccess() {
 
           {(scenario === 'not_paid' || scenario === 'cancelled' || scenario === 'rejected') && (
             <>
-              {(order?.capabilities ? order.capabilities.can_retry_payment : true) && (
+              {returnRetryAllowed && (order?.capabilities ? order.capabilities.can_retry_payment : true) && (
                 <button
                   type="button"
                   disabled={resuming || verifying}
