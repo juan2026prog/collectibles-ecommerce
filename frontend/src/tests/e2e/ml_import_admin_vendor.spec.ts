@@ -85,6 +85,7 @@ async function setupMlRoutes(page: any, sellerId: string, existingLinks: any[]) 
   const allItems = buildFixtureItems(1050, sellerId);
   const byId = new Map(allItems.map((it) => [it.id, it]));
   let importCalls = 0;
+  const importedGroups: any[] = [];
 
   await page.route('**/functions/v1/mercadolibre-sync', async (route: any) => {
     const body = route.request().postDataJSON() || {};
@@ -133,6 +134,7 @@ async function setupMlRoutes(page: any, sellerId: string, existingLinks: any[]) 
     if (body.action === 'import_grouped') {
       importCalls++;
       const groups = body.groups || [];
+      importedGroups.push(...groups);
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -142,7 +144,7 @@ async function setupMlRoutes(page: any, sellerId: string, existingLinks: any[]) 
             primary_ml_id: g.primary_ml_id,
             ml_item_ids: g.ml_item_ids,
             status: 'staged',
-            staged_count: g.ml_item_ids.length,
+            staged_count: 1,
           })),
         }),
       });
@@ -150,12 +152,12 @@ async function setupMlRoutes(page: any, sellerId: string, existingLinks: any[]) 
     return route.continue();
   });
 
-  return () => importCalls;
+  return { getImportCalls: () => importCalls, importedGroups };
 }
 
 test.describe('ML Bulk Import, Deduplication & Multivendor E2E (Staging)', () => {
   test('Admin MLImportModal: 200/500/Todos, Doctor Doom grouping, Chase protection & filters', async ({ page }) => {
-    await setupMlRoutes(page, 'QA_SELLER_PLATFORM', []);
+    const importCapture = await setupMlRoutes(page, 'QA_SELLER_PLATFORM', []);
 
     // Sign in via Login page against Staging Supabase
     await page.goto('/login');
@@ -193,6 +195,8 @@ test.describe('ML Bulk Import, Deduplication & Multivendor E2E (Staging)', () =>
     const statusSelect = page.locator('select').filter({ hasText: 'Requiere revisión' });
     await statusSelect.selectOption('requires_review');
     await expect(page.locator('text=Funko Pop Batman 01 Chase')).toBeVisible();
+    const chaseRow = page.locator('tbody tr').filter({ hasText: 'Funko Pop Batman 01 Chase' }).first();
+    await expect(chaseRow.locator('input[type="checkbox"]')).toBeDisabled();
 
     // Reset filter and test 200 unique products + selection persistence across pages + 500 + Todos + import
     await statusSelect.selectOption('all');
@@ -216,9 +220,19 @@ test.describe('ML Bulk Import, Deduplication & Multivendor E2E (Staging)', () =>
     await cantSelect.selectOption('-1');
     await expect(page.locator('text=Totales confirmados')).toBeVisible({ timeout: 20000 });
 
-    await page.screenshot({
-      path: 'C:/Users/juanm/.gemini/antigravity/brain/4c81a744-56f6-4b3d-b949-041ef8fc01e0/scratch/ml_admin_modal.png',
-    });
+    const doomRow = page.locator('tbody tr').filter({ hasText: 'Marvel Avengers Doomsday — Máscara Doctor Doom' }).first();
+    const category = doomRow.getByRole('combobox', { name: /Categoría de Marvel Avengers/ });
+    await expect(category.locator('option').nth(1)).toBeAttached({ timeout: 15000 });
+    const options = await category.locator('option').evaluateAll((nodes) => nodes.map(node => (node as HTMLOptionElement).value).filter(Boolean));
+    expect(options.length).toBeGreaterThan(0);
+    const chosenCategory = options.find(id => id !== '')!;
+    await category.selectOption(chosenCategory);
+    await doomRow.locator('input[type="checkbox"]').check();
+    await page.getByRole('button', { name: 'CONFIRMAR IMPORTACIÓN' }).click();
+    await expect.poll(() => importCapture.getImportCalls()).toBeGreaterThan(0);
+    expect(importCapture.importedGroups).toHaveLength(1);
+    expect(importCapture.importedGroups[0].category_id).toBe(chosenCategory);
+    expect(importCapture.importedGroups[0].ml_item_ids).toEqual(['MLU1543120102', 'MLU1543120104']);
   });
 
   test('Vendor MLImportModal: shared modal, 200/500/Todos & partial link', async ({ page }) => {
