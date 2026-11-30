@@ -74,6 +74,7 @@ const ONESIGNAL_SDK_URL = 'https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.p
 const ONESIGNAL_SCRIPT_ID = 'onesignal-sdk-v16';
 const DEFAULT_INIT_TIMEOUT_MS = 15000;
 const SYNC_PENDING_STORAGE_KEY = 'collectibles_push_sync_pending_v1';
+const PENDING_UNREGISTER_STORAGE_KEY = 'collectibles_push_pending_unregister_v1';
 const COMMERCIAL_PREFS_STORAGE_KEY = 'collectibles_visitor_commercial_push_v1';
 const PROMPT_DISMISS_STORAGE_KEY = 'collectibles_visitor_push_dismissed_at_v1';
 const APP_ID_MIGRATION_STORAGE_KEY = 'collectibles_onesignal_app_id_v1';
@@ -88,6 +89,7 @@ let lastInitError: string | null = null;
 let listenersInitialized = false;
 let activeExternalUserId: string | null = null;
 let rebindAttemptedForUser: string | null = null;
+let rebindTimerId: number | null = null;
 let authQueue: Promise<unknown> = Promise.resolve();
 let identityTokenCache: { userId: string; token: string; expiresAtMs: number } | null = null;
 let pendingTokenFetch: { userId: string; promise: Promise<string | null> } | null = null;
@@ -802,11 +804,32 @@ async function waitForOneSignalExternalId(sdk: any, userId: string, attempts = 6
   return sdk?.User?.externalId === userId;
 }
 
+function clearPendingRebindTimer(): void {
+  if (rebindTimerId !== null && typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+    window.clearTimeout(rebindTimerId);
+  }
+  rebindTimerId = null;
+}
+
+function setPendingUnregisterFlag(userId: string | null, subId: string | null): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (userId && subId) {
+      window.localStorage.setItem(PENDING_UNREGISTER_STORAGE_KEY, JSON.stringify({ userId, subId, at: Date.now() }));
+    } else {
+      window.localStorage.removeItem(PENDING_UNREGISTER_STORAGE_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export async function syncDeviceToDatabase(
   userId: string,
   subscriptionId: string,
   active: boolean = true,
-  vendorId: string | null = null
+  vendorId: string | null = null,
+  explicitAccessToken?: string | null
 ): Promise<boolean> {
   if (!userId || !subscriptionId) return false;
 
@@ -814,15 +837,17 @@ export async function syncDeviceToDatabase(
   const platform = getMobilePlatform();
 
   try {
-    if (!active) {
+    let bearerToken = explicitAccessToken || null;
+    if (!active && !bearerToken) {
       const { data: { session } } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
-      if (!session?.access_token) {
+      bearerToken = session?.access_token ?? null;
+      if (!bearerToken) {
         // Session already invalidated (e.g. post-signOut); skip Edge Function call to avoid 401
         return false;
       }
     }
     const eventType = active ? 'register_device' : 'unregister_device';
-    const { data, error } = await supabase.functions.invoke('notification-dispatcher', {
+    const invokeOpts: any = {
       body: {
         event_type: eventType,
         subscription_id: subscriptionId,
@@ -833,7 +858,11 @@ export async function syncDeviceToDatabase(
         subscription_origin: origin,
         active,
       },
-    });
+    };
+    if (bearerToken) {
+      invokeOpts.headers = { Authorization: `Bearer ${bearerToken}` };
+    }
+    const { data, error } = await supabase.functions.invoke('notification-dispatcher', invokeOpts);
 
     if (error || (data && data.error)) {
       const realError = await extractFunctionsInvokeError(error, data);
@@ -854,7 +883,9 @@ export async function syncDeviceToDatabase(
       // per session to force server-side subscription transfer, then re-verify with register_device.
       if (rebindAttemptedForUser !== userId && typeof window !== 'undefined') {
         rebindAttemptedForUser = userId;
-        window.setTimeout(async () => {
+        clearPendingRebindTimer();
+        rebindTimerId = window.setTimeout(async () => {
+          rebindTimerId = null;
           if (activeExternalUserId !== userId || !hasSyncPendingFlag()) return;
           const sdk = getActiveSDK();
           const { data: { session } } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
@@ -955,24 +986,36 @@ export async function loginOneSignalUser(userId: string): Promise<boolean> {
   });
 }
 
-export async function logoutOneSignalUser(previousUserId?: string | null): Promise<boolean> {
+export async function logoutOneSignalUser(
+  previousUserId?: string | null,
+  explicitAccessToken?: string | null
+): Promise<boolean> {
+  clearPendingRebindTimer();
+  setSyncPendingFlag(null, null);
   return enqueueAuthOp(async () => {
     const sdk = getActiveSDK();
     const targetPrevUser = previousUserId || activeExternalUserId;
     activeExternalUserId = null;
+    rebindAttemptedForUser = null;
     identityTokenCache = null;
     pendingTokenFetch = null;
     try {
       const currentSubId = sdk?.User?.PushSubscription?.id || null;
-      // Dissociate OneSignal external_id first so even if network/timeout interrupts DB sync,
-      // the device cannot remain linked to the previous user in OneSignal.
+      let unregistered = true;
+      // 1. Deactivate private device in Supabase FIRST while the session JWT is still valid
+      if (targetPrevUser && currentSubId) {
+        unregistered = await syncDeviceToDatabase(targetPrevUser, currentSubId, false, null, explicitAccessToken);
+        if (!unregistered) {
+          setPendingUnregisterFlag(targetPrevUser, currentSubId);
+        } else {
+          setPendingUnregisterFlag(null, null);
+        }
+      }
+      // 2. Dissociate OneSignal external_id (preserves anonymous commercial push subscription)
       if (sdk && typeof sdk.logout === 'function') {
         await sdk.logout();
       }
-      if (targetPrevUser && currentSubId) {
-        await syncDeviceToDatabase(targetPrevUser, currentSubId, false);
-      }
-      return true;
+      return unregistered;
     } catch (err) {
       console.error('[OneSignal Logout Error]:', err);
       return false;
@@ -1560,6 +1603,7 @@ export function __resetOneSignalStateForTests(): void {
   listenersInitialized = false;
   activeExternalUserId = null;
   rebindAttemptedForUser = null;
+  clearPendingRebindTimer();
   identityTokenCache = null;
   pendingTokenFetch = null;
   authQueue = Promise.resolve();

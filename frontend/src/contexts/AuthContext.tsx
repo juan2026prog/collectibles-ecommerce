@@ -248,19 +248,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const currentUid = oneSignalSyncedUserIdRef.current || fetchedUserIdRef.current || user?.id || null;
     oneSignalSyncedUserIdRef.current = null;
     try {
-      // Deactivate private device registration BEFORE invalidating Supabase session JWT (prevents 401),
-      // bounded by a short timeout so sign-out never hangs.
+      // Capture valid session token BEFORE supabase.auth.signOut() revokes it,
+      // and wait for unregister_device + OneSignal.logout() with a 5s bound.
+      let preSignOutToken: string | null = null;
+      try {
+        const { data: { session: activeSession } } = await supabase.auth.getSession();
+        preSignOutToken = activeSession?.access_token ?? null;
+      } catch {
+        preSignOutToken = null;
+      }
+
       await Promise.race([
-        logoutOneSignalUser(currentUid).catch((err) => {
+        logoutOneSignalUser(currentUid, preSignOutToken).catch((err) => {
           console.warn('[AuthContext] OneSignal logout failed (non-blocking):', err);
         }),
-        new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+        new Promise<void>((resolve) => setTimeout(resolve, 5000)),
       ]);
       await supabase.auth.signOut();
       setProfile(null);
       setCachedProfile(null);
     } finally {
-      signingOutRef.current = false;
+      // Keep signingOutRef guarded briefly so async SIGNED_OUT from signOut() does not re-trigger logoutOneSignalUser
+      window.setTimeout(() => {
+        signingOutRef.current = false;
+      }, 250);
     }
   }, [user?.id]);
 

@@ -672,7 +672,7 @@ describe('OneSignal SDK v16 Terminal Init Errors (Hotfix)', () => {
     mockInvoke.mockClear();
 
     const ok = await logoutOneSignalUser('user-logout-1');
-    expect(ok).toBe(true);
+    expect(ok).toBe(false);
     expect(sdk.logout).toHaveBeenCalledTimes(1);
     expect(mockInvoke).not.toHaveBeenCalled();
   });
@@ -705,5 +705,57 @@ describe('OneSignal SDK v16 Terminal Init Errors (Hotfix)', () => {
       await cb(sdk);
     }
     expect(await pRetry).toBe(true);
+  });
+
+  it('executes unregister_device with explicit pre-signOut token BEFORE sdk.logout(), preserves optIn, and cancels pending rebind', async () => {
+    installPushGlobals('granted');
+    const callOrder: string[] = [];
+    const sdk = createMockOneSignal({ permission: true, subId: 'sub-order-1', optedIn: true });
+    sdk.logout.mockImplementation(async () => {
+      callOrder.push('sdk.logout');
+    });
+
+    const pInit = initOneSignalSDK({ timeoutMs: 1000, maxRetries: 0 });
+    await new Promise((r) => setTimeout(r, 15));
+    for (const cb of window.OneSignalDeferred || []) {
+      await cb(sdk);
+    }
+    await pInit;
+
+    mockInvoke.mockImplementation(async (_fn: string, opts: any) => {
+      if (opts?.body?.event_type === 'unregister_device') {
+        callOrder.push(`unregister:${opts?.headers?.Authorization}`);
+        return { data: { success: true }, error: null };
+      }
+      return { data: { token: 'a.b.c', external_id: 'user-A', expires_at: Math.floor(Date.now() / 1000) + 1800 }, error: null };
+    });
+
+    const ok = await logoutOneSignalUser('user-A', 'valid-pre-signout-jwt');
+    expect(ok).toBe(true);
+    expect(callOrder).toEqual([
+      'unregister:Bearer valid-pre-signout-jwt',
+      'sdk.logout',
+    ]);
+    // Commercial subscription must NOT be opted out on logout
+    expect(sdk.User.PushSubscription.optOut).not.toHaveBeenCalled();
+  });
+
+  it('records pending_unregister when unregister_device fails on network error during logout without throwing', async () => {
+    installPushGlobals('granted');
+    const sdk = createMockOneSignal({ permission: true, subId: 'sub-offline-1', optedIn: true });
+    const pInit = initOneSignalSDK({ timeoutMs: 1000, maxRetries: 0 });
+    await new Promise((r) => setTimeout(r, 15));
+    for (const cb of window.OneSignalDeferred || []) {
+      await cb(sdk);
+    }
+    await pInit;
+
+    mockInvoke.mockRejectedValue(new Error('Network offline'));
+    const ok = await logoutOneSignalUser('user-offline', 'valid-jwt');
+    expect(ok).toBe(false);
+    expect(sdk.logout).toHaveBeenCalledTimes(1);
+    const pendingRaw = window.localStorage.getItem('collectibles_push_pending_unregister_v1');
+    expect(pendingRaw).toBeTruthy();
+    expect(JSON.parse(pendingRaw!)).toMatchObject({ userId: 'user-offline', subId: 'sub-offline-1' });
   });
 });

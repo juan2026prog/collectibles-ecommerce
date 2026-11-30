@@ -635,7 +635,45 @@ serve(async (req: Request) => {
       };
 
       if (overrideSubs.length > 0) {
-        payload.include_subscription_ids = overrideSubs;
+        if (validUserIds.length > 0) {
+          const { data: verifiedOverrides } = await supabaseAdmin
+            .from('user_notification_devices')
+            .select('provider_subscription_id, subscription_origin, ownership_verified')
+            .in('user_id', validUserIds)
+            .in('provider_subscription_id', overrideSubs)
+            .eq('provider', 'onesignal')
+            .eq('active', true)
+            .eq('ownership_verified', true);
+
+          const safeOverrideSubs = (verifiedOverrides || [])
+            .filter((d: any) => d.subscription_origin !== 'legacy_untrusted_origin' && d.ownership_verified === true)
+            .map((d: any) => d.provider_subscription_id)
+            .filter(Boolean);
+
+          if (safeOverrideSubs.length === 0) {
+            await logNotification({
+              scope,
+              vendor_id: vendorId,
+              user_id: validUserIds[0] || null,
+              affiliate_id: extraMeta?.affiliate_id || null,
+              order_id: extraMeta?.order_id || null,
+              suborder_id: extraMeta?.suborder_id || null,
+              outbox_id: extraMeta?.outbox_id || null,
+              event_type: evType,
+              channel: 'push',
+              provider: 'onesignal',
+              recipient: 'Dispositivo no verificado o desvinculado',
+              status: 'provider_unavailable',
+              idempotency_key: idempotencyKey,
+              is_permanent_error: true,
+              error_message: 'El dispositivo seleccionado no está activo o no tiene titularidad verificada.'
+            });
+            return { success: false, transientError: false, error: 'El dispositivo seleccionado no está activo o verificado' };
+          }
+          payload.include_subscription_ids = safeOverrideSubs;
+        } else {
+          payload.include_subscription_ids = overrideSubs;
+        }
       } else if (validUserIds.length > 0) {
         // Resolve ONLY active, non-legacy, server-verified subscription IDs from user_notification_devices.
         // Never use include_aliases: { external_id } directly so legacy collectibles.uy or unverified
@@ -3702,7 +3740,14 @@ serve(async (req: Request) => {
       const nowIso = new Date().toISOString();
       const { error: unregErr } = await supabaseAdmin
         .from('user_notification_devices')
-        .update({ active: false, last_seen_at: nowIso, updated_at: nowIso })
+        .update({
+          active: false,
+          ownership_verified: false,
+          ownership_verified_at: null,
+          verification_method: 'unregistered_on_logout',
+          last_seen_at: nowIso,
+          updated_at: nowIso,
+        })
         .eq('user_id', authUserId)
         .eq('provider_subscription_id', subId);
 
@@ -3792,16 +3837,17 @@ serve(async (req: Request) => {
           if (requestedSubId) {
             const { data: ownedDev } = await supabaseAdmin
               .from('user_notification_devices')
-              .select('provider_subscription_id')
+              .select('provider_subscription_id, subscription_origin')
               .eq('user_id', targetUserId)
               .eq('provider_subscription_id', requestedSubId)
               .eq('active', true)
+              .eq('ownership_verified', true)
               .maybeSingle();
-            if (ownedDev?.provider_subscription_id) {
+            if (ownedDev?.provider_subscription_id && ownedDev.subscription_origin !== 'legacy_untrusted_origin') {
               verifiedSubIds = [ownedDev.provider_subscription_id];
             } else {
               return new Response(
-                JSON.stringify({ success: false, error: 'El dispositivo seleccionado no pertenece a tu cuenta o no está activo.' }),
+                JSON.stringify({ success: false, error: 'El dispositivo seleccionado no pertenece a tu cuenta, no está activo o no está verificado.' }),
                 { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
               );
             }
