@@ -1251,6 +1251,17 @@ Deno.serve(async (req) => {
                   continue;
                 }
                 
+                const { data: priorGroupedRaw, error: priorGroupedError } = await supabase.from('ml_raw_items')
+                  .select('seller_id, raw_payload').eq('ml_item_id', mlId).maybeSingle();
+                if (priorGroupedError) throw priorGroupedError;
+                if (priorGroupedRaw && String(priorGroupedRaw.seller_id) !== String(item.seller_id)) {
+                  throw new Error('Publicación de otra cuenta.');
+                }
+                if (priorGroupedRaw?.raw_payload?.normalized_metadata?.primary_ml_id) {
+                  results.push({ ml_id: mlId, status: 'success', category: 'omitido', reason: 'already_grouped' });
+                  continue;
+                }
+
                 // 2. Fetch Description
                 let description = item.title;
                 try {
@@ -2665,6 +2676,10 @@ Deno.serve(async (req) => {
               results.push({ id: rawId, status: 'success', action: 'assigned_brand' });
             }
             else if (bulk_action === 'link_strong') {
+              const groupPrimary = rawItem.raw_payload?.normalized_metadata?.primary_ml_id;
+              if (groupPrimary && groupPrimary !== rawItem.ml_item_id) {
+                throw new Error('Publicación secundaria agrupada: gestioná el producto desde la publicación principal.');
+              }
               const { data: strongMatches, error: matchesErr } = await supabase
                 .from('ml_import_matches')
                 .select('*')
@@ -3167,6 +3182,8 @@ Deno.serve(async (req) => {
               }
             }
 
+            // Stage the primary before its secondary listings.
+            fetchedItems.sort((a, b) => Number(b.id === grp.primary_ml_id) - Number(a.id === grp.primary_ml_id));
             // 2b. Stage each verified ML item into ml_raw_items
             const stagedItems: any[] = [];
             for (const item of fetchedItems) {
