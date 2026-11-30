@@ -12,12 +12,13 @@ import {
   canTransitionOrder,
   canTransitionPayment,
   resolveCheckoutReturnScenario as resolveBackendScenario,
+  resolveOrderCapabilities,
 } from '../../../supabase/functions/_shared/state-machine';
 import { notificationTemplates } from '../../../supabase/functions/_shared/notificationTemplates';
 
 describe('P0 Checkout, Payments, Orders & Notifications Lifecycle', () => {
   describe('1. Checkout Return Scenario Classification (PAY-003 to PAY-018)', () => {
-    it('PAY-004: Handy return without payment (initiated/redirected) resolves to not_paid, never pending or confirmed', () => {
+    it('PAY-004: Handy return without webhook (initiated/redirected) resolves to verifying (neutral unknown state) and blocks blind retry', () => {
       const order = {
         id: 'a5a9951c-1234-4000-8000-000000000001',
         order_number: 'COL-20261130-0001',
@@ -27,10 +28,31 @@ describe('P0 Checkout, Payments, Orders & Notifications Lifecycle', () => {
         payment_processed_at: null,
         reconciliation_status: null,
       };
-      expect(resolveCheckoutReturnScenario(order)).toBe('not_paid');
-      expect(resolveBackendScenario(order)).toBe('not_paid');
+      expect(resolveCheckoutReturnScenario(order)).toBe('verifying');
+      expect(resolveBackendScenario(order)).toBe('verifying');
+      const caps = resolveOrderCapabilities(order, 'active');
+      expect(caps.can_retry_payment).toBe(false);
+      expect(caps.can_switch_gateway).toBe(false);
+      expect(caps.can_download_invoice).toBe(false);
+      expect(caps.can_show_vault).toBe(false);
+      expect(caps.can_show_tracking).toBe(false);
       expect(isOrderPaymentApproved(order)).toBe(false);
       expect(isRealPaidOrder(order)).toBe(false);
+    });
+
+    it('PAY-002: Order created with not_started payment_status resolves to not_paid and allows payment', () => {
+      const order = {
+        id: 'a5a9951c-1234-4000-8000-000000000002',
+        order_number: 'COL-20261130-0002',
+        status: 'awaiting_payment',
+        payment_status: 'not_started',
+        payment_method: 'dlocalgo',
+        payment_processed_at: null,
+      };
+      expect(resolveCheckoutReturnScenario(order)).toBe('not_paid');
+      const caps = resolveOrderCapabilities(order, 'active');
+      expect(caps.can_retry_payment).toBe(true);
+      expect(caps.can_download_invoice).toBe(false);
     });
 
     it('PAY-016: Manipulated URL params (status=approved) cannot confirm an unpaid order', () => {
@@ -39,6 +61,7 @@ describe('P0 Checkout, Payments, Orders & Notifications Lifecycle', () => {
         order_number: 'COL-20261130-0001',
         status: 'awaiting_payment',
         payment_status: 'redirected',
+        payment_method: 'dlocalgo',
         payment_processed_at: null,
       };
       expect(resolveCheckoutReturnScenario(unpaidOrder, { urlStatus: 'approved' })).toBe('not_paid');
@@ -171,7 +194,7 @@ describe('P0 Checkout, Payments, Orders & Notifications Lifecycle', () => {
       expect(tpl.inApp.category).toBe('payments');
     });
 
-    it('verifies migration 20271130000000 stops order_created notification on unpaid order insert', () => {
+    it('verifies migration 20271130000000 stops order_created notification on unpaid order insert and guards invoices', () => {
       const migrationPath = path.resolve(
         __dirname,
         '../../../supabase/migrations/20271130000000_p0_checkout_payment_lifecycle_hardening.sql'
@@ -179,6 +202,8 @@ describe('P0 Checkout, Payments, Orders & Notifications Lifecycle', () => {
       const sql = fs.readFileSync(migrationPath, 'utf8');
       expect(sql).not.toContain("enqueue_notification_event(\n                        'order_created'");
       expect(sql).toContain("IF NEW.payment_status IN ('in_process', 'pending_offline', 'pending_review')");
+      expect(sql).toContain('CREATE OR REPLACE FUNCTION public.get_order_invoice_data');
+      expect(sql).toContain('INVOICE_NOT_ALLOWED');
     });
   });
 });

@@ -3,6 +3,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
 import { verifyOptionalAuth } from "../_shared/auth.ts";
 import { getCorsHeaders, handleOptions } from "../_shared/cors.ts";
 import { getGuestTokenSecret, verifyOrderAccessToken } from "../_shared/order-token.ts";
+import { resolveOrderCapabilities } from "../_shared/state-machine.ts";
 
 interface OrderStatusRequest {
   order_id: string;
@@ -142,6 +143,7 @@ serve(async (req: Request) => {
           unit_price: it.unit_price,
           image_url: it.product?.image_url || null,
         })),
+        capabilities: resolveOrderCapabilities(order, activeRes ? "active" : (anyRes?.status || "none")),
         is_paid: isPaid,
       }
     }), {

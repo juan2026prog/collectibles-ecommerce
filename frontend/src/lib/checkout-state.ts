@@ -23,6 +23,7 @@ export function getCanonicalOrderReference(order: any, fallbackOrderId?: string 
 
 /**
  * Classifies an order into one of the 7 deterministic checkout return scenarios.
+ * Prefers backend `order.capabilities.scenario` (Single Source of Truth) when available.
  * Never infers payment confirmation from URL params alone.
  */
 export function resolveCheckoutReturnScenario(
@@ -32,10 +33,16 @@ export function resolveCheckoutReturnScenario(
   if (opts?.isVerifying) return 'verifying';
   if (!order) return 'not_paid';
 
+  // Prefer backend-authoritative capability if present and not overridden by local state
+  if (order.capabilities?.scenario && isOrderPaymentApproved(order) === (order.capabilities.scenario === 'confirmed')) {
+    return order.capabilities.scenario as CheckoutReturnScenario;
+  }
+
   // Escenario F: Pago confirmado (strictly requires approved/paid/accredited + payment_processed_at)
   const orderStatus = String(order.status || '').toLowerCase().trim();
   const paymentStatus = String(order.payment_status || '').toLowerCase().trim();
   const reconStatus = String(order.reconciliation_status || '').toLowerCase().trim();
+  const paymentMethod = String(order.payment_method || order.payment_provider || '').toLowerCase().trim();
 
   if (
     isOrderPaymentApproved(order) &&
@@ -74,7 +81,15 @@ export function resolveCheckoutReturnScenario(
     return 'pending';
   }
 
-  // Escenario A: Usuario vuelve sin pagar (initiated, redirected, pending_payment, not_started, etc.)
+  // FASE 1 (Handy Critical Hardening): Absence of webhook is NOT evidence of non-payment.
+  if (
+    paymentMethod === 'handy' &&
+    ['initiated', 'redirected', 'pending_payment', 'pending'].includes(paymentStatus)
+  ) {
+    return 'verifying';
+  }
+
+  // Escenario A: Usuario vuelve sin pagar (not_started, or verified server-side as unpaid)
   return 'not_paid';
 }
 

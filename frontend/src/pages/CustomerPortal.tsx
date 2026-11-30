@@ -182,6 +182,15 @@ export default function CustomerPortal() {
   };
 
   const downloadCleanInvoice = (order: any) => {
+    const isApproved = Boolean(
+      order?.payment_processed_at &&
+      ['approved', 'paid', 'accredited'].includes(String(order?.payment_status || '').toLowerCase()) &&
+      !['cancelled', 'cancelada', 'refunded', 'expired'].includes(String(order?.status || '').toLowerCase())
+    );
+    if (!isApproved) {
+      alert('La factura está disponible únicamente para compras confirmadas y pagas.');
+      return;
+    }
     const printWindow = window.open('', '_blank');
     if (!printWindow) return;
 

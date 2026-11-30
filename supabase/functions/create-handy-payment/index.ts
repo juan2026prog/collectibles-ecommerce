@@ -140,7 +140,17 @@ Deno.serve(async (req: Request) => {
       .maybeSingle();
 
     if (existingPayment?.payment_url) {
-      console.log("Reusing existing payment URL for order_id:", orderId);
+      if (existingPayment.status === "redirected") {
+        return new Response(
+          JSON.stringify({
+            success: false,
+            code: "RECONCILIATION_REQUIRED",
+            error: "Ya existe un intento de pago iniciado en Handy para esta orden. Si ya pagaste, no vuelvas a pagarlo hasta verificar su estado.",
+          }),
+          { status: 409, headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } }
+        );
+      }
+      console.log("Reusing existing pending payment URL for order_id:", orderId);
       return new Response(
         JSON.stringify({
           success: true,

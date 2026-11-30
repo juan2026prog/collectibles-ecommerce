@@ -1,5 +1,5 @@
 import { enqueueMlSyncEvent } from "./mercadolibre.ts";
-import { canTransitionOrder, canTransitionPayment, type OrderStatus, type PaymentStatus } from "./state-machine.ts";
+import { canTransitionOrder, canTransitionPayment, resolveOrderCapabilities, type OrderStatus, type PaymentStatus } from "./state-machine.ts";
 
 export function orderSummary(
   order: any,
@@ -40,6 +40,7 @@ export function orderSummary(
     reservation_status: extra?.reservation_status ?? null,
     payment_url: extra?.payment_url ?? null,
     items: extra?.items ?? undefined,
+    capabilities: resolveOrderCapabilities(order, extra?.reservation_status),
   };
 }
 

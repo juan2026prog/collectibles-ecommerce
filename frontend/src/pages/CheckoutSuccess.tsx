@@ -83,6 +83,7 @@ export default function CheckoutSuccess() {
   const [resuming, setResuming] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const pollCountRef = useRef(0);
+  const purchaseTrackedRef = useRef(false);
 
   const canonicalOrderNumber = getCanonicalOrderReference(order, orderId);
   const scenario = resolveCheckoutReturnScenario(order, {
@@ -211,7 +212,8 @@ export default function CheckoutSuccess() {
   }, [orderId, scenario, order]);
 
   useEffect(() => {
-    if (!shouldTrackPurchase || !orderId) return;
+    if (!shouldTrackPurchase || !orderId || purchaseTrackedRef.current) return;
+    purchaseTrackedRef.current = true;
 
     if (hasPurchaseBeenTracked(orderId)) {
       clearCart();
@@ -372,9 +374,9 @@ export default function CheckoutSuccess() {
         return {
           icon: <RefreshCcw className={`w-10 h-10 text-amber-400 ${verifying ? 'animate-spin' : ''}`} />,
           iconBg: 'bg-amber-500/15 border border-amber-500/30',
-          title: 'Estamos verificando el estado de tu pago',
+          title: 'Tu compra aún no está confirmada',
           description:
-            'Todavía no recibimos una confirmación definitiva de la pasarela. Si ya realizaste el pago, no vuelvas a pagarlo hasta que verifiquemos su estado.',
+            'Todavía no tenemos confirmación del pago. Si ya realizaste el pago, no vuelvas a pagarlo hasta verificar su estado.',
         };
       case 'pending':
         return {
@@ -597,15 +599,17 @@ export default function CheckoutSuccess() {
 
           {(scenario === 'not_paid' || scenario === 'cancelled' || scenario === 'rejected') && (
             <>
-              <button
-                type="button"
-                disabled={resuming || verifying}
-                onClick={handleResumePayment}
-                className="px-7 py-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold disabled:opacity-50 inline-flex items-center justify-center gap-2 transition-colors"
-              >
-                <CreditCard className="w-4 h-4" />
-                {resuming ? 'Preparando pago...' : scenario === 'rejected' ? 'Reintentar pago' : 'Continuar con el pago'}
-              </button>
+              {(order?.capabilities ? order.capabilities.can_retry_payment : true) && (
+                <button
+                  type="button"
+                  disabled={resuming || verifying}
+                  onClick={handleResumePayment}
+                  className="px-7 py-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold disabled:opacity-50 inline-flex items-center justify-center gap-2 transition-colors"
+                >
+                  <CreditCard className="w-4 h-4" />
+                  {resuming ? 'Preparando pago...' : scenario === 'rejected' ? 'Reintentar pago' : 'Continuar con el pago'}
+                </button>
+              )}
               <Link
                 to="/checkout"
                 className="px-7 py-3 rounded-xl border border-white/15 font-bold text-slate-200 hover:border-white/30 transition-colors inline-flex items-center justify-center gap-2"

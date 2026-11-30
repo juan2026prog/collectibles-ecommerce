@@ -198,6 +198,7 @@ export function resolveCheckoutReturnScenario(order: any): CheckoutReturnScenari
   const paymentStatus = String(order.payment_status || "").toLowerCase().trim();
   const orderStatus = String(order.status || "").toLowerCase().trim();
   const reconStatus = String(order.reconciliation_status || "").toLowerCase().trim();
+  const paymentMethod = String(order.payment_method || order.payment_provider || "").toLowerCase().trim();
   const hasProcessedAt = Boolean(order.payment_processed_at);
 
   // Escenario F: Pago confirmado (strictly requires approved/paid/accredited + payment_processed_at)
@@ -239,6 +240,83 @@ export function resolveCheckoutReturnScenario(order: any): CheckoutReturnScenari
     return "pending";
   }
 
-  // Escenario A: Usuario vuelve sin pagar (initiated, redirected, pending_payment, not_started, pending sin evidencia)
+  // FASE 1 (Handy Critical Hardening): Handy v2.0 has no query API and no HMAC.
+  // Once a Handy payment link has been generated/redirected ('initiated', 'redirected', 'pending_payment', 'pending'),
+  // the absence of a webhook does NOT prove absence of payment — result is UNKNOWN ('verifying').
+  if (
+    paymentMethod === "handy" &&
+    ["initiated", "redirected", "pending_payment", "pending"].includes(paymentStatus)
+  ) {
+    return "verifying";
+  }
+
+  // Escenario A: Usuario vuelve sin pagar (not_started, or verified server-side as unpaid)
   return "not_paid";
+}
+
+export interface OrderCapabilities {
+  scenario: CheckoutReturnScenario;
+  financial_state: string;
+  commercial_state: string;
+  reconciliation_state: string;
+  reservation_state: ReservationState;
+  can_retry_payment: boolean;
+  can_switch_gateway: boolean;
+  can_download_invoice: boolean;
+  can_show_vault: boolean;
+  can_show_tracking: boolean;
+  can_cancel_unpaid: boolean;
+}
+
+export function resolveOrderCapabilities(
+  order: any,
+  reservationStatus?: string | null
+): OrderCapabilities {
+  const scenario = resolveCheckoutReturnScenario(order);
+  const paymentStatus = String(order?.payment_status || "not_started").toLowerCase().trim();
+  const orderStatus = String(order?.status || "awaiting_payment").toLowerCase().trim();
+  const reconStatus = String(order?.reconciliation_status || "none").toLowerCase().trim();
+  const paymentMethod = String(order?.payment_method || order?.payment_provider || "").toLowerCase().trim();
+
+  let reservationState: ReservationState = "NOT_RESERVED";
+  const resNorm = String(reservationStatus || "").toLowerCase().trim();
+  if (resNorm === "active" || resNorm === "reserved") reservationState = "RESERVED";
+  else if (resNorm === "completed" || resNorm === "consumed") reservationState = "CONSUMED";
+  else if (resNorm === "released") reservationState = "RELEASED";
+  else if (resNorm === "expired") reservationState = "EXPIRED";
+
+  const isConfirmed = scenario === "confirmed";
+  const isHandyRedirected =
+    paymentMethod === "handy" &&
+    ["initiated", "redirected", "pending_payment", "pending"].includes(paymentStatus);
+
+  const canRetry =
+    !isConfirmed &&
+    !isHandyRedirected &&
+    ["not_paid", "cancelled", "rejected"].includes(scenario);
+
+  const canSwitch =
+    canRetry &&
+    paymentMethod !== "mercadopago" &&
+    !isHandyRedirected;
+
+  const canCancelUnpaid =
+    !isConfirmed &&
+    scenario !== "verifying" &&
+    !["cancelled", "cancelada", "refunded"].includes(orderStatus) &&
+    ["awaiting_payment", "pending", "expired"].includes(orderStatus);
+
+  return {
+    scenario,
+    financial_state: paymentStatus,
+    commercial_state: orderStatus,
+    reconciliation_state: reconStatus,
+    reservation_state: reservationState,
+    can_retry_payment: canRetry,
+    can_switch_gateway: canSwitch,
+    can_download_invoice: isConfirmed,
+    can_show_vault: isConfirmed,
+    can_show_tracking: isConfirmed,
+    can_cancel_unpaid: canCancelUnpaid,
+  };
 }

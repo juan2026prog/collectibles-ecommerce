@@ -69,7 +69,7 @@ BEGIN
                 WHERE status = 'abandoned'
                   AND (
                     (NEW.customer_email IS NOT NULL AND lower(email) = lower(NEW.customer_email))
-                    OR (NEW.customer_id IS NOT NULL AND user_id = NEW.customer_id)
+                    OR (NEW.customer_id IS NOT NULL AND customer_id = NEW.customer_id)
                   );
             END IF;
 
@@ -337,5 +337,55 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
 
 REVOKE EXECUTE ON FUNCTION public.get_admin_reports_metrics() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.get_admin_reports_metrics() TO authenticated;
+
+-- ------------------------------------------------------------------------------
+-- 4. Backend Invoice Gate RPC (FASE 5: Never allow invoice generation for unpaid orders)
+-- ------------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.get_order_invoice_data(p_order_id UUID)
+RETURNS JSONB AS $$
+DECLARE
+  v_order RECORD;
+  v_is_admin BOOLEAN := false;
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'Autenticación requerida para solicitar comprobante.';
+  END IF;
+
+  SELECT (is_admin = true OR role IN ('admin', 'super_admin', 'superadmin', 'god_admin')) INTO v_is_admin
+  FROM public.profiles
+  WHERE id = auth.uid();
+
+  SELECT id, order_number, customer_id, status, payment_status, payment_processed_at, total_amount, currency, created_at
+  INTO v_order
+  FROM public.orders
+  WHERE id = p_order_id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Orden no encontrada.';
+  END IF;
+
+  IF NOT COALESCE(v_is_admin, false) AND v_order.customer_id IS DISTINCT FROM auth.uid() THEN
+    RAISE EXCEPTION 'Acceso denegado: no tienes permisos sobre esta orden.';
+  END IF;
+
+  IF v_order.payment_processed_at IS NULL
+     OR COALESCE(v_order.payment_status, '') NOT IN ('approved', 'paid', 'accredited')
+     OR v_order.status IN ('cancelled', 'cancelada', 'refunded', 'expired') THEN
+    RAISE EXCEPTION 'INVOICE_NOT_ALLOWED: La factura solo está disponible para compras financieramente confirmadas.';
+  END IF;
+
+  RETURN jsonb_build_object(
+    'order_id', v_order.id,
+    'order_number', v_order.order_number,
+    'total_amount', v_order.total_amount,
+    'currency', v_order.currency,
+    'payment_processed_at', v_order.payment_processed_at,
+    'created_at', v_order.created_at
+  );
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+
+REVOKE EXECUTE ON FUNCTION public.get_order_invoice_data(UUID) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.get_order_invoice_data(UUID) TO authenticated;
 
 COMMIT;
