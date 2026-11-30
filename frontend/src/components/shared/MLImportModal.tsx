@@ -153,6 +153,7 @@ export default function MLImportModal({
       let hasMore = true;
       let useScan = limit === -1;
       let pageGuard = 0;
+      let expectedTotal = 0;
       const MAX_PAGES = 250;
 
       while (hasMore && pageGuard < MAX_PAGES && !controller.signal.aborted) {
@@ -162,7 +163,7 @@ export default function MLImportModal({
             action: 'list_item_ids_page',
             status: itemStatus,
             sort: orderBy,
-            limit,
+            limit: -1,
             offset,
             scroll_id: scrollId,
             use_scan: useScan,
@@ -176,7 +177,8 @@ export default function MLImportModal({
         pageIds.forEach((id) => seenMlIds.add(id));
 
         if (typeof pageData.total === 'number') {
-          setTotalAvailableOnMl(pageData.total);
+          expectedTotal = Math.max(expectedTotal, pageData.total);
+          setTotalAvailableOnMl(expectedTotal);
         }
 
         if (pageIds.length > 0) {
@@ -244,14 +246,8 @@ export default function MLImportModal({
           }
         }
 
-        // Check if we already reached the requested unique product count
-        if (limit > 0) {
-          const currentGroups = groupMLItems(accumulatedItems, accumulatedLinks, accumulatedProducts, false);
-          if (currentGroups.length >= limit) {
-            break;
-          }
-        }
-
+        // Complete the account scan before limiting the display. Otherwise a sibling
+        // on a later page can be offered as a separate product.
         hasMore = Boolean(pageData.has_more);
         scrollId = pageData.scroll_id || null;
         offset = pageData.next_offset || offset + (pageData.item_ids?.length || 0);
@@ -259,7 +255,7 @@ export default function MLImportModal({
       }
 
       if (!controller.signal.aborted) {
-        const hitSafetyCap = hasMore && pageGuard >= MAX_PAGES;
+        const hitSafetyCap = (hasMore && pageGuard >= MAX_PAGES) || seenMlIds.size < expectedTotal || new Set(accumulatedItems.map((item) => item.id)).size < seenMlIds.size;
         setIsTruncated(hitSafetyCap);
         setIsDataComplete(!hitSafetyCap);
         setFetchProgress(100);
@@ -279,8 +275,8 @@ export default function MLImportModal({
   // Group all fetched items deterministically across pages
   const allGroups = useMemo(() => {
     const grouped = groupMLItems(rawItems, existingLinks, existingProducts, isDataComplete);
-    return limit > 0 ? grouped.slice(0, limit) : grouped;
-  }, [rawItems, existingLinks, existingProducts, isDataComplete, limit]);
+    return grouped;
+  }, [rawItems, existingLinks, existingProducts, isDataComplete]);
 
   // Summary KPIs
   const summaryStats = useMemo(() => {
@@ -305,7 +301,7 @@ export default function MLImportModal({
   // Combined filtering
   const filteredGroups = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return allGroups.filter((g) => {
+    const matches = allGroups.filter((g) => {
       if (importStatusFilter !== 'all' && g.importStatus !== importStatusFilter) {
         return false;
       }
@@ -317,7 +313,8 @@ export default function MLImportModal({
       const inBrand = g.brand.toLowerCase().includes(q);
       return inTitle || inIds || inSku || inGtin || inBrand;
     });
-  }, [allGroups, importStatusFilter, searchQuery]);
+    return limit > 0 ? matches.slice(0, limit) : matches;
+  }, [allGroups, importStatusFilter, searchQuery, limit]);
 
   // Visual pagination for smooth rendering of 1000+ products
   const totalVisualPages = Math.max(1, Math.ceil(filteredGroups.length / VISUAL_PAGE_SIZE));
@@ -533,7 +530,7 @@ export default function MLImportModal({
               {totalAvailableOnMl !== null && limit === -1 ? ` / ${totalAvailableOnMl}` : ''}
             </span>
             <span className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 font-bold text-blue-800">
-              Productos únicos: {summaryStats.uniqueProducts}
+              Productos únicos: {filteredGroups.length}
             </span>
             {summaryStats.groupedExtra > 0 && (
               <span className="px-2 py-0.5 rounded bg-purple-50 border border-purple-200 font-bold text-purple-700">
@@ -560,7 +557,7 @@ export default function MLImportModal({
               {fetching ? (
                 <span className="text-amber-600">● Resultados parciales ({fetchProgress}%)</span>
               ) : isTruncated ? (
-                <span className="text-red-600">● Recuperación incompleta (límite de seguridad alcanzado)</span>
+                <span className="text-red-600">● Recuperación incompleta (no se permite importar hasta verificar todas las publicaciones)</span>
               ) : isDataComplete ? (
                 <span className="text-green-600">● Totales confirmados</span>
               ) : null}
