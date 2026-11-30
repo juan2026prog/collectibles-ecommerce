@@ -1912,15 +1912,22 @@ function sanitizePayloadForLogging(data: any) {
       }
     }
 
-    // FASE 1.4 (P0.3): Prevent accidental bypass of an active/unverified Handy payment intent
+    // FASE 1 (P0.4): Deterministic cart/intent fingerprint to prevent accidental bypass
+    // without blocking independent purchases of different products that share the same amount.
+    const normalizedItemsKey = [...orderItems]
+      .map((it: any) => `${it.product_id}:${it.variant_id || "none"}:${it.quantity}`)
+      .sort()
+      .join("|");
+    const actorKey = (user?.id || payload.customer_email || "anon").trim().toLowerCase();
+    const intentFingerprint = `${actorKey}::${normalizedItemsKey}`;
+
     if (payload.payment_method === "handy") {
-      const thirtyMinsAgo = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+      // Query unresolved Handy orders WITHOUT a 30-min cutoff (unresolved reconciliation persists)
       let dupQuery = supabase
         .from("orders")
-        .select("id, order_number, total_amount, payment_status, reconciliation_status")
+        .select("id, order_number, total_amount, payment_status, reconciliation_status, shipping_address, order_items(product_id, variant_id, quantity)")
         .eq("payment_method", "handy")
         .in("status", ["pending", "awaiting_payment"])
-        .gte("created_at", thirtyMinsAgo)
         .or("payment_status.in.(initiated,redirected),reconciliation_status.eq.pending_reconciliation");
 
       if (user?.id) {
@@ -1929,10 +1936,17 @@ function sanitizePayloadForLogging(data: any) {
         dupQuery = dupQuery.ilike("customer_email", payload.customer_email.trim());
       }
 
-      const { data: activeHandyOrders } = await dupQuery.limit(5);
-      const matchingPending = (activeHandyOrders || []).find(
-        (o: any) => Math.abs(Number(o.total_amount || 0) - Number(totalAmount)) < 0.01
-      );
+      const { data: activeHandyOrders } = await dupQuery.limit(20);
+      const matchingPending = (activeHandyOrders || []).find((o: any) => {
+        const storedFp = o.shipping_address?._intent_fingerprint;
+        if (storedFp) return storedFp === intentFingerprint;
+        const existingItemsKey = [...(o.order_items || [])]
+          .map((it: any) => `${it.product_id}:${it.variant_id || "none"}:${it.quantity}`)
+          .sort()
+          .join("|");
+        return existingItemsKey === normalizedItemsKey;
+      });
+
       if (matchingPending) {
         return new Response(
           JSON.stringify({
@@ -1940,12 +1954,23 @@ function sanitizePayloadForLogging(data: any) {
             code: "PENDING_HANDY_INTENT_EXISTS",
             existing_order_id: matchingPending.id,
             existing_order_number: matchingPending.order_number,
-            error: `Ya tenés una orden en verificación con Handy (#${matchingPending.order_number || matchingPending.id.slice(0, 8).toUpperCase()}) por el mismo importe. Consultá o resolvé esa orden antes de generar una nueva.`,
+            error: `Ya tenés una orden en verificación con Handy (#${matchingPending.order_number || matchingPending.id.slice(0, 8).toUpperCase()}) para estos mismos productos. Consultá o resolvé esa orden antes de generar una nueva.`,
           }),
           { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       }
     }
+
+    // Persist intent fingerprint inside shipping_address snapshot for future comparisons
+    orderShippingAddress._intent_fingerprint = intentFingerprint;
+
+    // For concurrent Handy requests without explicit checkout_request_key, derive a stable
+    // per-minute-bucket + fingerprint key so concurrent double-submits serialize atomically in create_order_atomic_v2
+    const effectiveCheckoutRequestKey =
+      payload.checkout_request_key ||
+      (payload.payment_method === "handy"
+        ? `handy_fp_${intentFingerprint}_${Math.floor(Date.now() / 60000)}`
+        : `anon_req_${crypto.randomUUID()}`);
 
     const { data: orderResult, error: rpcError } = await supabase.rpc("create_order_atomic_v2", {
       p_customer_id: user?.id || null,
@@ -1980,7 +2005,7 @@ function sanitizePayloadForLogging(data: any) {
       p_shipping_weight_chargeable_kg: isArgentinaOrder ? totalRealWeightKg : null,
       p_shipping_rule_applied: isArgentinaOrder ? shippingRuleApplied : null,
       p_is_shipping_quote_required: isArgentinaOrder ? isShippingQuoteRequired : false,
-      p_checkout_request_key: payload.checkout_request_key || `anon_req_${crypto.randomUUID()}`
+      p_checkout_request_key: effectiveCheckoutRequestKey
     });
 
     if (rpcError) {

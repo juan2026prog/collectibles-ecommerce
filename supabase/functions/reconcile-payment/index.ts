@@ -61,15 +61,30 @@ Deno.serve(async (req: Request) => {
     const provider = String(order.payment_provider || order.payment_method || "").toLowerCase().trim();
 
     if (action === "confirm_verified_payment") {
-      if (!evidence_ref || !String(evidence_ref).trim()) {
-        throw new Error("Se requiere referencia de evidencia financiera (evidence_ref) para confirmar un pago.");
+      const cleanEvidence = String(evidence_ref || "").trim();
+      if (cleanEvidence.length < 4) {
+        throw new Error("Se requiere una referencia de evidencia financiera válida (mínimo 4 caracteres) para confirmar un pago.");
       }
+      // Prevent reusing the same financial transaction reference across two different orders
+      const { data: reusedTx } = await supabaseAdmin
+        .from("payment_events")
+        .select("order_id")
+        .eq("provider", provider || "unknown")
+        .eq("provider_event_id", cleanEvidence)
+        .neq("order_id", order.id)
+        .limit(1)
+        .maybeSingle();
+
+      if (reusedTx) {
+        throw new Error(`La referencia financiera '${cleanEvidence}' ya fue utilizada en otra orden (${reusedTx.order_id}).`);
+      }
+
       const paidOrder = await finalizeOrderIfNeeded(
         supabaseAdmin,
         SUPABASE_URL,
         SUPABASE_SERVICE_ROLE_KEY,
         order.id,
-        String(evidence_ref).trim()
+        cleanEvidence
       );
       await supabaseAdmin.from("payment_events").insert({
         order_id: order.id,
@@ -77,16 +92,16 @@ Deno.serve(async (req: Request) => {
         event_type: "admin_reconciliation_confirmed",
         normalized_status: "approved",
         provider_status: "admin_verified",
-        provider_event_id: `admin-confirm-${order.id}-${Date.now()}`,
+        provider_event_id: cleanEvidence,
         source: "reconciliation",
         payload_sanitized: {
           admin_id: user.id,
           previous_status: order.payment_status,
           new_status: "approved",
-          evidence_ref: String(evidence_ref).trim(),
+          evidence_ref: cleanEvidence,
           reason: reason || "Confirmación administrativa con evidencia",
         },
-        processing_result: `Pago confirmado por admin (${user.id}) con evidencia: ${String(evidence_ref).trim()}`,
+        processing_result: `Pago confirmado por admin (${user.id}) con evidencia: ${cleanEvidence}`,
         occurred_at: nowStr,
       });
       return new Response(JSON.stringify({
