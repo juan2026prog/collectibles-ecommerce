@@ -1,7 +1,16 @@
 import { enqueueMlSyncEvent } from "./mercadolibre.ts";
-import { canTransitionOrder, canTransitionPayment, type OrderStatus, type PaymentStatus } from "./state-machine.ts";
+import { canTransitionOrder, canTransitionPayment, resolveOrderCapabilities, type OrderStatus, type PaymentStatus } from "./state-machine.ts";
 
-export function orderSummary(order: any, isAuthorized: boolean = true) {
+export function orderSummary(
+  order: any,
+  isAuthorized: boolean = true,
+  extra?: {
+    reserved_until?: string | null;
+    reservation_status?: string | null;
+    payment_url?: string | null;
+    items?: any[];
+  }
+) {
   if (!order) return null;
 
   const addr = order.shipping_address || {};
@@ -14,8 +23,12 @@ export function orderSummary(order: any, isAuthorized: boolean = true) {
 
   return {
     id: order.id,
+    order_number: order.order_number || null,
     status: order.status,
     payment_status: order.payment_status,
+    reconciliation_status: order.reconciliation_status || null,
+    payment_processed_at: order.payment_processed_at || null,
+    created_at: order.created_at || null,
     total_amount: order.total_amount,
     currency: order.currency || "UYU",
     payment_method: order.payment_method,
@@ -23,6 +36,11 @@ export function orderSummary(order: any, isAuthorized: boolean = true) {
     customer_phone: isAuthorized ? order.customer_phone : null,
     shipping_address: safeAddress,
     payment_id: order.payment_id,
+    reserved_until: extra?.reserved_until ?? null,
+    reservation_status: extra?.reservation_status ?? null,
+    payment_url: extra?.payment_url ?? null,
+    items: extra?.items ?? undefined,
+    capabilities: resolveOrderCapabilities(order, extra?.reservation_status),
   };
 }
 

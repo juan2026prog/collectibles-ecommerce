@@ -1,0 +1,39 @@
+name: Checkout browser navigation
+on:
+  pull_request:
+    paths:
+      - 'frontend/src/pages/Checkout.tsx'
+      - 'frontend/src/pages/CheckoutSuccess.tsx'
+      - 'frontend/src/lib/checkout-navigation.ts'
+      - 'frontend/src/tests/checkout_navigation.test.ts'
+      - 'frontend/src/tests/e2e/checkout_browser_navigation.spec.ts'
+      - '.github/workflows/checkout-browser-navigation.yml'
+permissions:
+  contents: read
+jobs:
+  checkout-browser:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      VITE_SUPABASE_URL: https://placeholder.supabase.co
+      VITE_SUPABASE_ANON_KEY: placeholder-anon-key
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx vitest run src/tests/checkout_navigation.test.ts
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test src/tests/e2e/checkout_browser_navigation.spec.ts --workers=1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: checkout-navigation-evidence
+          path: frontend/test-results/
+          if-no-files-found: ignore

@@ -57,11 +57,50 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    // Idempotency: If payment was already approved, do not revert to pending/rejected from a stale/out-of-order notification
+    // Idempotency & Duplicate Payment Protection:
+    // If payment was already approved, check if this is a duplicate event or a second distinct payment!
     if (payment.status === "approved") {
       if (webhookData.mappedStatus === "approved") {
-        console.log(`[Handy Webhook] Payment ${payment.id} already approved. Skipping redundant finalization.`);
-        return new Response(JSON.stringify({ received: true, already_processed: true }), {
+        const incomingTxId = webhookData.providerTransactionId || "";
+        const { data: existingEvent } = incomingTxId
+          ? await supabaseAdmin
+              .from("payment_events")
+              .select("id")
+              .eq("order_id", payment.order_id)
+              .eq("provider", "handy")
+              .eq("provider_event_id", incomingTxId)
+              .maybeSingle()
+          : { data: null };
+
+        if (existingEvent || !incomingTxId) {
+          console.log(`[Handy Webhook] Payment ${payment.id} already approved (duplicate event). Skipping.`);
+          return new Response(JSON.stringify({ received: true, already_processed: true }), {
+            status: 200,
+            headers: responseHeaders,
+          });
+        }
+
+        // Distinct approved transaction on an already-approved order -> preserve financial record & raise priority alert!
+        await supabaseAdmin.from("payment_events").insert({
+          order_id: payment.order_id,
+          provider: "handy",
+          event_type: "duplicate_approved_payment",
+          normalized_status: "manual_verification_required",
+          provider_status: webhookData.rawStatus || "approved",
+          provider_event_id: incomingTxId,
+          source: "webhook",
+          payload_sanitized: payload,
+          processing_result: `Segundo pago aprobado detectado en Handy (tx: ${incomingTxId}) para orden ya aprobada. Requiere revisión administrativa.`,
+          occurred_at: new Date().toISOString(),
+        });
+
+        await supabaseAdmin.from("admin_alerts").insert({
+          type: "warning",
+          title: `Posible cobro duplicado Handy en orden ${payment.order_id}`,
+          description: `Se recibió una segunda notificación aprobada de Handy (tx: ${incomingTxId}, monto: ${webhookData.totalAmount}) sobre una orden ya confirmada. Revisar antes de ejecutar acciones.`,
+        }).then(() => {}, () => {});
+
+        return new Response(JSON.stringify({ received: true, duplicate_payment_flagged: true }), {
           status: 200,
           headers: responseHeaders,
         });

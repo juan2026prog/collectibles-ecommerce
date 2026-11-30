@@ -162,10 +162,12 @@ async function createCheckoutOrderRequest(params:CreateOrderParams,requestKey?:s
 export async function startCheckoutPayment(params: StartPaymentParams): Promise<StartPaymentResult> {
   if (params.provider === 'handy') {
     console.log("calling create-handy-payment with order_id:", params.order_id);
+    const guestOrderToken = sessionStorage.getItem(`order_token_${params.order_id}`) || undefined;
     const { data, error } = await supabase.functions.invoke("create-handy-payment", {
       body: {
         order_id: params.order_id,
         customer_email: params.customer_email,
+        order_token: guestOrderToken,
       },
     });
 

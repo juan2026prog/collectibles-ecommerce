@@ -162,8 +162,8 @@ export const notificationTemplates = {
     const deepLink = `${getSiteBaseUrl()}/account?tab=orders&order_id=${data.orderId}`;
     return {
       inApp: {
-        title: `Pago en proceso — Pedido ${data.orderNumber}`,
-        body: `Tu pago por ${formattedTotal} (${data.paymentMethod || 'pasarela'}) se encuentra pendiente de acreditación.`,
+        title: 'Pago pendiente de confirmación',
+        body: `Tu pago por ${formattedTotal} (${data.paymentMethod || 'pasarela'}) para el pedido ${data.orderNumber} está pendiente de acreditación.`,
         category: 'payments',
         severity: 'warning',
       },
@@ -223,9 +223,9 @@ export const notificationTemplates = {
 
     return {
       inApp: {
-        title: `¡Pago confirmado! Pedido ${data.orderNumber}`,
-        body: `Tu pago por ${displayAmount} fue aprobado. Ya estamos preparando tu pedido.`,
-        category: 'payments',
+        title: `Compra confirmada ${data.orderNumber}`,
+        body: `Recibimos correctamente tu pago. Podés consultar el estado de tu pedido desde tu cuenta.`,
+        category: 'purchases',
         severity: 'success',
       },
       push: {

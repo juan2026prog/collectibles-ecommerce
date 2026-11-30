@@ -3,7 +3,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { getCorsHeaders, handleOptions } from "../_shared/cors.ts";
 import { verifyOptionalAuth } from "../_shared/auth.ts";
 import { getHandyProviderConfig } from "../_shared/handy.ts";
-import { finalizeOrderIfNeeded } from "../_shared/order-payments.ts";
+import { finalizeOrderIfNeeded, triggerPostPaymentActions } from "../_shared/order-payments.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -41,7 +41,7 @@ Deno.serve(async (req: Request) => {
       throw new Error("Se requieren permisos de administrador para ejecutar la conciliación de pagos.");
     }
 
-    const { order_id } = await req.json();
+    const { order_id, action = "query", evidence_ref, reason } = await req.json();
     if (!order_id) {
       throw new Error("Debe proporcionar order_id para conciliar.");
     }
@@ -57,7 +57,86 @@ Deno.serve(async (req: Request) => {
       throw new Error(`Orden no encontrada: ${order_id}`);
     }
 
+    const nowStr = new Date().toISOString();
     const provider = String(order.payment_provider || order.payment_method || "").toLowerCase().trim();
+
+    // Explicit Atomic Admin Reconciliation Actions (all executed inside a single PostgreSQL transaction)
+    if (["confirm_verified_payment", "confirm_unpaid_unlock", "confirm_cancelled"].includes(action)) {
+      const cleanEvidence = String(evidence_ref || "").trim();
+      const cleanReason = String(reason || "").trim();
+
+      if (cleanEvidence.length < 4) {
+        throw new Error("Se requiere una referencia de evidencia financiera verificable (mínimo 4 caracteres).");
+      }
+      if (cleanReason.length < 4) {
+        throw new Error("Se requiere un motivo de conciliación (mínimo 4 caracteres).");
+      }
+
+      const { data: rpcResult, error: rpcErr } = await supabaseAdmin.rpc("admin_reconcile_payment_atomic", {
+        p_order_id: order.id,
+        p_action: action,
+        p_evidence_ref: cleanEvidence,
+        p_reason: cleanReason,
+        p_admin_id: user.id,
+      });
+
+      if (rpcErr || !rpcResult?.success) {
+        throw new Error(rpcErr?.message || "No se pudo ejecutar la conciliación atómica.");
+      }
+
+      if (action === "confirm_verified_payment") {
+        // Update suborders & trigger post-payment outbox jobs idempotently.
+        // Even on already_confirmed=true retry, durable order_execution_jobs recovers any failed post-payment action without duplicating completed ones.
+        const { data: paidOrder, error: fetchPaidErr } = await supabaseAdmin
+          .from("orders")
+          .select("*")
+          .eq("id", order.id)
+          .single();
+        if (fetchPaidErr || !paidOrder) {
+          throw new Error(fetchPaidErr?.message || "No se pudo recuperar la orden confirmada.");
+        }
+
+        const { data: suborders, error: subErr } = await supabaseAdmin
+          .from("order_suborders")
+          .select("*")
+          .eq("parent_order_id", order.id)
+          .eq("status", "pending");
+        if (subErr) throw subErr;
+
+        if (suborders && suborders.length > 0) {
+          for (const sub of suborders) {
+            const vendorNetAmount = Number(sub.product_subtotal) + Number(sub.shipping_cost) - Number(sub.marketplace_fee);
+            const { error: subUpdErr } = await supabaseAdmin
+              .from("order_suborders")
+              .update({
+                status: "confirmed",
+                vendor_net_amount: vendorNetAmount,
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", sub.id)
+              .eq("status", "pending");
+            if (subUpdErr) throw subUpdErr;
+          }
+        }
+
+        await triggerPostPaymentActions(supabaseAdmin, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, order.id);
+
+        return new Response(JSON.stringify({
+          success: true,
+          already_confirmed: Boolean(rpcResult.already_confirmed),
+          order_id: order.id,
+          normalized_status: "approved",
+          order: paidOrder,
+        }), {
+          headers: { ...getCorsHeaders(req), "Content-Type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify(rpcResult), {
+        headers: { ...getCorsHeaders(req), "Content-Type": "application/json" },
+      });
+    }
+
     let externalStatus = "unknown";
     let externalStatusDetail = "";
     let rawApiResponse: any = {};
@@ -142,9 +221,7 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    const nowStr = new Date().toISOString();
-
-    // Update existing or latest attempt
+    // Update existing or latest attempt (nowStr defined above)
     let attemptId: string | null = null;
     const attempts = order.payment_attempts || [];
     attempts.sort((a: any, b: any) => b.attempt_number - a.attempt_number);
@@ -228,7 +305,8 @@ Deno.serve(async (req: Request) => {
         console.error("[Reconciliation] finalizeOrderIfNeeded error:", finErr);
       }
     } else {
-      await supabaseAdmin
+      // Never overwrite an order that was concurrently confirmed/paid
+      const { error: safeUpdErr } = await supabaseAdmin
         .from("orders")
         .update({
           payment_status: normalizedStatus,
@@ -237,7 +315,10 @@ Deno.serve(async (req: Request) => {
           last_payment_attempt_id: attemptId,
           updated_at: nowStr,
         })
-        .eq("id", order.id);
+        .eq("id", order.id)
+        .is("payment_processed_at", null)
+        .not("payment_status", "in", '("approved","paid","accredited")');
+      if (safeUpdErr) throw safeUpdErr;
     }
 
     return new Response(

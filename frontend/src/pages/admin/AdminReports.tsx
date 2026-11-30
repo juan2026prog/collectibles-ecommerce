@@ -35,7 +35,13 @@ export default function AdminReports() {
       ] = await Promise.all([
         supabase.from('products').select('*', { count: 'exact', head: true }).eq('is_active', true),
         supabase.from('profiles').select('*', { count: 'exact', head: true }).eq('is_admin', false),
-        supabase.from('order_items').select('quantity, unit_price, products(title)').limit(100),
+        supabase
+          .from('order_items')
+          .select('quantity, unit_price, products(title), orders!inner(status, payment_status, payment_processed_at)')
+          .not('orders.payment_processed_at', 'is', null)
+          .in('orders.payment_status', ['approved', 'paid', 'accredited'])
+          .not('orders.status', 'in', '("cancelled","cancelada","refunded","expired")')
+          .limit(200),
         supabase.from('admin_alerts').select('*').order('created_at', { ascending: false }).limit(5),
         supabase.from('abandoned_checkouts').select('*').order('created_at', { ascending: false }).limit(10),
       ]);
@@ -81,16 +87,21 @@ export default function AdminReports() {
         const sixMonthsAgo = new Date(Date.now() - 180 * 24 * 60 * 60 * 1000).toISOString();
         const { data: orders } = await supabase
           .from('orders')
-          .select('id, total_amount, status, created_at')
+          .select('id, total_amount, status, payment_status, payment_processed_at, created_at')
           .gte('created_at', sixMonthsAgo)
           .limit(500);
 
         const allOrders = orders || [];
-        const paidStatuses = ['paid', 'shipped', 'delivered'];
-        const paid = allOrders.filter(o => paidStatuses.includes(o.status));
+        const isPaidOrder = (o: any) =>
+          Boolean(
+            o.payment_processed_at &&
+            ['approved', 'paid', 'accredited'].includes(String(o.payment_status || '').toLowerCase()) &&
+            !['cancelled', 'cancelada', 'refunded', 'expired'].includes(String(o.status || '').toLowerCase())
+          );
+        const paid = allOrders.filter(isPaidOrder);
         const revenue = paid.reduce((s, o) => s + (Number(o.total_amount) || 0), 0);
-        const pending = allOrders.filter(o => o.status === 'pending').length;
-        const cancelled = allOrders.filter(o => o.status === 'cancelled').length;
+        const pending = allOrders.filter(o => ['pending', 'awaiting_payment'].includes(o.status)).length;
+        const cancelled = allOrders.filter(o => ['cancelled', 'cancelada', 'expired'].includes(o.status)).length;
 
         setStats({
           totalRevenue: revenue,
@@ -112,7 +123,7 @@ export default function AdminReports() {
           const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
           if (!monthMap[key]) monthMap[key] = { revenue: 0, orders: 0 };
           monthMap[key].orders++;
-          if (paidStatuses.includes(o.status)) monthMap[key].revenue += Number(o.total_amount) || 0;
+          if (isPaidOrder(o)) monthMap[key].revenue += Number(o.total_amount) || 0;
         });
         const monthly = Object.entries(monthMap)
           .sort(([a], [b]) => a.localeCompare(b))

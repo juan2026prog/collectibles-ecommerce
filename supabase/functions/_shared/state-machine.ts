@@ -149,3 +149,174 @@ export function canTransitionRefund(current: RefundStatus, target: RefundStatus)
   const allowed = VALID_REFUND_TRANSITIONS[current];
   return !!allowed && allowed.has(target);
 }
+
+// ═══ 5. UNIFIED CHECKOUT, RESERVATION & RETURN SCENARIO MACHINE ═══
+export type CheckoutState =
+  | "ACTIVE"
+  | "CHECKOUT_STARTED"
+  | "PAYMENT_REDIRECTED"
+  | "ABANDONED"
+  | "EXPIRED"
+  | "COMPLETED"
+  | "CANCELLED";
+
+export type ReservationState =
+  | "NOT_RESERVED"
+  | "RESERVED"
+  | "EXPIRED"
+  | "RELEASED"
+  | "CONSUMED";
+
+export type CheckoutReturnScenario =
+  | "not_paid"      // Escenario A: Usuario vuelve sin pagar (sin transacción financiera activa)
+  | "verifying"     // Escenario B: Resultado financiero desconocido / pendiente de verificación
+  | "pending"       // Escenario C: Pago pendiente real confirmado por pasarela
+  | "cancelled"     // Escenario D: Pago cancelado verificable
+  | "rejected"      // Escenario E: Pago rechazado / fallido
+  | "confirmed"     // Escenario F: Pago confirmado
+  | "expired";      // Escenario G: Checkout / reserva expirada
+
+export const VALID_CHECKOUT_TRANSITIONS: Record<CheckoutState, ReadonlySet<CheckoutState>> = {
+  ACTIVE: new Set(["CHECKOUT_STARTED", "ABANDONED", "EXPIRED", "CANCELLED"]),
+  CHECKOUT_STARTED: new Set(["PAYMENT_REDIRECTED", "ABANDONED", "EXPIRED", "COMPLETED", "CANCELLED"]),
+  PAYMENT_REDIRECTED: new Set(["PAYMENT_REDIRECTED", "ABANDONED", "EXPIRED", "COMPLETED", "CANCELLED"]),
+  ABANDONED: new Set(["CHECKOUT_STARTED", "PAYMENT_REDIRECTED", "COMPLETED", "EXPIRED", "CANCELLED"]),
+  EXPIRED: new Set(["COMPLETED"]), // Late payment revival only
+  COMPLETED: new Set([]),
+  CANCELLED: new Set(["CHECKOUT_STARTED"]),
+};
+
+export function canTransitionCheckout(current: CheckoutState, target: CheckoutState): boolean {
+  if (current === target) return true;
+  const allowed = VALID_CHECKOUT_TRANSITIONS[current];
+  return !!allowed && allowed.has(target);
+}
+
+export function resolveCheckoutReturnScenario(order: any): CheckoutReturnScenario {
+  if (!order) return "not_paid";
+
+  const paymentStatus = String(order.payment_status || "").toLowerCase().trim();
+  const orderStatus = String(order.status || "").toLowerCase().trim();
+  const reconStatus = String(order.reconciliation_status || "").toLowerCase().trim();
+  const paymentMethod = String(order.payment_method || order.payment_provider || "").toLowerCase().trim();
+  const hasProcessedAt = Boolean(order.payment_processed_at);
+
+  // Escenario F: Pago confirmado (strictly requires approved/paid/accredited + payment_processed_at)
+  if (
+    ["approved", "paid", "accredited"].includes(paymentStatus) &&
+    hasProcessedAt &&
+    !["cancelled", "cancelada", "refunded", "expired"].includes(orderStatus)
+  ) {
+    return "confirmed";
+  }
+
+  // Escenario B: Resultado financiero desconocido / requiere verificación manual o conciliación
+  if (
+    reconStatus === "pending_reconciliation" ||
+    reconStatus === "stock_recovery_shortage" ||
+    paymentStatus === "manual_verification_required" ||
+    paymentStatus === "unverified"
+  ) {
+    return "verifying";
+  }
+
+  // Escenario D: Cancelado verificable
+  if (paymentStatus === "cancelled" || ["cancelled", "cancelada"].includes(orderStatus)) {
+    return "cancelled";
+  }
+
+  // Escenario E: Rechazado / fallido
+  if (["rejected", "failed", "declined", "denied"].includes(paymentStatus)) {
+    return "rejected";
+  }
+
+  // Escenario G: Expirado (solo si no tiene un pago pendiente real ni está en verificación)
+  if (orderStatus === "expired" || paymentStatus === "expired") {
+    return "expired";
+  }
+
+  // Escenario C: Pago pendiente real informado verificablemente por la pasarela
+  if (["in_process", "pending_offline", "pending_review", "authorized"].includes(paymentStatus)) {
+    return "pending";
+  }
+
+  // FASE 1 (Handy Critical Hardening): Handy v2.0 has no query API and no HMAC.
+  // Once a Handy payment link has been generated/redirected ('initiated', 'redirected', 'pending_payment', 'pending'),
+  // the absence of a webhook does NOT prove absence of payment — result is UNKNOWN ('verifying').
+  if (
+    paymentMethod === "handy" &&
+    ["initiated", "redirected", "pending_payment", "pending"].includes(paymentStatus)
+  ) {
+    return "verifying";
+  }
+
+  // Escenario A: Usuario vuelve sin pagar (not_started, or verified server-side as unpaid)
+  return "not_paid";
+}
+
+export interface OrderCapabilities {
+  scenario: CheckoutReturnScenario;
+  financial_state: string;
+  commercial_state: string;
+  reconciliation_state: string;
+  reservation_state: ReservationState;
+  can_retry_payment: boolean;
+  can_switch_gateway: boolean;
+  can_download_invoice: boolean;
+  can_show_vault: boolean;
+  can_show_tracking: boolean;
+  can_cancel_unpaid: boolean;
+}
+
+export function resolveOrderCapabilities(
+  order: any,
+  reservationStatus?: string | null
+): OrderCapabilities {
+  const scenario = resolveCheckoutReturnScenario(order);
+  const paymentStatus = String(order?.payment_status || "not_started").toLowerCase().trim();
+  const orderStatus = String(order?.status || "awaiting_payment").toLowerCase().trim();
+  const reconStatus = String(order?.reconciliation_status || "none").toLowerCase().trim();
+  const paymentMethod = String(order?.payment_method || order?.payment_provider || "").toLowerCase().trim();
+
+  let reservationState: ReservationState = "NOT_RESERVED";
+  const resNorm = String(reservationStatus || "").toLowerCase().trim();
+  if (resNorm === "active" || resNorm === "reserved") reservationState = "RESERVED";
+  else if (resNorm === "completed" || resNorm === "consumed") reservationState = "CONSUMED";
+  else if (resNorm === "released") reservationState = "RELEASED";
+  else if (resNorm === "expired") reservationState = "EXPIRED";
+
+  const isConfirmed = scenario === "confirmed";
+  const isHandyRedirected =
+    paymentMethod === "handy" &&
+    ["initiated", "redirected", "pending_payment", "pending"].includes(paymentStatus);
+
+  const canRetry =
+    !isConfirmed &&
+    !isHandyRedirected &&
+    ["not_paid", "cancelled", "rejected"].includes(scenario);
+
+  const canSwitch =
+    canRetry &&
+    paymentMethod !== "mercadopago" &&
+    !isHandyRedirected;
+
+  const canCancelUnpaid =
+    !isConfirmed &&
+    scenario !== "verifying" &&
+    !["cancelled", "cancelada", "refunded"].includes(orderStatus) &&
+    ["awaiting_payment", "pending", "expired"].includes(orderStatus);
+
+  return {
+    scenario,
+    financial_state: paymentStatus,
+    commercial_state: orderStatus,
+    reconciliation_state: reconStatus,
+    reservation_state: reservationState,
+    can_retry_payment: canRetry,
+    can_switch_gateway: canSwitch,
+    can_download_invoice: isConfirmed,
+    can_show_vault: isConfirmed,
+    can_show_tracking: isConfirmed,
+    can_cancel_unpaid: canCancelUnpaid,
+  };
+}

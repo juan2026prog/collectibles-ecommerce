@@ -214,6 +214,48 @@ export default function AdminOrders() {
     }
   }
 
+  async function handleAdminReconcileAction(
+    orderId: string,
+    action: 'confirm_verified_payment' | 'confirm_unpaid_unlock' | 'confirm_cancelled'
+  ) {
+    const promptTitle =
+      action === 'confirm_verified_payment'
+        ? 'Ingresá el ID de transacción o comprobante verificado en la pasarela (mín. 4 caracteres):'
+        : action === 'confirm_unpaid_unlock'
+          ? 'Ingresá la referencia del portal que confirma que el enlace anterior venció/fue anulado sin cobro (mín. 4 caracteres):'
+          : 'Ingresá la referencia de verificación de cancelación (mín. 4 caracteres):';
+
+    const refInput = window.prompt(promptTitle);
+    if (!refInput || refInput.trim().length < 4) return;
+    const evidenceRef = refInput.trim();
+
+    const reasonInput = window.prompt('Ingresá el motivo / observación de auditoría (mín. 4 caracteres):');
+    if (!reasonInput || reasonInput.trim().length < 4) return;
+    const reason = reasonInput.trim();
+
+    setIsReconciling(true);
+    try {
+      const { data: session } = await supabase.auth.getSession();
+      const token = session.session?.access_token;
+      const res = await fetch(`${SUPABASE_URL}/functions/v1/reconcile-payment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+        body: JSON.stringify({ order_id: orderId, action, evidence_ref: evidenceRef, reason }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || 'Error en conciliación');
+      toast.success(`Acción completada: ${data.normalized_status || action}`);
+      const { data: updatedOrder } = await supabase.from('orders').select('*').eq('id', orderId).single();
+      if (updatedOrder) setSelectedOrder(updatedOrder);
+      loadPaymentTraceability(orderId);
+      fetchOrders();
+    } catch (err: any) {
+      toast.error(`Error: ${err.message}`);
+    } finally {
+      setIsReconciling(false);
+    }
+  }
+
   async function handleReconcilePayment(orderId: string) {
     setIsReconciling(true);
     try {
@@ -1028,8 +1070,11 @@ export default function AdminOrders() {
               <select value={paymentFilter} onChange={e => setPaymentFilter(e.target.value)} className="w-full md:w-48 text-xs font-medium border-emerald-300 bg-emerald-50/50 rounded-xl p-2.5 md:p-2 min-h-[44px] md:min-h-[36px]">
                 <option value="all">Estado Pago: Todos</option>
                 <option value="approved">Aprobado</option>
-                <option value="initiated">Iniciado / Pendiente</option>
+                <option value="in_process">Pendiente en pasarela</option>
+                <option value="manual_verification_required">En verificación / Incidencia</option>
+                <option value="initiated">Iniciado / Sin pagar</option>
                 <option value="rejected">Rechazado</option>
+                <option value="cancelled">Cancelado</option>
                 <option value="expired">Expirado</option>
                 <option value="no_payment_attempt">Sin intento de pago</option>
                 <option value="unknown_legacy">Histórico incompleto</option>
@@ -1203,7 +1248,7 @@ export default function AdminOrders() {
                       <h4 className="text-xs font-bold text-gray-700 uppercase tracking-wider flex items-center gap-2">
                         <CreditCard className="w-4 h-4 text-emerald-600" /> Pago y Transacciones
                       </h4>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
                           onClick={() => handleReconcilePayment(selectedOrder.id)}
                           disabled={isReconciling}
@@ -1212,6 +1257,26 @@ export default function AdminOrders() {
                         >
                           <RefreshCw className={`w-3 h-3 ${isReconciling ? 'animate-spin' : ''}`} /> Consultar en la pasarela
                         </button>
+                        {!payInfo.isApproved && !['cancelled', 'cancelada', 'refunded'].includes(selectedOrder.status) && (
+                          <>
+                            <button
+                              onClick={() => handleAdminReconcileAction(selectedOrder.id, 'confirm_unpaid_unlock')}
+                              disabled={isReconciling}
+                              className="px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-amber-800 text-[11px] font-bold rounded-lg transition-colors"
+                              title="Tras verificar ausencia de cobro en pasarela, habilita al cliente para retomar o cambiar método"
+                            >
+                              Destrabar (Sin cobro)
+                            </button>
+                            <button
+                              onClick={() => handleAdminReconcileAction(selectedOrder.id, 'confirm_verified_payment')}
+                              disabled={isReconciling}
+                              className="px-2.5 py-1 bg-emerald-100 hover:bg-emerald-200 text-emerald-800 text-[11px] font-bold rounded-lg transition-colors"
+                              title="Confirmar pago manualmente ingresando evidencia financiera"
+                            >
+                              Confirmar c/ Evidencia
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
 

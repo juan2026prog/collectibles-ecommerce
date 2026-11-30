@@ -78,6 +78,42 @@ Deno.serve(async (req: Request) => {
     const { data: settings } = await supabaseClient.from("site_settings").select("key, value");
     const config = Object.fromEntries((settings || []).map((item: any) => [item.key, item.value]));
 
+    // Load reservation, active payment URL, and order items for complete UI context
+    const [{ data: resRows }, { data: activePayRow }, { data: orderItemsRows }] = await Promise.all([
+      supabaseClient
+        .from("stock_reservations")
+        .select("status, reserved_until")
+        .eq("order_id", order_id)
+        .order("reserved_until", { ascending: true }),
+      supabaseClient
+        .from("payments")
+        .select("payment_url, status")
+        .eq("order_id", order_id)
+        .in("status", ["pending", "redirected"])
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+      supabaseClient
+        .from("order_items")
+        .select("product_id, quantity, unit_price, product_name, product:products(title, image_url)")
+        .eq("order_id", order_id),
+    ]);
+
+    const activeRes = (resRows || []).find((r: any) => r.status === "active");
+    const anyRes = (resRows || [])[0];
+    const extraContext = {
+      reserved_until: activeRes?.reserved_until || anyRes?.reserved_until || null,
+      reservation_status: activeRes ? "active" : (anyRes?.status || "none"),
+      payment_url: activePayRow?.payment_url || null,
+      items: (orderItemsRows || []).map((it: any) => ({
+        product_id: it.product_id,
+        title: it.product?.title || it.product_name || "Coleccionable",
+        quantity: it.quantity,
+        unit_price: it.unit_price,
+        image_url: it.product?.image_url || null,
+      })),
+    };
+
     if (provider === "paypal") {
       if (!external_id || (currentOrder.payment_id && currentOrder.payment_id !== external_id)) {
         throw new Error("No se pudo validar la orden de PayPal retornada por el proveedor.");
@@ -88,7 +124,7 @@ Deno.serve(async (req: Request) => {
           success: true, 
           status: "paid", 
           
-          order: orderSummary(currentOrder, isFullyAuthorized) 
+          order: orderSummary(currentOrder, isFullyAuthorized, extraContext) 
         }), {
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
@@ -140,7 +176,7 @@ Deno.serve(async (req: Request) => {
         success: true, 
         status: "paid", 
         
-        order: orderSummary(paidOrder, isFullyAuthorized) 
+        order: orderSummary(paidOrder, isFullyAuthorized, extraContext) 
       }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
@@ -152,7 +188,7 @@ Deno.serve(async (req: Request) => {
           success: true, 
           status: "paid", 
           
-          order: orderSummary(currentOrder, isFullyAuthorized) 
+          order: orderSummary(currentOrder, isFullyAuthorized, extraContext) 
         }), {
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
@@ -244,7 +280,7 @@ Deno.serve(async (req: Request) => {
               success: true, 
               status: "paid", 
               
-              order: orderSummary(paidOrder, isFullyAuthorized) 
+              order: orderSummary(paidOrder, isFullyAuthorized, extraContext) 
             }), {
               headers: { ...corsHeaders, "Content-Type": "application/json" },
             });
@@ -258,18 +294,111 @@ Deno.serve(async (req: Request) => {
         success: true, 
         status: currentOrder.status || "pending", 
         
-        order: orderSummary(currentOrder, isFullyAuthorized) 
+        order: orderSummary(currentOrder, isFullyAuthorized, extraContext) 
       }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
     if (provider === "dlocalgo" || provider === "dlocal") {
-      return new Response(JSON.stringify({ 
-        success: true, 
-        status: currentOrder.status || "pending", 
-        
-        order: orderSummary(currentOrder, isFullyAuthorized) 
+      if (currentOrder.payment_processed_at || ['paid', 'confirmed'].includes(currentOrder.status)) {
+        return new Response(JSON.stringify({
+          success: true,
+          status: "paid",
+          order: orderSummary(currentOrder, isFullyAuthorized, extraContext),
+        }), {
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const apiKey = (Deno.env.get("DLOCALGO_API_KEY") || config.payments_dlocal_go_api_key || "").trim();
+      const secretKey = (Deno.env.get("DLOCALGO_SECRET_KEY") || config.payments_dlocal_go_secret_key || "").trim();
+      const isSandbox = config.payments_dlocal_go_sandbox === "true";
+      const apiBaseUrl = isSandbox ? "https://api-sbx.dlocalgo.com" : "https://api.dlocalgo.com";
+      const lookupId = external_id || currentOrder.payment_id;
+
+      if (apiKey && secretKey && lookupId) {
+        try {
+          const dlRes = await fetch(`${apiBaseUrl}/v1/payments/${encodeURIComponent(lookupId)}`, {
+            headers: {
+              "Authorization": `Bearer ${apiKey}:${secretKey}`,
+              "Content-Type": "application/json",
+            },
+          });
+          if (dlRes.ok) {
+            const dlData = await dlRes.json();
+            const dlStatus = String(dlData.status || "").toUpperCase();
+            const dlOrderId = String(dlData.order_id || "").trim();
+            const paidAmount = Number(dlData.amount || 0);
+            const paidCurrency = String(dlData.currency || "").toUpperCase();
+            const expectedCurrency = String(currentOrder.currency || "UYU").toUpperCase();
+            const financialMatch =
+              dlOrderId === String(order_id).trim() &&
+              paidCurrency === expectedCurrency &&
+              Math.round(paidAmount * 100) === Math.round(Number(currentOrder.total_amount || 0) * 100);
+
+            if ((dlStatus === "PAID" || dlStatus === "APPROVED") && financialMatch) {
+              const paidOrder = await finalizeOrderIfNeeded(
+                supabaseClient,
+                supabaseUrl,
+                supabaseServiceRoleKey,
+                order_id,
+                String(dlData.id || lookupId),
+              );
+              return new Response(JSON.stringify({
+                success: true,
+                status: "paid",
+                order: orderSummary(paidOrder, isFullyAuthorized, extraContext),
+              }), {
+                headers: { ...corsHeaders, "Content-Type": "application/json" },
+              });
+            } else if ((dlStatus === "PAID" || dlStatus === "APPROVED") && !financialMatch) {
+              await supabaseClient
+                .from("orders")
+                .update({
+                  payment_status: "manual_verification_required",
+                  reconciliation_status: "pending_reconciliation",
+                  updated_at: new Date().toISOString(),
+                })
+                .eq("id", order_id);
+              return new Response(JSON.stringify({
+                success: false,
+                error: "El pago requiere verificación manual por discrepancia de importe o moneda.",
+                code: "MANUAL_VERIFICATION_REQUIRED",
+                order: orderSummary({ ...currentOrder, payment_status: "manual_verification_required", reconciliation_status: "pending_reconciliation" }, isFullyAuthorized, extraContext),
+              }), {
+                status: 409,
+                headers: { ...corsHeaders, "Content-Type": "application/json" },
+              });
+            } else if (dlStatus === "REJECTED") {
+              await supabaseClient
+                .from("orders")
+                .update({ payment_status: "rejected", updated_at: new Date().toISOString() })
+                .eq("id", order_id);
+              currentOrder.payment_status = "rejected";
+            } else if (dlStatus === "CANCELLED") {
+              await supabaseClient
+                .from("orders")
+                .update({ payment_status: "cancelled", updated_at: new Date().toISOString() })
+                .eq("id", order_id);
+              currentOrder.payment_status = "cancelled";
+            } else if (dlStatus === "PENDING") {
+              await supabaseClient
+                .from("orders")
+                .update({ payment_status: "in_process", updated_at: new Date().toISOString() })
+                .eq("id", order_id);
+              currentOrder.payment_status = "in_process";
+            }
+          }
+        } catch (dlErr) {
+          console.warn("[confirm-payment] dLocal Go lookup error:", dlErr);
+        }
+      }
+
+      return new Response(JSON.stringify({
+        success: true,
+        status: currentOrder.payment_status || currentOrder.status || "initiated",
+        order: orderSummary(currentOrder, isFullyAuthorized, extraContext),
       }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
@@ -280,8 +409,7 @@ Deno.serve(async (req: Request) => {
         return new Response(JSON.stringify({ 
           success: true, 
           status: "paid", 
-          
-          order: orderSummary(currentOrder, isFullyAuthorized) 
+          order: orderSummary(currentOrder, isFullyAuthorized, extraContext) 
         }), {
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
@@ -296,7 +424,11 @@ Deno.serve(async (req: Request) => {
         .limit(1)
         .maybeSingle();
 
-      if (handyPayment && (handyPayment.status === "approved" || handyPayment.status === "completed")) {
+      if (
+        handyPayment &&
+        (handyPayment.status === "approved" || handyPayment.status === "completed") &&
+        currentOrder.reconciliation_status !== "pending_reconciliation"
+      ) {
         const paidOrder = await finalizeOrderIfNeeded(
           supabaseClient,
           supabaseUrl,
@@ -308,8 +440,7 @@ Deno.serve(async (req: Request) => {
         return new Response(JSON.stringify({ 
           success: true, 
           status: "paid", 
-          
-          order: orderSummary(paidOrder, isFullyAuthorized) 
+          order: orderSummary(paidOrder, isFullyAuthorized, extraContext) 
         }), {
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
@@ -317,9 +448,8 @@ Deno.serve(async (req: Request) => {
 
       return new Response(JSON.stringify({
         success: true,
-        status: currentOrder.payment_status || currentOrder.status || "pending_payment",
-        
-        order: orderSummary(currentOrder, isFullyAuthorized),
+        status: currentOrder.payment_status || currentOrder.status || "initiated",
+        order: orderSummary(currentOrder, isFullyAuthorized, extraContext),
       }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });

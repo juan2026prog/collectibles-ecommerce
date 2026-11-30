@@ -2,8 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
 import { timingSafeEqual } from "../_shared/order-token.ts";
-import { enqueueMlSyncEvent } from "../_shared/mercadolibre.ts";
-import { triggerZincVerificationIfNeeded } from "../_shared/order-payments.ts";
+import { finalizeOrderIfNeeded } from "../_shared/order-payments.ts";
 
 const responseHeaders = { "Content-Type": "application/json" };
 
@@ -70,18 +69,34 @@ serve(async (req) => {
 
     let dbStatus = "pending";
     if (status === "PAID" || status === "APPROVED") dbStatus = "paid";
-    if (status === "REJECTED" || status === "CANCELLED") dbStatus = "cancelled";
-    if (status === "REFUNDED") dbStatus = "refunded";
-    if (status === "CHARGEBACK") dbStatus = "chargeback";
+    else if (status === "REJECTED") dbStatus = "rejected";
+    else if (status === "CANCELLED") dbStatus = "cancelled";
+    else if (status === "PENDING") dbStatus = "in_process";
+    else if (status === "REFUNDED") dbStatus = "refunded";
+    else if (status === "CHARGEBACK") dbStatus = "chargeback";
 
     const { data: existingOrder } = await supabase
       .from("orders")
-      .select("status, payment_processed_at")
+      .select("id, status, payment_status, payment_processed_at, total_amount, currency")
       .eq("id", order_id)
       .single();
 
-    if (existingOrder?.payment_processed_at && dbStatus === "paid") {
+    if (!existingOrder) {
+      return new Response(JSON.stringify({ received: true, error: "Order not found" }), {
+        status: 200,
+        headers: responseHeaders,
+      });
+    }
+
+    if (existingOrder.payment_processed_at && dbStatus === "paid") {
       return new Response(JSON.stringify({ received: true, skipped: true }), {
+        headers: responseHeaders,
+      });
+    }
+
+    // Do not downgrade an already approved/paid order from a stale out-of-order webhook
+    if (existingOrder.payment_processed_at && ["pending", "in_process", "rejected", "cancelled"].includes(dbStatus)) {
+      return new Response(JSON.stringify({ received: true, ignored_stale_status: true }), {
         headers: responseHeaders,
       });
     }
@@ -211,15 +226,59 @@ serve(async (req) => {
       });
     }
 
+    if (dbStatus === "paid") {
+      // Strict Financial Integrity Gate: Validate amount & currency before finalizing
+      const receivedAmount = Number(dlocalData.amount);
+      const receivedCurrency = String(dlocalData.currency || "").toUpperCase();
+      const expectedCurrency = String(existingOrder.currency || "UYU").toUpperCase();
+      const amountMatches =
+        Number.isFinite(receivedAmount) &&
+        receivedAmount > 0 &&
+        Math.round(receivedAmount * 100) === Math.round(Number(existingOrder.total_amount || 0) * 100);
+      const currencyMatches = receivedCurrency === expectedCurrency;
+
+      if (!amountMatches || !currencyMatches) {
+        console.error(`🚨 [dLocal Webhook] Financial mismatch for order ${order_id}: received ${receivedAmount} ${receivedCurrency}, expected ${existingOrder.total_amount} ${expectedCurrency}`);
+        await supabase
+          .from("orders")
+          .update({
+            payment_status: "manual_verification_required",
+            reconciliation_status: "pending_reconciliation",
+            payment_id: paymentId?.toString() || null,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", order_id);
+
+        return new Response(JSON.stringify({ received: true, manual_verification_required: true }), {
+          headers: responseHeaders,
+        });
+      }
+
+      const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
+      const supabaseServiceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+      await finalizeOrderIfNeeded(
+        supabase,
+        supabaseUrl,
+        supabaseServiceRoleKey,
+        order_id,
+        paymentId?.toString() || undefined,
+      );
+
+      return new Response(JSON.stringify({ received: true, mappedStatus: dbStatus }), {
+        headers: responseHeaders,
+      });
+    }
+
+    const mappedOrderStatus = dbStatus === "cancelled"
+      ? "cancelled"
+      : existingOrder.status;
+
     const updateData: Record<string, any> = {
-      status: dbStatus,
-      payment_status: dbStatus === "paid" ? "approved" : dbStatus === "cancelled" ? "cancelled" : "pending_payment",
+      status: mappedOrderStatus,
+      payment_status: dbStatus === "in_process" ? "in_process" : dbStatus === "rejected" ? "rejected" : dbStatus === "cancelled" ? "cancelled" : "pending_payment",
       payment_id: paymentId?.toString() || null,
       updated_at: new Date().toISOString(),
     };
-    if (dbStatus === "paid") {
-      updateData.payment_processed_at = new Date().toISOString();
-    }
 
     const { error } = await supabase
       .from("orders")
@@ -227,73 +286,6 @@ serve(async (req) => {
       .eq("id", order_id);
 
     if (error) throw error;
-
-    if (dbStatus === "paid") {
-      const { data: orderItems } = await supabase
-        .from("order_items")
-        .select("*")
-        .eq("order_id", order_id);
-
-      if (orderItems) {
-        for (const item of orderItems) {
-          if (item.variant_id) {
-            const { error: invErr } = await supabase.rpc("decrement_inventory", {
-              p_variant_id: item.variant_id,
-              p_quantity: item.quantity,
-            });
-            if (invErr) {
-              console.error("Inventory error:", invErr);
-            } else {
-              // Enqueue ML stock sync event
-              await enqueueMlSyncEvent(supabase, item.variant_id);
-            }
-          }
-        }
-      }
-
-      const functionHeaders = {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`,
-      };
-
-      await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/calculate-commissions`, {
-        method: "POST",
-        headers: functionHeaders,
-        body: JSON.stringify({ order_id }),
-      }).catch((err) => console.error("Error triggering commissions:", err));
-
-      const { data: order } = await supabase
-        .from("orders")
-        .select("*")
-        .eq("id", order_id)
-        .single();
-
-      if (order) {
-        await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/transactional-emails`, {
-          method: "POST",
-          headers: functionHeaders,
-          body: JSON.stringify({
-            type: "UPDATE",
-            table: "orders",
-            record: order,
-            old_record: { ...order, status: "pending" },
-          }),
-        }).catch((err) => console.error("Error triggering email:", err));
-
-        await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/soydelivery-sync`, {
-          method: "POST",
-          headers: functionHeaders,
-          body: JSON.stringify({ order_id }),
-        }).catch((err) => console.error("Error triggering SoyDelivery:", err));
-
-        await triggerZincVerificationIfNeeded(
-          supabase,
-          Deno.env.get("SUPABASE_URL") ?? "",
-          Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "",
-          order_id
-        );
-      }
-    }
 
     return new Response(JSON.stringify({ received: true, mappedStatus: dbStatus }), {
       headers: responseHeaders,

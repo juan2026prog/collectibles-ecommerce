@@ -182,11 +182,20 @@ export default function CustomerPortal() {
   };
 
   const downloadCleanInvoice = (order: any) => {
+    const isApproved = Boolean(
+      order?.payment_processed_at &&
+      ['approved', 'paid', 'accredited'].includes(String(order?.payment_status || '').toLowerCase()) &&
+      !['cancelled', 'cancelada', 'refunded', 'expired'].includes(String(order?.status || '').toLowerCase())
+    );
+    if (!isApproved) {
+      alert('La factura está disponible únicamente para compras confirmadas y pagas.');
+      return;
+    }
     const printWindow = window.open('', '_blank');
     if (!printWindow) return;
 
     const orderDate = new Date(order.created_at).toLocaleDateString('es-UY', { year: 'numeric', month: 'long', day: 'numeric' });
-    const orderNumber = order.id.slice(0, 8).toUpperCase();
+    const orderNumber = order.order_number || order.id.slice(0, 8).toUpperCase();
     const hasIntl = order.order_items.some((item: any) => item.international_order_items && item.international_order_items.length > 0);
     const courier = order.shipping_address?.international_courier_name || order.shipping_address?.international_courier || 'N/A';
     const suite = order.shipping_address?.international_customer_code || order.shipping_address?.international_suite || '';
@@ -470,7 +479,11 @@ export default function CustomerPortal() {
 
     const isPaymentRefunded = order.payment_status === 'refunded' || isFullRefund;
     const isPaymentPartiallyRefunded = order.payment_status === 'partially_refunded' || isPartialRefund;
-    const hasApprovedPayment = (order.payments || []).some((p: any) => p.status === 'approved') || order.payment_status === 'approved';
+    const hasApprovedPayment = Boolean(
+      order.payment_processed_at &&
+      (['approved', 'paid', 'accredited'].includes(String(order.payment_status || '').toLowerCase()) ||
+        (order.payments || []).some((p: any) => p.status === 'approved'))
+    );
 
     let orderBadge = { label: 'Esperando Pago', color: 'bg-yellow-500/10 text-yellow-400 border-yellow-500/20' };
     if (isOrderCancelled) {
@@ -500,8 +513,10 @@ export default function CustomerPortal() {
       paymentBadge = { label: 'Aprobado', color: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' };
     } else if (order.payment_status === 'rejected') {
       paymentBadge = { label: 'Rechazado', color: 'bg-rose-500/10 text-rose-400 border-rose-500/20' };
-    } else if (order.payment_status === 'pending' || order.status === 'awaiting_payment') {
+    } else if (['in_process', 'pending_offline', 'pending_review', 'authorized'].includes(String(order.payment_status || '').toLowerCase())) {
       paymentBadge = { label: 'Pendiente', color: 'bg-amber-500/10 text-amber-400 border-amber-500/20' };
+    } else if (['initiated', 'redirected', 'pending_payment'].includes(String(order.payment_status || '').toLowerCase()) || order.status === 'awaiting_payment') {
+      paymentBadge = { label: 'Pago no finalizado', color: 'bg-zinc-500/10 text-zinc-300 border-zinc-500/20' };
     }
 
     let cancellationNotice: { type: 'refunded' | 'partial_refund' | 'pending_refund' | 'unpaid_cancelled' | null; label: string } = {
@@ -1483,24 +1498,24 @@ export default function CustomerPortal() {
                           <Eye className="w-4 h-4 text-primary-400" /> Ver Detalle
                         </button>
 
-                        {['awaiting_payment', 'pending'].includes(order.status) && !stateMeta.hasPendingHandyReconciliation && order.payments && order.payments.length > 0 && order.payments[0].payment_url && (
-                          <a 
-                            href={order.payments[0].payment_url} 
-                            target="_blank" 
-                            rel="noopener noreferrer" 
+                        {['awaiting_payment', 'pending'].includes(order.status) && !stateMeta.hasPendingHandyReconciliation && !stateMeta.hasApprovedPayment && (
+                          <Link
+                            to={`/checkout/success?order_id=${order.id}&provider=${order.payment_method || 'handy'}`}
                             className="flex items-center gap-1.5 px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs rounded-xl transition-colors border border-amber-500 shadow-md shadow-amber-600/20"
                           >
                             <CreditCard className="w-4 h-4" /> Retomar Pago
-                          </a>
+                          </Link>
                         )}
 
                         <button onClick={() => handleBuyAgain(order)} className="flex items-center gap-1.5 px-4 py-2 bg-primary-500/10 text-primary-400 hover:bg-primary-500/20 font-bold text-xs rounded-xl transition-colors border border-primary-500/20">
                           <RotateCcw className="w-4 h-4" /> Volver a Comprar
                         </button>
 
-                        <button onClick={() => downloadCleanInvoice(order)} className="flex items-center gap-1.5 px-4 py-2 bg-white/5 text-slate-300 hover:text-white hover:bg-white/10 font-bold text-xs rounded-xl transition-colors border border-white/10">
-                          <FileText className="w-4 h-4 text-slate-400" /> Factura
-                        </button>
+                        {stateMeta.hasApprovedPayment && (
+                          <button onClick={() => downloadCleanInvoice(order)} className="flex items-center gap-1.5 px-4 py-2 bg-white/5 text-slate-300 hover:text-white hover:bg-white/10 font-bold text-xs rounded-xl transition-colors border border-white/10">
+                            <FileText className="w-4 h-4 text-slate-400" /> Factura
+                          </button>
+                        )}
 
                         {/* Acciones Contextuales Posventa (Estilo Mercado Libre Autogestión) */}
                         {stateMeta.activeRequest ? (

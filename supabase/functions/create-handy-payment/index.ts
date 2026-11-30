@@ -3,6 +3,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { verifyOptionalAuth } from "../_shared/auth.ts";
 import { getHandyProviderConfig } from "../_shared/handy.ts";
 import { getCorsHeaders, handleOptions, isBlockedLegacyHostname, resolveTrustedReturnOrigin } from "../_shared/cors.ts";
+import { getGuestTokenSecret, verifyOrderAccessToken } from "../_shared/order-token.ts";
 
 interface CreateHandyPaymentRequest {
   order_id: string;
@@ -68,7 +69,7 @@ Deno.serve(async (req: Request) => {
     const { data: order, error: orderError } = await supabaseAdmin
       .from("orders")
       .select(
-        "id, customer_id, customer_email, customer_phone, total_amount, currency, status, payment_status, payment_method, payment_id, payment_processed_at, shipping_address, created_at, order_number"
+        "id, customer_id, customer_email, customer_phone, total_amount, currency, status, payment_status, reconciliation_status, payment_method, payment_id, payment_processed_at, shipping_address, created_at, order_number"
       )
       .eq("id", orderId)
       .single();
@@ -81,23 +82,51 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    if (order.payment_processed_at || order.status === "paid") {
+    if (order.payment_processed_at || ["paid", "confirmed"].includes(order.status)) {
       throw new Error("Esta orden ya fue pagada.");
+    }
+
+    if (order.reconciliation_status === "pending_reconciliation" || order.payment_status === "manual_verification_required") {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          code: "RECONCILIATION_REQUIRED",
+          error: "Estamos verificando un intento de pago anterior en Handy. No realices un segundo pago.",
+        }),
+        { status: 409, headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } }
+      );
+    }
+
+    if (["expired", "cancelled", "cancelada", "refunded"].includes(order.status)) {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          code: "ORDER_CLOSED",
+          error: "Esta sesión de compra expiró o fue cancelada. Debés validar tu carrito nuevamente.",
+        }),
+        { status: 409, headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } }
+      );
     }
 
     if (order.payment_method !== "handy") {
       throw new Error("La orden no fue creada con el metodo de pago Handy.");
     }
 
+    const orderToken = body?.order_token || body?.orderToken;
+    const guestSecret = await getGuestTokenSecret(Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+    const isTokenValid = orderToken ? await verifyOrderAccessToken(orderToken, orderId, guestSecret) : false;
+
     if (order.customer_id) {
       if (!user || user.id !== order.customer_id) {
-        throw new Error("No tienes permisos para iniciar el pago de esta orden.");
+        if (!isTokenValid) {
+          throw new Error("No tienes permisos para iniciar el pago de esta orden.");
+        }
       }
     } else if (
-      !customerEmail ||
-      customerEmail !== String(order.customer_email || "").toLowerCase()
+      !isTokenValid &&
+      (!customerEmail || customerEmail !== String(order.customer_email || "").toLowerCase())
     ) {
-      throw new Error("No se pudo validar el email de la orden.");
+      throw new Error("No se pudo validar el acceso a la orden.");
     }
 
     const { data: existingPayment } = await supabaseAdmin
@@ -111,7 +140,17 @@ Deno.serve(async (req: Request) => {
       .maybeSingle();
 
     if (existingPayment?.payment_url) {
-      console.log("Reusing existing payment URL for order_id:", orderId);
+      if (existingPayment.status === "redirected") {
+        return new Response(
+          JSON.stringify({
+            success: false,
+            code: "RECONCILIATION_REQUIRED",
+            error: "Ya existe un intento de pago iniciado en Handy para esta orden. Si ya pagaste, no vuelvas a pagarlo hasta verificar su estado.",
+          }),
+          { status: 409, headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } }
+        );
+      }
+      console.log("Reusing existing pending payment URL for order_id:", orderId);
       return new Response(
         JSON.stringify({
           success: true,
