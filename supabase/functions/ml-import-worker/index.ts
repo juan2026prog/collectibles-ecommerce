@@ -405,12 +405,18 @@ async function importMLItemToStaging(supabase: any, mlId: string, sellerId: stri
   // 6. Matching Engine
   const matchesToInsert = [];
 
-  // SKU Match
+  // SKU Match (isolated: only platform catalog or this vendor's own products)
   if (sellerSku) {
-    const { data: skuMatches } = await supabase
+    let skuQ = supabase
       .from('product_variants')
-      .select('product_id')
+      .select('product_id, products!inner(vendor_id)')
       .eq('sku', sellerSku);
+    if (vendorId) {
+      skuQ = skuQ.or(`vendor_id.is.null,vendor_id.eq.${vendorId}`, { foreignTable: 'products' });
+    } else {
+      skuQ = skuQ.is('products.vendor_id', null);
+    }
+    const { data: skuMatches } = await skuQ;
     if (skuMatches) {
        for (const m of skuMatches) {
          matchesToInsert.push({
@@ -424,13 +430,19 @@ async function importMLItemToStaging(supabase: any, mlId: string, sellerId: stri
     }
   }
 
-  // GTIN Match
+  // GTIN Match (isolated: only platform catalog or this vendor's own products)
   const gtinAttr = item.attributes?.find((a: any) => ['GTIN', 'EAN', 'UPC'].includes(a.id))?.value_name;
   if (gtinAttr) {
-    const { data: gtinMatches } = await supabase
+    let gtinQ = supabase
       .from('product_variants')
-      .select('product_id')
+      .select('product_id, products!inner(vendor_id)')
       .eq('sku', gtinAttr);
+    if (vendorId) {
+      gtinQ = gtinQ.or(`vendor_id.is.null,vendor_id.eq.${vendorId}`, { foreignTable: 'products' });
+    } else {
+      gtinQ = gtinQ.is('products.vendor_id', null);
+    }
+    const { data: gtinMatches } = await gtinQ;
     if (gtinMatches) {
        for (const m of gtinMatches) {
          if (!matchesToInsert.some(x => x.matched_product_id === m.product_id)) {
