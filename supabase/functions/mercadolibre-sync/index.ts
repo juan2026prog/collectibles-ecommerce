@@ -1251,6 +1251,17 @@ Deno.serve(async (req) => {
                   continue;
                 }
                 
+                const { data: priorGroupedRaw, error: priorGroupedError } = await supabase.from('ml_raw_items')
+                  .select('seller_id, raw_payload').eq('ml_item_id', mlId).maybeSingle();
+                if (priorGroupedError) throw priorGroupedError;
+                if (priorGroupedRaw && String(priorGroupedRaw.seller_id) !== String(item.seller_id)) {
+                  throw new Error('Publicación de otra cuenta.');
+                }
+                if (priorGroupedRaw?.raw_payload?.normalized_metadata?.primary_ml_id) {
+                  results.push({ ml_id: mlId, status: 'success', category: 'omitido', reason: 'already_grouped' });
+                  continue;
+                }
+
                 // 2. Fetch Description
                 let description = item.title;
                 try {
@@ -1971,6 +1982,11 @@ Deno.serve(async (req) => {
            throw new Error("Acceso denegado sobre este ítem.");
         }
 
+        const groupPrimary = rawItem.raw_payload?.normalized_metadata?.primary_ml_id;
+        if (groupPrimary && groupPrimary !== rawItem.ml_item_id) {
+          throw new Error('Publicación secundaria agrupada: gestioná el producto desde la publicación principal.');
+        }
+
         // Idempotency guard: if this ml_item_id is already linked, do not create a duplicate product
         const { data: existingLink } = await supabase
           .from('ml_catalog_links')
@@ -2159,6 +2175,11 @@ Deno.serve(async (req) => {
            throw new Error("Acceso denegado sobre este ítem.");
         }
 
+        const groupPrimary = rawItem.raw_payload?.normalized_metadata?.primary_ml_id;
+        if (groupPrimary && groupPrimary !== rawItem.ml_item_id) {
+          throw new Error('Publicación secundaria agrupada: gestioná el producto desde la publicación principal.');
+        }
+
         // Idempotency guard: if this ml_item_id is already linked, do not create a duplicate product
         const { data: existingLink } = await supabase
           .from('ml_catalog_links')
@@ -2187,6 +2208,22 @@ Deno.serve(async (req) => {
             .eq('seller_id', rawItem.seller_id)
             .maybeSingle();
           vendorId = sellerAcc?.vendor_id || null;
+        }
+
+        const groupSiblingIds: string[] = Array.isArray(rawItem.raw_payload?.normalized_metadata?.grouped_ml_item_ids)
+          ? rawItem.raw_payload.normalized_metadata.grouped_ml_item_ids.filter((id: string) => id && id !== rawItem.ml_item_id)
+          : [];
+        if (groupSiblingIds.length) {
+          const { data: siblingRows, error: siblingError } = await supabase.from('ml_raw_items')
+            .select('ml_item_id, seller_id, raw_payload').in('ml_item_id', groupSiblingIds);
+          if (siblingError || siblingRows?.length !== new Set(groupSiblingIds).size ||
+              siblingRows.some((row: any) => String(row.seller_id) !== String(rawItem.seller_id) ||
+                row.raw_payload?.normalized_metadata?.primary_ml_id !== rawItem.ml_item_id)) {
+            throw new Error('No se pudo validar el grupo de publicaciones.');
+          }
+          const { data: siblingLinks, error: siblingLinkError } = await supabase.from('ml_catalog_links')
+            .select('ml_item_id').in('ml_item_id', groupSiblingIds);
+          if (siblingLinkError || siblingLinks?.length) throw new Error('Una publicación secundaria ya tiene vínculo. Revisá el grupo antes de crear otro producto.');
         }
 
         const slugBase = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
@@ -2385,9 +2422,9 @@ Deno.serve(async (req) => {
           ? rawItem.raw_payload.normalized_metadata.grouped_ml_item_ids.filter((id: string) => id && id !== rawItem.ml_item_id)
           : [];
         for (const sibId of groupedSiblings) {
-          await supabase
+          const { error: siblingInsertError } = await supabase
             .from('ml_catalog_links')
-            .upsert({
+            .insert({
               product_id: newProd.id,
               variant_id: newVar.id,
               ml_item_id: sibId,
@@ -2399,7 +2436,8 @@ Deno.serve(async (req) => {
               sync_price: false,
               last_sync_status: 'synced',
               last_synced_at: new Date().toISOString()
-            }, { onConflict: 'ml_item_id' });
+            });
+          if (siblingInsertError) throw new Error(`Error vinculando publicación secundaria: ${siblingInsertError.message}`);
           await supabase
             .from('ml_raw_items')
             .update({ status: 'approved', updated_at: new Date().toISOString() })
@@ -2638,6 +2676,10 @@ Deno.serve(async (req) => {
               results.push({ id: rawId, status: 'success', action: 'assigned_brand' });
             }
             else if (bulk_action === 'link_strong') {
+              const groupPrimary = rawItem.raw_payload?.normalized_metadata?.primary_ml_id;
+              if (groupPrimary && groupPrimary !== rawItem.ml_item_id) {
+                throw new Error('Publicación secundaria agrupada: gestioná el producto desde la publicación principal.');
+              }
               const { data: strongMatches, error: matchesErr } = await supabase
                 .from('ml_import_matches')
                 .select('*')
@@ -3019,6 +3061,8 @@ Deno.serve(async (req) => {
           ml_item_ids: string[];
           linked_product_id?: string | null;
           linked_variant_id?: string | null;
+          import_status?: string;
+          category_id?: string;
         }> = Array.isArray(body.groups) ? body.groups : [];
 
         if (!groups.length) {
@@ -3029,21 +3073,48 @@ Deno.serve(async (req) => {
         }
 
         const groupResults: any[] = [];
+        const accountResponse = await customFetch('https://api.mercadolibre.com/users/me', { headers });
+        const account = await accountResponse.json();
+        if (!accountResponse.ok || !account.id || (targetSellerId && String(account.id) !== String(targetSellerId))) {
+          throw new Error('No se pudo verificar la cuenta de Mercado Libre autorizada.');
+        }
+        const groupSellerId = String(account.id);
+        if (!existingSellerIds.has(groupSellerId)) throw new Error('Cuenta de Mercado Libre no registrada.');
 
         for (const grp of groups) {
           const mlIds = Array.from(new Set((grp.ml_item_ids || [grp.primary_ml_id]).filter(Boolean)));
           if (!mlIds.length) continue;
 
           try {
+            if (!mlIds.includes(grp.primary_ml_id)) throw new Error('La publicación principal no pertenece al grupo.');
+            if (grp.import_status === 'requires_review' || grp.import_status === 'pending_verification') {
+              throw new Error('El producto tiene una verificación pendiente y no puede importarse automáticamente.');
+            }
             // 1. Check existing links for any ml_item_id in this group (idempotency + multivendor isolation)
             let linkQuery = supabase
               .from('ml_catalog_links')
               .select('ml_item_id, product_id, variant_id, vendor_product_id, vendor_product_variant_id, seller_id')
               .in('ml_item_id', mlIds);
-            if (targetSellerId) {
-              linkQuery = linkQuery.eq('seller_id', targetSellerId);
+            linkQuery = linkQuery.eq('seller_id', groupSellerId);
+            const { data: existingLinks, error: existingLinkError } = await linkQuery;
+            if (existingLinkError) throw existingLinkError;
+            const linkedIds = new Set((existingLinks || []).map((l: any) => l.product_id).filter(Boolean));
+            if (linkedIds.size > 1 || (grp.linked_product_id && linkedIds.size && !linkedIds.has(grp.linked_product_id))) {
+              throw new Error('Las publicaciones están vinculadas a productos diferentes. Requieren revisión.');
             }
-            const { data: existingLinks } = await linkQuery;
+            const { data: priorRaw, error: priorError } = await supabase.from('ml_raw_items')
+              .select('ml_item_id, seller_id, status, raw_payload').in('ml_item_id', mlIds);
+            if (priorError) throw priorError;
+            for (const previous of priorRaw || []) {
+              if (String(previous.seller_id) !== groupSellerId) throw new Error('Publicación de otra cuenta.');
+              const meta = previous.raw_payload?.normalized_metadata;
+              if (meta?.primary_ml_id && meta.primary_ml_id !== grp.primary_ml_id) {
+                throw new Error('Esta publicación ya pertenece a un grupo. Usá la publicación principal.');
+              }
+              if (Array.isArray(meta?.grouped_ml_item_ids) && meta.grouped_ml_item_ids.some((id: string) => !mlIds.includes(id))) {
+                throw new Error('La selección omite publicaciones de un grupo previamente registrado.');
+              }
+            }
 
             let resolvedProductId = grp.linked_product_id || existingLinks?.[0]?.product_id || null;
             let resolvedVariantId = grp.linked_variant_id || existingLinks?.[0]?.variant_id || null;
@@ -3075,6 +3146,13 @@ Deno.serve(async (req) => {
               }
             }
 
+            let categoryId: string | null = null;
+            if (grp.category_id && !resolvedProductId) {
+              const { data: category, error: categoryError } = await supabase.from('categories').select('id').eq('id', grp.category_id).maybeSingle();
+              if (categoryError || !category) throw new Error('La categoría seleccionada no existe.');
+              categoryId = category.id;
+            }
+
             // 2. Fetch all ML items first and verify deterministic group compatibility on backend
             const fetchedItems: any[] = [];
             for (const mlId of mlIds) {
@@ -3085,7 +3163,7 @@ Deno.serve(async (req) => {
 
               // Strict multivendor ownership check
               const itemSellerId = String(item.seller_id || '');
-              if (profile?.is_vendor && !profile?.is_admin && itemSellerId !== String(targetSellerId)) {
+              if (itemSellerId !== groupSellerId) {
                 throw new Error(`Acceso denegado: la publicación ${mlId} pertenece a otro vendedor.`);
               }
               fetchedItems.push(item);
@@ -3104,6 +3182,8 @@ Deno.serve(async (req) => {
               }
             }
 
+            // Stage the primary before its secondary listings.
+            fetchedItems.sort((a, b) => Number(b.id === grp.primary_ml_id) - Number(a.id === grp.primary_ml_id));
             // 2b. Stage each verified ML item into ml_raw_items
             const stagedItems: any[] = [];
             for (const item of fetchedItems) {
@@ -3115,9 +3195,15 @@ Deno.serve(async (req) => {
               const thumbnail = (item.pictures?.[0]?.secure_url || item.pictures?.[0]?.url || item.thumbnail || '').replace('http://', 'https://');
               const safeSellerId = getSafeSellerId(itemSellerId) || targetSellerId;
 
+              const previous = (priorRaw || []).find((row: any) => row.ml_item_id === mlId);
+              const previousMeta = previous?.raw_payload?.normalized_metadata || {};
+              const suggestedCategoryId = categoryId || previousMeta.suggested_category_id || await suggestInternalCategory(supabase, cleanTitleText);
               const rawPayloadObj = {
                 ...item,
                 normalized_metadata: {
+                  ...previousMeta,
+                  suggested_category_id: suggestedCategoryId,
+                  is_group_secondary: mlId !== grp.primary_ml_id,
                   clean_title: cleanTitleText,
                   extracted_seller_sku: sellerSku,
                   grouped_ml_item_ids: mlIds,
@@ -3138,7 +3224,7 @@ Deno.serve(async (req) => {
                   permalink: item.permalink,
                   thumbnail,
                   raw_payload: rawPayloadObj,
-                  status: resolvedProductId ? 'approved' : 'pending',
+                  status: resolvedProductId ? 'approved' : (mlId === grp.primary_ml_id ? 'pending' : 'ignored'),
                   updated_at: new Date().toISOString(),
                 }, { onConflict: 'ml_item_id' })
                 .select()
@@ -3217,7 +3303,8 @@ Deno.serve(async (req) => {
                 primary_ml_id: grp.primary_ml_id,
                 ml_item_ids: mlIds,
                 status: 'staged',
-                staged_count: stagedItems.length,
+                staged_count: 1,
+                publication_count: stagedItems.length,
               });
             }
           } catch (grpErr: any) {

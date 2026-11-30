@@ -250,6 +250,16 @@ async function importMLItemToStaging(supabase: any, mlId: string, sellerId: stri
     throw error;
   }
 
+  // A grouped import owns its curation metadata. Legacy jobs must not recreate
+  // secondary candidates or overwrite a category selected in the shared modal.
+  const { data: priorRaw, error: priorRawError } = await supabase.from('ml_raw_items')
+    .select('seller_id, raw_payload').eq('ml_item_id', mlId).maybeSingle();
+  if (priorRawError) throw priorRawError;
+  if (priorRaw && String(priorRaw.seller_id) !== String(sellerId)) throw new Error('Publicación de otra cuenta.');
+  if (priorRaw?.raw_payload?.normalized_metadata?.primary_ml_id) {
+    return { status: "success", category: "omitido", reason: "already_grouped" };
+  }
+
   // 3. Extract details
   const { sku: sellerSku } = extractRealSkuFromML(item);
   const catalogProductId = item.catalog_product_id || null;

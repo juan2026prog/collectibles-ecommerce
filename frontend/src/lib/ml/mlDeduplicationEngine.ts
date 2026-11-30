@@ -527,7 +527,7 @@ export function groupMLItems(
     // Check if any item in cluster had a variant conflict with another item outside cluster
     for (const item of clusterItems) {
       for (const [key, cList] of pairConflicts.entries()) {
-        if (key.includes(item.id)) {
+        if (key.split('::').includes(item.id)) {
           cList.forEach((c) => conflicts.add(c));
         }
       }
@@ -587,9 +587,7 @@ export function groupMLItems(
     }
 
     let importStatus: ImportStatus = 'not_imported';
-    if (!isDataComplete && linkedMlIds.length === 0 && !matchedProdByAttr) {
-      importStatus = 'pending_verification';
-    } else if (linkedProductIds.size > 1) {
+    if (linkedProductIds.size > 1) {
       conflicts.add('Publicaciones del grupo vinculadas a distintos productos internos');
       importStatus = 'requires_review';
     } else if (conflicts.size > 0 || logisticDiscrepancy) {
@@ -597,6 +595,8 @@ export function groupMLItems(
         conflicts.add('Modalidades logísticas distintas (ej. Full vs Flex/Propia)');
       }
       importStatus = 'requires_review';
+    } else if (!isDataComplete && linkedMlIds.length === 0 && !matchedProdByAttr) {
+      importStatus = 'pending_verification';
     } else if (linkedMlIds.length === clusterItems.length && linkedProductIds.size === 1) {
       importStatus = 'imported';
     } else if (linkedMlIds.length > 0 && unlinkedMlIds.length > 0) {
@@ -612,7 +612,7 @@ export function groupMLItems(
 
     if (stockDiscrepancy && importStatus !== 'imported') {
       conflicts.add(`Stock diferente entre publicaciones (${minStock} vs ${maxStock})`);
-      if (importStatus === 'not_imported' || importStatus === 'partial_link') {
+      if (importStatus === 'not_imported' || importStatus === 'partial_link' || importStatus === 'pending_verification') {
         importStatus = 'requires_review';
       }
     }
