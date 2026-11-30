@@ -261,4 +261,31 @@ describe('ML Deduplication & Import Status Engine', () => {
     expect(groups).toHaveLength(4000);
     expect(elapsed).toBeLessThan(1000);
   });
+
+  it('keeps an explicit pack conflict in review even when the scan is still incomplete', () => {
+    const single = makeItem({
+      id: 'MLU_PACK_SINGLE', seller_custom_field: 'SKU-PACK',
+      attributes: [{ id: 'UNITS_PER_PACK', value_name: '1' }],
+    });
+    const double = makeItem({
+      id: 'MLU_PACK_DOUBLE', seller_custom_field: 'SKU-PACK', catalog_listing: true,
+      attributes: [{ id: 'UNITS_PER_PACK', value_name: '2' }],
+    });
+    for (const complete of [false, true]) {
+      const groups = groupMLItems([single, double], [], [], complete);
+      expect(groups).toHaveLength(2);
+      expect(groups.every(g => g.importStatus === 'requires_review')).toBe(true);
+      expect(groups.every(g => g.conflictReasons.some(reason => reason.includes('Cantidad por pack diferente')))).toBe(true);
+    }
+  });
+
+  it('does not flag unrelated listings whose ids are a substring of a conflicting id', () => {
+    const a = makeItem({ id: 'MLU1234', seller_custom_field: 'SKU-PACK' });
+    const b = makeItem({ id: 'MLU5678', seller_custom_field: 'SKU-PACK',
+      attributes: [{ id: 'UNITS_PER_PACK', value_name: '2' }] });
+    const unrelated = makeItem({ id: 'MLU123', seller_custom_field: 'SKU-OTHER' });
+    const groups = groupMLItems([a, b, unrelated]);
+    expect(groups.find(g => g.primaryItem.id === unrelated.id)?.importStatus).toBe('not_imported');
+  });
+
 });
