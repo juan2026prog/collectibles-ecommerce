@@ -1063,84 +1063,28 @@ serve(async (req: Request) => {
       let anyTransientFailure = false;
 
       // ----------------------------------------------------------------------
-      // A. ORDER CREATED (Pending payment)
+      // A. ORDER CREATED (Internal only — NEVER notify customer before payment)
       // ----------------------------------------------------------------------
       if (evType === 'order_created' && evOrderId) {
         const { data: order } = await supabaseAdmin.from('orders').select('*').eq('id', evOrderId).maybeSingle();
         if (!order) return { success: true, skipped: true, reason: 'order_not_found' };
 
-        const orderNumStr = formatOrderNumber(order);
-        const customerId = order.customer_id || order.user_id || null;
-        const tpl = notificationTemplates.customer_order_created({
-          orderNumber: orderNumStr,
-          orderId: order.id,
-          totalAmount: Number(order.total_amount || 0),
-          currency: order.currency || 'UYU'
-        });
-
-        // Customer In-App Activity
-        if (customerId) {
-          await dispatchInAppNotification({
-            user_id: customerId,
-            role_scope: 'customer',
-            category: 'purchases',
-            event_type: 'order_created',
-            title: tpl.inApp.title,
-            body: tpl.inApp.body,
-            action_url: `/account?tab=orders&order_id=${order.id}`,
-            entity_type: 'order',
-            entity_id: order.id,
-            severity: 'info',
-            idempotency_key: `inapp:customer:order_created:${order.id}`
-          });
-        }
-
-        // Preliminary Affiliate Activity if order has affiliate_id or coupon tied to affiliate
-        let affId = order.affiliate_id;
-        let usedCode = '';
-        if (order.coupon_id) {
-          const { data: cpn } = await supabaseAdmin.from('coupons').select('code, affiliate_id').eq('id', order.coupon_id).maybeSingle();
-          if (cpn) {
-            usedCode = cpn.code;
-            if (!affId && cpn.affiliate_id) affId = cpn.affiliate_id;
-          }
-        }
-        if (affId) {
-          const { data: aff } = await supabaseAdmin.from('affiliates').select('id, code').eq('id', affId).maybeSingle();
-          if (aff) {
-            const codeStr = usedCode || aff.code;
-            const affTpl = notificationTemplates.affiliate_event({
-              eventSubType: 'code_used_checkout',
-              code: codeStr,
-              orderReference: orderNumStr,
-              saleDate: order.created_at,
-              statusLabel: 'Pendiente de pago (sin comisión aún)'
-            });
-            await dispatchInAppNotification({
-              user_id: aff.id,
-              affiliate_id: aff.id,
-              role_scope: 'affiliate',
-              category: 'commissions',
-              event_type: 'affiliate_code_used_checkout',
-              title: affTpl.inApp.title,
-              body: affTpl.inApp.body,
-              action_url: `/affiliate?tab=overview`,
-              entity_type: 'order',
-              entity_id: order.id,
-              severity: 'info',
-              idempotency_key: `inapp:affiliate:code_used:${order.id}:${aff.id}`
-            });
-          }
-        }
-        return { success: true };
+        // P0 Financial Integrity Rule: Creating an internal order awaiting payment
+        // MUST NOT generate a customer-facing purchase notification or email.
+        return { success: true, skipped: true, reason: 'unpaid_order_created_suppressed' };
       }
 
       // ----------------------------------------------------------------------
-      // B. PAYMENT PENDING / OFFLINE
+      // B. PAYMENT PENDING / OFFLINE (Only when gateway confirmed pending)
       // ----------------------------------------------------------------------
       if (evType === 'payment_pending' && evOrderId) {
         const { data: order } = await supabaseAdmin.from('orders').select('*').eq('id', evOrderId).maybeSingle();
         if (!order) return { success: true, skipped: true, reason: 'order_not_found' };
+
+        const pStat = String(order.payment_status || '').toLowerCase();
+        if (!['in_process', 'pending_offline', 'pending_review', 'authorized'].includes(pStat)) {
+          return { success: true, skipped: true, reason: 'not_a_verified_pending_payment' };
+        }
 
         const orderNumStr = formatOrderNumber(order);
         const customerId = order.customer_id || order.user_id || null;

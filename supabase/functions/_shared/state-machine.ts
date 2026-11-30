@@ -149,3 +149,96 @@ export function canTransitionRefund(current: RefundStatus, target: RefundStatus)
   const allowed = VALID_REFUND_TRANSITIONS[current];
   return !!allowed && allowed.has(target);
 }
+
+// ═══ 5. UNIFIED CHECKOUT, RESERVATION & RETURN SCENARIO MACHINE ═══
+export type CheckoutState =
+  | "ACTIVE"
+  | "CHECKOUT_STARTED"
+  | "PAYMENT_REDIRECTED"
+  | "ABANDONED"
+  | "EXPIRED"
+  | "COMPLETED"
+  | "CANCELLED";
+
+export type ReservationState =
+  | "NOT_RESERVED"
+  | "RESERVED"
+  | "EXPIRED"
+  | "RELEASED"
+  | "CONSUMED";
+
+export type CheckoutReturnScenario =
+  | "not_paid"      // Escenario A: Usuario vuelve sin pagar (sin transacción financiera activa)
+  | "verifying"     // Escenario B: Resultado financiero desconocido / pendiente de verificación
+  | "pending"       // Escenario C: Pago pendiente real confirmado por pasarela
+  | "cancelled"     // Escenario D: Pago cancelado verificable
+  | "rejected"      // Escenario E: Pago rechazado / fallido
+  | "confirmed"     // Escenario F: Pago confirmado
+  | "expired";      // Escenario G: Checkout / reserva expirada
+
+export const VALID_CHECKOUT_TRANSITIONS: Record<CheckoutState, ReadonlySet<CheckoutState>> = {
+  ACTIVE: new Set(["CHECKOUT_STARTED", "ABANDONED", "EXPIRED", "CANCELLED"]),
+  CHECKOUT_STARTED: new Set(["PAYMENT_REDIRECTED", "ABANDONED", "EXPIRED", "COMPLETED", "CANCELLED"]),
+  PAYMENT_REDIRECTED: new Set(["PAYMENT_REDIRECTED", "ABANDONED", "EXPIRED", "COMPLETED", "CANCELLED"]),
+  ABANDONED: new Set(["CHECKOUT_STARTED", "PAYMENT_REDIRECTED", "COMPLETED", "EXPIRED", "CANCELLED"]),
+  EXPIRED: new Set(["COMPLETED"]), // Late payment revival only
+  COMPLETED: new Set([]),
+  CANCELLED: new Set(["CHECKOUT_STARTED"]),
+};
+
+export function canTransitionCheckout(current: CheckoutState, target: CheckoutState): boolean {
+  if (current === target) return true;
+  const allowed = VALID_CHECKOUT_TRANSITIONS[current];
+  return !!allowed && allowed.has(target);
+}
+
+export function resolveCheckoutReturnScenario(order: any): CheckoutReturnScenario {
+  if (!order) return "not_paid";
+
+  const paymentStatus = String(order.payment_status || "").toLowerCase().trim();
+  const orderStatus = String(order.status || "").toLowerCase().trim();
+  const reconStatus = String(order.reconciliation_status || "").toLowerCase().trim();
+  const hasProcessedAt = Boolean(order.payment_processed_at);
+
+  // Escenario F: Pago confirmado (strictly requires approved/paid/accredited + payment_processed_at)
+  if (
+    ["approved", "paid", "accredited"].includes(paymentStatus) &&
+    hasProcessedAt &&
+    !["cancelled", "cancelada", "refunded", "expired"].includes(orderStatus)
+  ) {
+    return "confirmed";
+  }
+
+  // Escenario B: Resultado financiero desconocido / requiere verificación manual o conciliación
+  if (
+    reconStatus === "pending_reconciliation" ||
+    reconStatus === "stock_recovery_shortage" ||
+    paymentStatus === "manual_verification_required" ||
+    paymentStatus === "unverified"
+  ) {
+    return "verifying";
+  }
+
+  // Escenario D: Cancelado verificable
+  if (paymentStatus === "cancelled" || ["cancelled", "cancelada"].includes(orderStatus)) {
+    return "cancelled";
+  }
+
+  // Escenario E: Rechazado / fallido
+  if (["rejected", "failed", "declined", "denied"].includes(paymentStatus)) {
+    return "rejected";
+  }
+
+  // Escenario G: Expirado (solo si no tiene un pago pendiente real ni está en verificación)
+  if (orderStatus === "expired" || paymentStatus === "expired") {
+    return "expired";
+  }
+
+  // Escenario C: Pago pendiente real informado verificablemente por la pasarela
+  if (["in_process", "pending_offline", "pending_review", "authorized"].includes(paymentStatus)) {
+    return "pending";
+  }
+
+  // Escenario A: Usuario vuelve sin pagar (initiated, redirected, pending_payment, not_started, pending sin evidencia)
+  return "not_paid";
+}

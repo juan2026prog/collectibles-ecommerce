@@ -40,7 +40,7 @@ export default function AdminDashboard() {
         { data: products },
         { data: lowStock }
       ] = await Promise.all([
-        supabase.from('orders').select('id, total_amount, status, created_at, customer:profiles(email, first_name, last_name)').order('created_at', { ascending: false }).limit(10),
+        supabase.from('orders').select('id, order_number, total_amount, status, payment_status, payment_processed_at, created_at, customer:profiles(email, first_name, last_name)').order('created_at', { ascending: false }).limit(10),
         supabase.from('products').select('id, title, base_price, status, product_variants(inventory_count)').order('created_at', { ascending: false }).limit(5),
         supabase.from('product_variants').select('id, sku, inventory_count, products(title)').lt('inventory_count', 5).order('inventory_count').limit(5),
       ]);
@@ -74,8 +74,15 @@ export default function AdminDashboard() {
             .limit(100),
         ]);
 
-        const revenue = allOrders.reduce((sum: number, o: any) => sum + (o.status === 'paid' || o.status === 'shipped' || o.status === 'delivered' ? Number(o.total_amount) || 0 : 0), 0);
-        const pending = allOrders.filter((o: any) => o.status === 'pending').length;
+        const revenue = allOrders.reduce((sum: number, o: any) => {
+          const isPaid = Boolean(
+            o.payment_processed_at &&
+            ['approved', 'paid', 'accredited'].includes(String(o.payment_status || '').toLowerCase()) &&
+            !['cancelled', 'cancelada', 'refunded', 'expired'].includes(String(o.status || '').toLowerCase())
+          );
+          return sum + (isPaid ? Number(o.total_amount) || 0 : 0);
+        }, 0);
+        const pending = allOrders.filter((o: any) => ['pending', 'awaiting_payment'].includes(o.status)).length;
 
         const colPending = (suborders || []).filter((s: any) => 
           (!s.vendor_name || s.vendor_name?.toLowerCase().includes('collectibles')) &&
@@ -244,7 +251,7 @@ export default function AdminDashboard() {
                 <div key={o.id} className="bg-white rounded-xl border border-gray-200 p-3 space-y-2 shadow-2xs">
                   <div className="flex items-center justify-between">
                     <span className="font-bold text-gray-900 text-xs truncate max-w-[200px]">
-                      #{o.id.slice(0, 8)} · <span className="text-gray-500 font-normal">{customerName}</span>
+                      {o.order_number || `#${o.id.slice(0, 8).toUpperCase()}`} · <span className="text-gray-500 font-normal">{customerName}</span>
                     </span>
                     <span className={`px-2 py-0.5 text-[10px] font-bold uppercase rounded border ${st.cls}`}>
                       {st.label}
@@ -280,7 +287,7 @@ export default function AdminDashboard() {
               const profile = o.customer;
               return (
                 <tr key={o.id} onClick={() => navigate('/admin/orders')} className="hover:bg-gray-50/50 transition-colors group cursor-pointer">
-                  <td className="px-6 py-4 text-sm font-black text-primary-600 group-hover:text-primary-700">{o.id.slice(0, 8)}...</td>
+                  <td className="px-6 py-4 text-sm font-black text-primary-600 group-hover:text-primary-700">{o.order_number || `${o.id.slice(0, 8)}...`}</td>
                   <td className="px-6 py-4 text-sm font-semibold text-gray-700">{profile?.first_name || profile?.email || 'Anónimo'}</td>
                   <td className="px-6 py-4 text-sm font-black text-gray-900">${Number(o.total_amount).toLocaleString()}</td>
                   <td className="px-6 py-4"><span className={`px-2.5 py-1 text-[10px] font-black uppercase tracking-widest rounded-md border ${st.cls}`}>{st.label}</span></td>

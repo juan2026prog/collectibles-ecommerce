@@ -52,7 +52,7 @@ serve(async (req: Request) => {
     // Strictly SELECT order fields (read-only)
     const { data: order, error: orderError } = await supabaseAdmin
       .from("orders")
-      .select("id, order_number, status, payment_status, total_amount, currency, payment_method, customer_id, customer_email, created_at, payment_processed_at")
+      .select("id, order_number, status, payment_status, reconciliation_status, total_amount, currency, payment_method, customer_id, customer_email, created_at, payment_processed_at")
       .eq("id", order_id)
       .maybeSingle();
 
@@ -91,6 +91,34 @@ serve(async (req: Request) => {
       }
     }
 
+    const [{ data: resRows }, { data: payRow }, { data: orderItems }] = await Promise.all([
+      supabaseAdmin
+        .from("stock_reservations")
+        .select("status, reserved_until")
+        .eq("order_id", order_id)
+        .order("reserved_until", { ascending: true }),
+      supabaseAdmin
+        .from("payments")
+        .select("payment_url, status")
+        .eq("order_id", order_id)
+        .in("status", ["pending", "redirected"])
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+      supabaseAdmin
+        .from("order_items")
+        .select("product_id, quantity, unit_price, product_name, product:products(title, image_url)")
+        .eq("order_id", order_id),
+    ]);
+
+    const activeRes = (resRows || []).find((r: any) => r.status === "active");
+    const anyRes = (resRows || [])[0];
+    const isPaid = Boolean(
+      order.payment_processed_at &&
+      ["approved", "paid", "accredited"].includes(String(order.payment_status || "").toLowerCase()) &&
+      !["cancelled", "cancelada", "refunded", "expired"].includes(String(order.status || "").toLowerCase())
+    );
+
     return new Response(JSON.stringify({
       success: true,
       order: {
@@ -98,11 +126,23 @@ serve(async (req: Request) => {
         order_number: order.order_number,
         status: order.status,
         payment_status: order.payment_status,
+        reconciliation_status: order.reconciliation_status || null,
+        payment_processed_at: order.payment_processed_at || null,
         total_amount: order.total_amount,
         currency: order.currency,
         payment_method: order.payment_method,
         created_at: order.created_at,
-        is_paid: order.payment_status === "approved" || ["paid", "confirmed"].includes(order.status)
+        reserved_until: activeRes?.reserved_until || anyRes?.reserved_until || null,
+        reservation_status: activeRes ? "active" : (anyRes?.status || "none"),
+        payment_url: (!isPaid && order.reconciliation_status !== "pending_reconciliation") ? (payRow?.payment_url || null) : null,
+        items: (orderItems || []).map((it: any) => ({
+          product_id: it.product_id,
+          title: it.product?.title || it.product_name || "Coleccionable",
+          quantity: it.quantity,
+          unit_price: it.unit_price,
+          image_url: it.product?.image_url || null,
+        })),
+        is_paid: isPaid,
       }
     }), {
       status: 200,

@@ -1028,8 +1028,11 @@ export default function AdminOrders() {
               <select value={paymentFilter} onChange={e => setPaymentFilter(e.target.value)} className="w-full md:w-48 text-xs font-medium border-emerald-300 bg-emerald-50/50 rounded-xl p-2.5 md:p-2 min-h-[44px] md:min-h-[36px]">
                 <option value="all">Estado Pago: Todos</option>
                 <option value="approved">Aprobado</option>
-                <option value="initiated">Iniciado / Pendiente</option>
+                <option value="in_process">Pendiente en pasarela</option>
+                <option value="manual_verification_required">En verificación / Incidencia</option>
+                <option value="initiated">Iniciado / Sin pagar</option>
                 <option value="rejected">Rechazado</option>
+                <option value="cancelled">Cancelado</option>
                 <option value="expired">Expirado</option>
                 <option value="no_payment_attempt">Sin intento de pago</option>
                 <option value="unknown_legacy">Histórico incompleto</option>
