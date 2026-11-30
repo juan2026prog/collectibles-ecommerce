@@ -72,6 +72,7 @@ export default function MLImportModal({
   const [existingProducts, setExistingProducts] = useState<ExistingProductMatch[]>([]);
   const [fetching, setFetching] = useState(true);
   const [isDataComplete, setIsDataComplete] = useState(false);
+  const [isTruncated, setIsTruncated] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [fetchProgress, setFetchProgress] = useState(0);
   const [fetchPhase, setFetchPhase] = useState('');
@@ -255,7 +256,9 @@ export default function MLImportModal({
       }
 
       if (!controller.signal.aborted) {
-        setIsDataComplete(true);
+        const hitSafetyCap = hasMore && pageGuard >= MAX_PAGES;
+        setIsTruncated(hitSafetyCap);
+        setIsDataComplete(!hitSafetyCap);
         setFetchProgress(100);
       }
     } catch (err: any) {
@@ -548,6 +551,8 @@ export default function MLImportModal({
             <span className="ml-auto text-[10px] font-bold uppercase tracking-wider">
               {fetching ? (
                 <span className="text-amber-600">● Resultados parciales ({fetchProgress}%)</span>
+              ) : isTruncated ? (
+                <span className="text-red-600">● Recuperación incompleta (límite de seguridad alcanzado)</span>
               ) : isDataComplete ? (
                 <span className="text-green-600">● Totales confirmados</span>
               ) : null}

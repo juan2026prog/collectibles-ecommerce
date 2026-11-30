@@ -351,23 +351,55 @@ export function groupMLItems(
     if (ra !== rb) parent.set(rb, ra);
   };
 
-  for (const item of uniqueItems) parent.set(item.id, item.id);
+  const clusterMembers = new Map<string, string[]>();
+  for (const item of uniqueItems) {
+    parent.set(item.id, item.id);
+    clusterMembers.set(item.id, [item.id]);
+  }
 
   const pairReasons = new Map<string, { level: MatchLevel; reason: string }>();
   const pairConflicts = new Map<string, string[]>();
 
   const recordMatch = (aId: string, bId: string, level: MatchLevel, reason: string) => {
-    const idA = identities.get(aId)!;
-    const idB = identities.get(bId)!;
-    const conflict = checkVariantCompatibility(idA, idB);
+    const ra = find(aId);
+    const rb = find(bId);
     const key = [aId, bId].sort().join('::');
-    if (conflict) {
-      const existing = pairConflicts.get(key) || [];
-      if (!existing.includes(conflict)) existing.push(conflict);
-      pairConflicts.set(key, existing);
-      return;
+
+    // Transitive protection: verify every member in cluster(ra) is compatible with every member in cluster(rb)
+    const membersA = clusterMembers.get(ra) || [ra];
+    const membersB = ra === rb ? [] : (clusterMembers.get(rb) || [rb]);
+
+    if (membersB.length > 0) {
+      const conflictsFound: string[] = [];
+      for (const ma of membersA) {
+        for (const mb of membersB) {
+          const c = checkVariantCompatibility(identities.get(ma)!, identities.get(mb)!);
+          if (c && !conflictsFound.includes(c)) conflictsFound.push(c);
+        }
+      }
+      if (conflictsFound.length > 0) {
+        const existing = pairConflicts.get(key) || [];
+        for (const c of conflictsFound) {
+          if (!existing.includes(c)) existing.push(c);
+        }
+        pairConflicts.set(key, existing);
+        return;
+      }
+      union(aId, bId);
+      const newRoot = find(aId);
+      const merged = [...membersA, ...membersB];
+      clusterMembers.set(newRoot, merged);
+      if (newRoot !== ra) clusterMembers.delete(ra);
+      if (newRoot !== rb) clusterMembers.delete(rb);
+    } else {
+      const conflict = checkVariantCompatibility(identities.get(aId)!, identities.get(bId)!);
+      if (conflict) {
+        const existing = pairConflicts.get(key) || [];
+        if (!existing.includes(conflict)) existing.push(conflict);
+        pairConflicts.set(key, existing);
+        return;
+      }
     }
-    union(aId, bId);
     pairReasons.set(key, { level, reason });
   };
 

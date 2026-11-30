@@ -216,4 +216,49 @@ describe('ML Deduplication & Import Status Engine', () => {
     expect(largeGroups).toHaveLength(1100);
     expect(elapsed).toBeLessThan(250);
   });
+
+  it('prevents transitive grouping when A~B and B~C but A is incompatible with C', () => {
+    // A has color blue, B has no color (linked by catalog_product_id), C has color red (linked by GTIN to B)
+    const a = makeItem({
+      id: 'MLU_TR_A',
+      catalog_product_id: 'CAT-TRANS',
+      attributes: [{ id: 'COLOR', value_name: 'Azul' }],
+    });
+    const b = makeItem({
+      id: 'MLU_TR_B',
+      catalog_product_id: 'CAT-TRANS',
+      attributes: [{ id: 'GTIN', value_name: '5010996384119' }],
+    });
+    const c = makeItem({
+      id: 'MLU_TR_C',
+      attributes: [
+        { id: 'GTIN', value_name: '5010996384119' },
+        { id: 'COLOR', value_name: 'Rojo' },
+      ],
+    });
+
+    const groups = groupMLItems([a, b, c]);
+    // A and B may group, but C must NOT merge with {A, B} because A (Azul) != C (Rojo)
+    expect(groups.length).toBeGreaterThanOrEqual(2);
+    const groupWithA = groups.find((g) => g.items.some((i) => i.id === 'MLU_TR_A'))!;
+    expect(groupWithA.items.some((i) => i.id === 'MLU_TR_C')).toBe(false);
+  });
+
+  it('handles 5,000+ listings for "Todos" pagination scale without blocking', () => {
+    const items5k: MLListingItem[] = [];
+    for (let i = 0; i < 5200; i++) {
+      items5k.push(
+        makeItem({
+          id: `MLU_5K_${i}`,
+          seller_custom_field: `SKU-5K-${i % 4000}`,
+          available_quantity: 2,
+        })
+      );
+    }
+    const t0 = performance.now();
+    const groups = groupMLItems(items5k);
+    const elapsed = performance.now() - t0;
+    expect(groups).toHaveLength(4000);
+    expect(elapsed).toBeLessThan(1000);
+  });
 });

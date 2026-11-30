@@ -4,6 +4,7 @@ import { getCorsHeaders, handleOptions } from "../_shared/cors.ts";
 import { verifyAuth } from "./auth-v113.ts";
 import { workerFetch } from "../_shared/workerGuard.ts";
 import { fetchWithWorkerReadBackoff } from "../_shared/workerReadBackoff.ts";
+import { verifySubmittedGroup } from "../_shared/mlDeduplication.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") || "";
 const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
@@ -1213,7 +1214,10 @@ Deno.serve(async (req) => {
             { headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } }
           );
         }
-        const enrichedItems = await fetchItemDetails(mlIds);
+        let enrichedItems = await fetchItemDetails(mlIds);
+        if (profile?.is_vendor && !profile?.is_admin && targetSellerId) {
+          enrichedItems = enrichedItems.filter((it: any) => String(it.seller_id) === String(targetSellerId));
+        }
         return new Response(
           JSON.stringify({ success: true, items: enrichedItems }),
           { headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } }
@@ -1967,6 +1971,24 @@ Deno.serve(async (req) => {
            throw new Error("Acceso denegado sobre este ítem.");
         }
 
+        // Idempotency guard: if this ml_item_id is already linked, do not create a duplicate product
+        const { data: existingLink } = await supabase
+          .from('ml_catalog_links')
+          .select('product_id, variant_id')
+          .eq('ml_item_id', rawItem.ml_item_id)
+          .maybeSingle();
+        if (existingLink?.product_id) {
+          return new Response(
+            JSON.stringify({
+              success: true,
+              already_linked: true,
+              message: "Item already linked to internal product",
+              product_id: existingLink.product_id,
+            }),
+            { headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } }
+          );
+        }
+
         let vendorId = null;
         if (profile?.is_vendor && !profile?.is_admin) {
           vendorId = profile.id;
@@ -2124,6 +2146,24 @@ Deno.serve(async (req) => {
         
         if (profile?.is_vendor && !profile?.is_admin && String(rawItem.seller_id) !== String(targetSellerId)) {
            throw new Error("Acceso denegado sobre este ítem.");
+        }
+
+        // Idempotency guard: if this ml_item_id is already linked, do not create a duplicate product
+        const { data: existingLink } = await supabase
+          .from('ml_catalog_links')
+          .select('product_id, variant_id')
+          .eq('ml_item_id', rawItem.ml_item_id)
+          .maybeSingle();
+        if (existingLink?.product_id) {
+          return new Response(
+            JSON.stringify({
+              success: true,
+              already_linked: true,
+              message: "Item already linked to internal product",
+              product_id: existingLink.product_id,
+            }),
+            { headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } }
+          );
         }
 
         let vendorId = null;
@@ -2309,23 +2349,51 @@ Deno.serve(async (req) => {
 
         if (vvErr) throw new Error(`Failed to create vendor variant: ${vvErr.message}`);
 
-        // Create ML Catalog link
+        // Create ML Catalog link (and link any grouped siblings idempotently)
         const { error: linkErr } = await supabase
           .from('ml_catalog_links')
-          .insert({
+          .upsert({
             product_id: newProd.id,
             variant_id: newVar.id,
             ml_item_id: rawItem.ml_item_id,
             seller_id: rawItem.seller_id,
             vendor_product_id: vendorProd.id,
             vendor_product_variant_id: vendorVar.id,
+            listing_type_ml: rawItem.raw_payload?.catalog_listing ? 'catalog' : 'traditional',
+            catalog_product_id: rawItem.catalog_product_id || null,
+            is_primary: true,
             sync_stock: true,
             sync_price: false,
             last_sync_status: 'synced',
             last_synced_at: new Date().toISOString()
-          });
+          }, { onConflict: 'ml_item_id' });
 
         if (linkErr) throw new Error(`Failed to create ML catalog link: ${linkErr.message}`);
+
+        const groupedSiblings: string[] = Array.isArray(rawItem.raw_payload?.normalized_metadata?.grouped_ml_item_ids)
+          ? rawItem.raw_payload.normalized_metadata.grouped_ml_item_ids.filter((id: string) => id && id !== rawItem.ml_item_id)
+          : [];
+        for (const sibId of groupedSiblings) {
+          await supabase
+            .from('ml_catalog_links')
+            .upsert({
+              product_id: newProd.id,
+              variant_id: newVar.id,
+              ml_item_id: sibId,
+              seller_id: rawItem.seller_id,
+              vendor_product_id: vendorProd.id,
+              vendor_product_variant_id: vendorVar.id,
+              is_primary: false,
+              sync_stock: true,
+              sync_price: false,
+              last_sync_status: 'synced',
+              last_synced_at: new Date().toISOString()
+            }, { onConflict: 'ml_item_id' });
+          await supabase
+            .from('ml_raw_items')
+            .update({ status: 'approved', updated_at: new Date().toISOString() })
+            .eq('ml_item_id', sibId);
+        }
 
         await supabase
           .from('ml_raw_items')
@@ -2413,6 +2481,24 @@ Deno.serve(async (req) => {
         
         if (profile?.is_vendor && !profile?.is_admin && String(rawItem.seller_id) !== String(targetSellerId)) {
            throw new Error("Acceso denegado sobre este ítem.");
+        }
+
+        // Idempotency guard: if this ml_item_id is already linked, do not create a duplicate product
+        const { data: existingLink } = await supabase
+          .from('ml_catalog_links')
+          .select('product_id, variant_id')
+          .eq('ml_item_id', rawItem.ml_item_id)
+          .maybeSingle();
+        if (existingLink?.product_id) {
+          return new Response(
+            JSON.stringify({
+              success: true,
+              already_linked: true,
+              message: "Item already linked to internal product",
+              product_id: existingLink.product_id,
+            }),
+            { headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } }
+          );
         }
 
         const metadata = rawItem.raw_payload.normalized_metadata || {};
@@ -2966,8 +3052,20 @@ Deno.serve(async (req) => {
               continue;
             }
 
-            // 2. Stage each ML item into ml_raw_items (ensures FK for ml_catalog_links & fresh metadata)
-            const stagedItems: any[] = [];
+            // 1b. Verify ownership of linked_product_id if supplied by frontend
+            if (resolvedProductId && targetVendorId) {
+              const { data: ownedOrPublic } = await supabase
+                .from('products')
+                .select('id, vendor_id')
+                .eq('id', resolvedProductId)
+                .maybeSingle();
+              if (!ownedOrPublic || (ownedOrPublic.vendor_id && ownedOrPublic.vendor_id !== targetVendorId)) {
+                throw new Error('Acceso denegado: el producto destino pertenece a otro vendedor.');
+              }
+            }
+
+            // 2. Fetch all ML items first and verify deterministic group compatibility on backend
+            const fetchedItems: any[] = [];
             for (const mlId of mlIds) {
               let res = await customFetch(`https://api.mercadolibre.com/items/${mlId}`, { headers });
               if (res.status === 401) res = await customFetch(`https://api.mercadolibre.com/items/${mlId}`);
@@ -2979,7 +3077,27 @@ Deno.serve(async (req) => {
               if (profile?.is_vendor && !profile?.is_admin && itemSellerId !== String(targetSellerId)) {
                 throw new Error(`Acceso denegado: la publicación ${mlId} pertenece a otro vendedor.`);
               }
+              fetchedItems.push(item);
+            }
 
+            if (fetchedItems.length > 1) {
+              const verification = verifySubmittedGroup(fetchedItems);
+              if (!verification.valid) {
+                groupResults.push({
+                  primary_ml_id: grp.primary_ml_id,
+                  ml_item_ids: mlIds,
+                  status: 'conflict',
+                  error: `Agrupación rechazada por el servidor: ${verification.conflictReasons.join('; ')}`,
+                });
+                continue;
+              }
+            }
+
+            // 2b. Stage each verified ML item into ml_raw_items
+            const stagedItems: any[] = [];
+            for (const item of fetchedItems) {
+              const mlId = item.id;
+              const itemSellerId = String(item.seller_id || '');
               const { sku: sellerSku } = extractRealSkuFromML(item);
               const catalogProductId = item.catalog_product_id || null;
               const cleanTitleText = cleanTitle(item.title || '');
@@ -3063,6 +3181,9 @@ Deno.serve(async (req) => {
                     seller_id: st.safeSellerId,
                     vendor_product_id: resolvedVendorProductId,
                     vendor_product_variant_id: resolvedVendorVariantId,
+                    listing_type_ml: st.item.catalog_listing ? 'catalog' : 'traditional',
+                    catalog_product_id: st.item.catalog_product_id || null,
+                    is_primary: st.mlId === grp.primary_ml_id,
                     sync_stock: true,
                     sync_price: false,
                     last_sync_status: 'synced',

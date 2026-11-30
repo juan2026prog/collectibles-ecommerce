@@ -96,6 +96,14 @@ async function enqueueSiblingMlStockSync(
     if (!siblings?.length) return;
 
     for (const sib of siblings) {
+      // Cancel any stale pending sync_stock items for this sibling so older events cannot overwrite newer stock
+      await supabase
+        .from('ml_sync_queue')
+        .update({ status: 'completed', last_error: 'superseded_by_newer_stock_event', processed_at: new Date().toISOString() })
+        .eq('ml_item_id', sib.ml_item_id)
+        .eq('action', 'sync_stock')
+        .eq('status', 'pending');
+
       await supabase.from('ml_sync_queue').insert({
         product_id: sib.product_id,
         variant_id: sib.variant_id,
@@ -105,6 +113,7 @@ async function enqueueSiblingMlStockSync(
         payload: {
           inventory_count: Math.max(0, params.newStock),
           source_ml_item_id: params.sourceMlItemId,
+          enqueued_at: new Date().toISOString(),
         },
         status: 'pending',
         retry_count: 0,
@@ -442,8 +451,15 @@ async function processEvent(supabase: any, eventId: string, fetchFn: typeof fetc
             .eq('id', link.vendor_product_id);
         }
         
-        // Sync bidirectional stock from ML
+        // Sync bidirectional stock from ML (only enqueue siblings if stock actually changed)
+        let stockChanged = false;
         if (link.vendor_product_variant_id) {
+           const { data: currVV } = await supabase
+             .from('vendor_product_variants')
+             .select('inventory_count')
+             .eq('id', link.vendor_product_variant_id)
+             .maybeSingle();
+           stockChanged = currVV ? currVV.inventory_count !== newMlStock : true;
            const { error: vvErr } = await supabase
              .from('vendor_product_variants')
              .update({ 
@@ -458,6 +474,12 @@ async function processEvent(supabase: any, eventId: string, fetchFn: typeof fetc
              console.log(`[Webhook Process] Successfully updated vendor product variant ${link.vendor_product_variant_id} stock to ${mlItem.available_quantity}`);
            }
         } else if (link.variant_id) {
+           const { data: currPV } = await supabase
+             .from('product_variants')
+             .select('inventory_count')
+             .eq('id', link.variant_id)
+             .maybeSingle();
+           stockChanged = currPV ? currPV.inventory_count !== newMlStock : true;
            await supabase
              .from('product_variants')
              .update({
@@ -468,13 +490,15 @@ async function processEvent(supabase: any, eventId: string, fetchFn: typeof fetc
              .eq('id', link.variant_id);
         }
 
-        await enqueueSiblingMlStockSync(supabase, {
-          sourceMlItemId: mlItemId,
-          sellerId,
-          variantId: link.variant_id || null,
-          vendorProductVariantId: link.vendor_product_variant_id || null,
-          newStock: newMlStock,
-        });
+        if (stockChanged) {
+          await enqueueSiblingMlStockSync(supabase, {
+            sourceMlItemId: mlItemId,
+            sellerId,
+            variantId: link.variant_id || null,
+            vendorProductVariantId: link.vendor_product_variant_id || null,
+            newStock: newMlStock,
+          });
+        }
       }
 
       // Log success audit
