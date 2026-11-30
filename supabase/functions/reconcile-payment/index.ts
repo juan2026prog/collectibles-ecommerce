@@ -3,7 +3,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { getCorsHeaders, handleOptions } from "../_shared/cors.ts";
 import { verifyOptionalAuth } from "../_shared/auth.ts";
 import { getHandyProviderConfig } from "../_shared/handy.ts";
-import { finalizeOrderIfNeeded } from "../_shared/order-payments.ts";
+import { finalizeOrderIfNeeded, triggerPostPaymentActions } from "../_shared/order-payments.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -60,154 +60,75 @@ Deno.serve(async (req: Request) => {
     const nowStr = new Date().toISOString();
     const provider = String(order.payment_provider || order.payment_method || "").toLowerCase().trim();
 
-    if (action === "confirm_verified_payment") {
+    // Explicit Atomic Admin Reconciliation Actions (all executed inside a single PostgreSQL transaction)
+    if (["confirm_verified_payment", "confirm_unpaid_unlock", "confirm_cancelled"].includes(action)) {
       const cleanEvidence = String(evidence_ref || "").trim();
+      const cleanReason = String(reason || "").trim();
+
       if (cleanEvidence.length < 4) {
-        throw new Error("Se requiere una referencia de evidencia financiera válida (mínimo 4 caracteres) para confirmar un pago.");
+        throw new Error("Se requiere una referencia de evidencia financiera verificable (mínimo 4 caracteres).");
       }
-      // Prevent reusing the same financial transaction reference across two different orders
-      const { data: reusedTx } = await supabaseAdmin
-        .from("payment_events")
-        .select("order_id")
-        .eq("provider", provider || "unknown")
-        .eq("provider_event_id", cleanEvidence)
-        .neq("order_id", order.id)
-        .limit(1)
-        .maybeSingle();
-
-      if (reusedTx) {
-        throw new Error(`La referencia financiera '${cleanEvidence}' ya fue utilizada en otra orden (${reusedTx.order_id}).`);
+      if (cleanReason.length < 4) {
+        throw new Error("Se requiere un motivo de conciliación (mínimo 4 caracteres).");
       }
 
-      const paidOrder = await finalizeOrderIfNeeded(
-        supabaseAdmin,
-        SUPABASE_URL,
-        SUPABASE_SERVICE_ROLE_KEY,
-        order.id,
-        cleanEvidence
-      );
-      await supabaseAdmin.from("payment_events").insert({
-        order_id: order.id,
-        provider: provider || "unknown",
-        event_type: "admin_reconciliation_confirmed",
-        normalized_status: "approved",
-        provider_status: "admin_verified",
-        provider_event_id: cleanEvidence,
-        source: "reconciliation",
-        payload_sanitized: {
-          admin_id: user.id,
-          previous_status: order.payment_status,
-          new_status: "approved",
-          evidence_ref: cleanEvidence,
-          reason: reason || "Confirmación administrativa con evidencia",
-        },
-        processing_result: `Pago confirmado por admin (${user.id}) con evidencia: ${cleanEvidence}`,
-        occurred_at: nowStr,
+      const { data: rpcResult, error: rpcErr } = await supabaseAdmin.rpc("admin_reconcile_payment_atomic", {
+        p_order_id: order.id,
+        p_action: action,
+        p_evidence_ref: cleanEvidence,
+        p_reason: cleanReason,
+        p_admin_id: user.id,
       });
-      return new Response(JSON.stringify({
-        success: true,
-        order_id: order.id,
-        normalized_status: "approved",
-        order: paidOrder,
-      }), {
-        headers: { ...getCorsHeaders(req), "Content-Type": "application/json" },
-      });
-    }
 
-    if (action === "confirm_unpaid_unlock") {
-      if (order.payment_processed_at && ["approved", "paid", "accredited"].includes(String(order.payment_status || "").toLowerCase())) {
-        throw new Error("No se puede desbloquear como impaga una orden que ya tiene pago confirmado.");
+      if (rpcErr || !rpcResult?.success) {
+        throw new Error(rpcErr?.message || "No se pudo ejecutar la conciliación atómica.");
       }
-      await supabaseAdmin
-        .from("orders")
-        .update({
-          payment_status: "not_started",
-          reconciliation_status: "reconciled_unpaid",
-          last_reconciled_at: nowStr,
-          updated_at: nowStr,
-        })
-        .eq("id", order.id);
 
-      await supabaseAdmin
-        .from("payments")
-        .update({ status: "cancelled", updated_at: nowStr })
-        .eq("order_id", order.id)
-        .in("status", ["pending", "redirected"]);
+      if (action === "confirm_verified_payment" && !rpcResult.already_confirmed) {
+        // Update suborders & trigger post-payment outbox jobs ONLY after atomic DB confirmation succeeded
+        const { data: paidOrder, error: fetchPaidErr } = await supabaseAdmin
+          .from("orders")
+          .select("*")
+          .eq("id", order.id)
+          .single();
+        if (fetchPaidErr || !paidOrder) {
+          throw new Error(fetchPaidErr?.message || "No se pudo recuperar la orden confirmada.");
+        }
 
-      await supabaseAdmin.from("payment_events").insert({
-        order_id: order.id,
-        provider: provider || "unknown",
-        event_type: "admin_reconciliation_unpaid_unlock",
-        normalized_status: "not_started",
-        provider_status: "reconciled_unpaid",
-        provider_event_id: `admin-unlock-${order.id}-${Date.now()}`,
-        source: "reconciliation",
-        payload_sanitized: {
-          admin_id: user.id,
-          previous_status: order.payment_status,
-          new_status: "not_started",
-          evidence_ref: evidence_ref || null,
-          reason: reason || "Verificado sin cobro en pasarela; habilitado para reintento/cambio de método",
-        },
-        processing_result: `Admin (${user.id}) verificó ausencia de cobro y habilitó reanudación segura.`,
-        occurred_at: nowStr,
-      });
+        const { data: suborders, error: subErr } = await supabaseAdmin
+          .from("order_suborders")
+          .select("*")
+          .eq("parent_order_id", order.id);
+        if (subErr) throw subErr;
 
-      return new Response(JSON.stringify({
-        success: true,
-        order_id: order.id,
-        normalized_status: "not_started",
-        reconciliation_status: "reconciled_unpaid",
-      }), {
-        headers: { ...getCorsHeaders(req), "Content-Type": "application/json" },
-      });
-    }
+        if (suborders && suborders.length > 0) {
+          for (const sub of suborders) {
+            const vendorNetAmount = Number(sub.product_subtotal) + Number(sub.shipping_cost) - Number(sub.marketplace_fee);
+            const { error: subUpdErr } = await supabaseAdmin
+              .from("order_suborders")
+              .update({
+                status: "confirmed",
+                vendor_net_amount: vendorNetAmount,
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", sub.id);
+            if (subUpdErr) throw subUpdErr;
+          }
+        }
 
-    if (action === "confirm_cancelled") {
-      if (order.payment_processed_at && ["approved", "paid", "accredited"].includes(String(order.payment_status || "").toLowerCase())) {
-        throw new Error("No se puede cancelar como impaga una orden con pago confirmado.");
+        await triggerPostPaymentActions(supabaseAdmin, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, order.id);
+
+        return new Response(JSON.stringify({
+          success: true,
+          order_id: order.id,
+          normalized_status: "approved",
+          order: paidOrder,
+        }), {
+          headers: { ...getCorsHeaders(req), "Content-Type": "application/json" },
+        });
       }
-      await supabaseAdmin
-        .from("orders")
-        .update({
-          status: "cancelled",
-          payment_status: "cancelled",
-          reconciliation_status: "reconciled_cancelled",
-          last_reconciled_at: nowStr,
-          updated_at: nowStr,
-        })
-        .eq("id", order.id);
 
-      await supabaseAdmin
-        .from("stock_reservations")
-        .update({ status: "released", updated_at: nowStr })
-        .eq("order_id", order.id)
-        .eq("status", "active");
-
-      await supabaseAdmin.from("payment_events").insert({
-        order_id: order.id,
-        provider: provider || "unknown",
-        event_type: "admin_reconciliation_cancelled",
-        normalized_status: "cancelled",
-        provider_status: "admin_cancelled",
-        provider_event_id: `admin-cancel-${order.id}-${Date.now()}`,
-        source: "reconciliation",
-        payload_sanitized: {
-          admin_id: user.id,
-          previous_status: order.payment_status,
-          new_status: "cancelled",
-          evidence_ref: evidence_ref || null,
-          reason: reason || "Cancelación verificada por administrador",
-        },
-        processing_result: `Orden cancelada por admin (${user.id}); reserva liberada.`,
-        occurred_at: nowStr,
-      });
-
-      return new Response(JSON.stringify({
-        success: true,
-        order_id: order.id,
-        normalized_status: "cancelled",
-      }), {
+      return new Response(JSON.stringify(rpcResult), {
         headers: { ...getCorsHeaders(req), "Content-Type": "application/json" },
       });
     }

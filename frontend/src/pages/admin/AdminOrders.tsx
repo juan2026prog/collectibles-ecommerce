@@ -218,22 +218,20 @@ export default function AdminOrders() {
     orderId: string,
     action: 'confirm_verified_payment' | 'confirm_unpaid_unlock' | 'confirm_cancelled'
   ) {
-    let evidenceRef: string | undefined;
-    let reason: string | undefined;
-    if (action === 'confirm_verified_payment') {
-      const refInput = window.prompt('Ingresá el ID de transacción o comprobante verificado en la pasarela:');
-      if (!refInput || !refInput.trim()) return;
-      evidenceRef = refInput.trim();
-      reason = window.prompt('Observación / motivo de conciliación (opcional):') || undefined;
-    } else if (action === 'confirm_unpaid_unlock') {
-      const ok = window.confirm('¿Confirmás que verificaste en la pasarela que NO hubo cobro y querés habilitar al cliente para retomar o cambiar de método?');
-      if (!ok) return;
-      reason = window.prompt('Observación de auditoría (opcional):') || 'Verificado sin cobro en pasarela';
-    } else {
-      const ok = window.confirm('¿Confirmás la cancelación de esta orden impaga y la liberación de reserva?');
-      if (!ok) return;
-      reason = window.prompt('Motivo de cancelación (opcional):') || 'Cancelación administrativa';
-    }
+    const promptTitle =
+      action === 'confirm_verified_payment'
+        ? 'Ingresá el ID de transacción o comprobante verificado en la pasarela (mín. 4 caracteres):'
+        : action === 'confirm_unpaid_unlock'
+          ? 'Ingresá la referencia de verificación en el portal de la pasarela (mín. 4 caracteres):'
+          : 'Ingresá la referencia de verificación de cancelación (mín. 4 caracteres):';
+
+    const refInput = window.prompt(promptTitle);
+    if (!refInput || refInput.trim().length < 4) return;
+    const evidenceRef = refInput.trim();
+
+    const reasonInput = window.prompt('Ingresá el motivo / observación de auditoría (mín. 4 caracteres):');
+    if (!reasonInput || reasonInput.trim().length < 4) return;
+    const reason = reasonInput.trim();
 
     setIsReconciling(true);
     try {
