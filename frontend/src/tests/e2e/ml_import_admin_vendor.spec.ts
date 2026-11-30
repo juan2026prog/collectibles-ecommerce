@@ -194,10 +194,27 @@ test.describe('ML Bulk Import, Deduplication & Multivendor E2E (Staging)', () =>
     await statusSelect.selectOption('requires_review');
     await expect(page.locator('text=Funko Pop Batman 01 Chase')).toBeVisible();
 
-    // Reset filter and test 200 unique products
+    // Reset filter and test 200 unique products + selection persistence across pages + 500 + Todos + import
     await statusSelect.selectOption('all');
     await cantSelect.selectOption('200');
     await expect(page.locator('text=Productos únicos: 200')).toBeVisible({ timeout: 15000 });
+
+    // Select Doctor Doom on Page 1, navigate to Page 2, then back to Page 1 and verify selection persists
+    const firstCheckbox = page.locator('.fixed tbody tr').first().locator('input[type="checkbox"]');
+    await firstCheckbox.check();
+    await expect(page.locator('text=1 productos únicos seleccionados (2 publicaciones)')).toBeVisible();
+    await page.getByRole('button', { name: 'Siguiente' }).click();
+    await expect(page.locator('text=Página 2 / 4')).toBeVisible();
+    await page.getByRole('button', { name: 'Anterior' }).click();
+    await expect(firstCheckbox).toBeChecked();
+
+    // Test 500 unique products
+    await cantSelect.selectOption('500');
+    await expect(page.locator('text=Productos únicos: 500')).toBeVisible({ timeout: 15000 });
+
+    // Test Todos (-1) recovering > 1000 listings
+    await cantSelect.selectOption('-1');
+    await expect(page.locator('text=Totales confirmados')).toBeVisible({ timeout: 20000 });
 
     await page.screenshot({
       path: 'C:/Users/juanm/.gemini/antigravity/brain/4c81a744-56f6-4b3d-b949-041ef8fc01e0/scratch/ml_admin_modal.png',

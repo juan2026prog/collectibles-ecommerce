@@ -2063,8 +2063,19 @@ Deno.serve(async (req) => {
             })
             .select()
             .single();
-          if (vpErr) throw new Error(`Failed to create vendor product: ${vpErr.message}`);
-          vendorProd = insertedVP;
+          if (vpErr) {
+            // Concurrency-safe fallback if a sibling publication inserted vendor_products simultaneously
+            if (vpErr.code === '23505') {
+              let retryQ = supabase.from('vendor_products').select('*');
+              retryQ = vendorId === null ? retryQ.is('vendor_id', null) : retryQ.eq('vendor_id', vendorId);
+              const { data: raceVP } = await retryQ.eq('product_id', product_id).single();
+              vendorProd = raceVP;
+            } else {
+              throw new Error(`Failed to create vendor product: ${vpErr.message}`);
+            }
+          } else {
+            vendorProd = insertedVP;
+          }
         }
 
         const { data: vendorVar, error: vvErr } = await supabase
