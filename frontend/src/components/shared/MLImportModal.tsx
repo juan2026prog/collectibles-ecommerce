@@ -93,7 +93,7 @@ export default function MLImportModal({
   const [selectedGroupIds, setSelectedGroupIds] = useState<Set<string>>(new Set());
   const [expandedGroupIds, setExpandedGroupIds] = useState<Set<string>>(new Set());
   const [visualPage, setVisualPage] = useState(1);
-  const [includeConflicts, setIncludeConflicts] = useState(false);
+  const [includeConflicts, setIncludeConflicts] = useState(true);
   const [manualChoices, setManualChoices] = useState<Record<string, string>>({});
   const [reviewOpen, setReviewOpen] = useState<string | null>(null);
   const [reviewChoice, setReviewChoice] = useState('');
@@ -152,7 +152,6 @@ export default function MLImportModal({
     setSelectedGroupIds(new Set());
     setCategoryOverrides({});
     setManualChoices({});
-    setIncludeConflicts(false);
     setReviewOpen(null);
     setReviewChoice('');
     setVisualPage(1);
@@ -404,8 +403,8 @@ export default function MLImportModal({
 
   const scanReady = !fetching && !fetchError && !isTruncated && isDataComplete;
   const normallySelectable = (g: MLProductGroup) => Boolean(manualChoiceFor(g)) || (g.conflictReasons.length === 0 && (g.importStatus === 'not_imported' || g.importStatus === 'partial_link'));
-  const canSelect = (g: MLProductGroup) => scanReady && (normallySelectable(g) || (includeConflicts && Boolean(defaultConflictChoice(g))));
-  const bulkCandidates = scanReady ? filteredGroups.filter(g => normallySelectable(g) || Boolean(defaultConflictChoice(g))) : [];
+  const canSelect = (g: MLProductGroup) => scanReady && !loading && (normallySelectable(g) || (includeConflicts && Boolean(defaultConflictChoice(g))));
+  const bulkCandidates = scanReady && !loading ? filteredGroups.filter(g => normallySelectable(g) || Boolean(defaultConflictChoice(g))) : [];
   const bulkConflictCount = bulkCandidates.filter(g => requiresReview(g)).length;
   const selectAllIncludingConflicts = () => {
     if (!scanReady || loading) return;
@@ -765,6 +764,8 @@ export default function MLImportModal({
                           <input
                             type="checkbox"
                             disabled={isDisabled}
+                            aria-label={`Seleccionar ${group.primaryItem.title}`}
+                            title={isDisabled ? (!scanReady ? 'Esperando recuperación completa de Mercado Libre' : loading ? 'Importación en curso' : group.importStatus === 'imported' ? 'Ya importado' : requiresReview(group) && !includeConflicts ? 'Activá incluir posibles duplicados y conflictos' : 'No hay una publicación nueva disponible para esta selección') : 'Seleccionar para importar'}
                             checked={isSelected}
                             onChange={() => toggleGroupSelect(group)}
                             className="rounded border-gray-300 text-blue-600 w-4 h-4 cursor-pointer disabled:cursor-not-allowed"
@@ -902,6 +903,8 @@ export default function MLImportModal({
                               <AlertTriangle className="w-3 h-3" /> Revisar / importar igual
                             </button>
                           ) : renderImportStatusBadge(group.importStatus)}
+                          {requiresReview(group) && !manualChoiceFor(group) && canSelect(group) && <p className="text-[10px] text-amber-700 mt-1">Podés marcar la casilla directamente.</p>}
+                          {requiresReview(group) && !canSelect(group) && scanReady && !loading && <p className="text-[10px] text-gray-600 mt-1">{!includeConflicts ? 'Activá incluir posibles duplicados y conflictos.' : 'No hay una publicación nueva sin vínculo disponible.'}</p>}
                         </td>
                       </tr>
 
