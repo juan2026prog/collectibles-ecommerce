@@ -75,6 +75,8 @@ export default function MLImportModal({
   const [isDataComplete, setIsDataComplete] = useState(false);
   const [isTruncated, setIsTruncated] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [scanIssue, setScanIssue] = useState<string | null>(null);
+  const [unavailableCount, setUnavailableCount] = useState(0);
   const [fetchProgress, setFetchProgress] = useState(0);
   const [fetchPhase, setFetchPhase] = useState('');
   const [totalAvailableOnMl, setTotalAvailableOnMl] = useState<number | null>(null);
@@ -107,7 +109,7 @@ export default function MLImportModal({
     return () => {
       abortControllerRef.current?.abort();
     };
-  }, [limit, itemStatus, orderBy, sellerId]);
+  }, [itemStatus, orderBy, sellerId]);
 
   function getSuggestedCategory(title: string) {
     const t = title.toLowerCase();
@@ -132,6 +134,10 @@ export default function MLImportModal({
 
     setFetching(true);
     setIsDataComplete(false);
+    setIsTruncated(false);
+    setScanIssue(null);
+    setUnavailableCount(0);
+    setTotalAvailableOnMl(null);
     setFetchError(null);
     setFetchProgress(0);
     setFetchPhase('Consultando publicaciones en Mercado Libre...');
@@ -147,11 +153,13 @@ export default function MLImportModal({
       const accumulatedLinks: ExistingLinkInfo[] = [];
       const accumulatedProducts: ExistingProductMatch[] = [];
       const seenMlIds = new Set<string>();
+      const unavailableIds = new Set<string>();
+      let paginationIssue: string | null = null;
 
       let scrollId: string | null = null;
       let offset = 0;
       let hasMore = true;
-      let useScan = limit === -1;
+      let useScan = false;
       let pageGuard = 0;
       let expectedTotal = 0;
       const MAX_PAGES = 250;
@@ -167,14 +175,26 @@ export default function MLImportModal({
             offset,
             scroll_id: scrollId,
             use_scan: useScan,
-            page_size: limit === -1 ? 100 : Math.min(100, Math.max(50, limit)),
+            page_size: useScan ? 100 : 50,
             ...(sellerId ? { seller_id: sellerId } : {}),
           },
           controller.signal
         );
 
-        const pageIds: string[] = (pageData.item_ids || []).filter((id: string) => !seenMlIds.has(id));
-        pageIds.forEach((id) => seenMlIds.add(id));
+        // For large accounts start a new scan before processing the first offset page.
+        // Never mix a partially consumed offset stream with a fresh scroll stream.
+        if (!useScan && offset === 0 && pageData.total >= 950) {
+          useScan = true;
+          scrollId = null;
+          continue;
+        }
+        const responseIds: string[] = Array.isArray(pageData.item_ids) ? pageData.item_ids : [];
+        const pageIds = Array.from(new Set(responseIds)).filter(id => !seenMlIds.has(id));
+        if (responseIds.length > 0 && pageIds.length === 0) {
+          paginationIssue = 'Mercado Libre repitió una página sin avanzar.';
+          break;
+        }
+        pageIds.forEach(id => seenMlIds.add(id));
 
         if (typeof pageData.total === 'number') {
           expectedTotal = Math.max(expectedTotal, pageData.total);
@@ -188,16 +208,26 @@ export default function MLImportModal({
           for (let i = 0; i < pageIds.length; i += 50) {
             if (controller.signal.aborted) break;
             const chunk = pageIds.slice(i, i + 50);
-            const detailData = await callSyncEdge(
-              {
-                action: 'get_item_details',
-                ml_ids: chunk,
+            const byId = new Map<string, MLListingItem>();
+            let remaining = chunk;
+            // Retry transient misses independently of the rest of the account.
+            for (let attempt = 0; attempt < 3 && remaining.length; attempt++) {
+              const detailData = await callSyncEdge({
+                action: 'get_item_details', ml_ids: remaining,
                 ...(sellerId ? { seller_id: sellerId } : {}),
-              },
-              controller.signal
-            );
-            const fetchedChunk: MLListingItem[] = detailData.items || [];
+              }, controller.signal);
+              const requested = new Set(remaining);
+              for (const item of (detailData.items || []) as MLListingItem[]) {
+                if (item?.id && requested.has(item.id) && typeof item.title === 'string') byId.set(item.id, item);
+              }
+              for (const id of detailData.unavailable_ids || []) {
+                if (requested.has(id) && !byId.has(id)) unavailableIds.add(id);
+              }
+              remaining = remaining.filter(id => !byId.has(id) && !unavailableIds.has(id));
+            }
+            const fetchedChunk = chunk.flatMap(id => byId.has(id) ? [byId.get(id)!] : []);
             accumulatedItems.push(...fetchedChunk);
+            setUnavailableCount(unavailableIds.size);
 
             // Check import status scoped to current org/vendor
             const skus: string[] = [];
@@ -239,7 +269,7 @@ export default function MLImportModal({
             setExistingLinks([...accumulatedLinks]);
             setExistingProducts([...accumulatedProducts]);
 
-            const totalTarget = limit === -1 ? (pageData.total || accumulatedItems.length) : limit;
+            const totalTarget = expectedTotal || accumulatedItems.length;
             if (totalTarget > 0) {
               setFetchProgress(Math.min(99, Math.round((accumulatedItems.length / totalTarget) * 100)));
             }
@@ -249,16 +279,31 @@ export default function MLImportModal({
         // Complete the account scan before limiting the display. Otherwise a sibling
         // on a later page can be offered as a separate product.
         hasMore = Boolean(pageData.has_more);
+        if (pageData.pagination_incomplete) {
+          paginationIssue = 'Mercado Libre no devolvió el cursor necesario para continuar.';
+          break;
+        }
         scrollId = pageData.scroll_id || null;
-        offset = pageData.next_offset || offset + (pageData.item_ids?.length || 0);
-        useScan = Boolean(pageData.used_scan) || offset >= 950;
+        offset = pageData.next_offset || offset + responseIds.length;
+        useScan = Boolean(pageData.used_scan);
+        if (!useScan && hasMore && offset >= 950) {
+          paginationIssue = 'El total de publicaciones cambió durante la consulta. Reintentá la carga.';
+          break;
+        }
       }
 
       if (!controller.signal.aborted) {
-        const hitSafetyCap = (hasMore && pageGuard >= MAX_PAGES) || seenMlIds.size < expectedTotal || new Set(accumulatedItems.map((item) => item.id)).size < seenMlIds.size;
-        setIsTruncated(hitSafetyCap);
-        setIsDataComplete(!hitSafetyCap);
-        setFetchProgress(100);
+        const recoveredIds = new Set(accumulatedItems.map(item => item.id));
+        const missing = [...seenMlIds].filter(id => !recoveredIds.has(id) && !unavailableIds.has(id));
+        // A successful terminal page is authoritative; the advertised total is only a hint.
+        // An unresolved detail or stalled cursor still prevents unsafe bulk import.
+        const issue = paginationIssue || (hasMore && pageGuard >= MAX_PAGES ? 'Se alcanzó el límite de páginas.' : null)
+          || (missing.length ? `No se pudieron recuperar ${missing.length} publicaciones (${missing.slice(0, 3).join(', ')}). Reintentá la carga.` : null);
+        setScanIssue(issue);
+        setIsTruncated(Boolean(issue));
+        setIsDataComplete(!issue);
+        if (!issue) setTotalAvailableOnMl(seenMlIds.size);
+        setFetchProgress(issue ? Math.min(99, Math.round(recoveredIds.size / Math.max(1, expectedTotal, seenMlIds.size) * 100)) : 100);
       }
     } catch (err: any) {
       if (err?.name === 'AbortError') return;
@@ -466,7 +511,7 @@ export default function MLImportModal({
               <span className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Cant:</span>
               <select
                 value={limit}
-                onChange={(e) => setLimit(Number(e.target.value))}
+                onChange={(e) => { setLimit(Number(e.target.value)); setVisualPage(1); setSelectedGroupIds(new Set()); }}
                 className="text-xs font-bold bg-white border border-blue-200 text-blue-600 rounded-md px-2 py-1.5 outline-none shadow-sm"
               >
                 <option value={20}>20 productos</option>
@@ -527,7 +572,8 @@ export default function MLImportModal({
           <div className="flex flex-wrap items-center gap-2 mt-3 pt-3 border-t border-blue-100/80 text-[11px]">
             <span className="px-2 py-0.5 rounded bg-white border border-gray-200 font-bold text-gray-700">
               Publicaciones: {summaryStats.rawListings}
-              {totalAvailableOnMl !== null && limit === -1 ? ` / ${totalAvailableOnMl}` : ''}
+              {totalAvailableOnMl !== null ? ` / ${totalAvailableOnMl}` : ''}
+              {unavailableCount > 0 ? ` · ${unavailableCount} no disponibles` : ''}
             </span>
             <span className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 font-bold text-blue-800">
               Productos únicos: {filteredGroups.length}
@@ -557,7 +603,7 @@ export default function MLImportModal({
               {fetching ? (
                 <span className="text-amber-600">● Resultados parciales ({fetchProgress}%)</span>
               ) : isTruncated ? (
-                <span className="text-red-600">● Recuperación incompleta (no se permite importar hasta verificar todas las publicaciones)</span>
+                <span className="text-red-600">● Recuperación incompleta <button type="button" onClick={fetchMLItems} className="underline ml-2">Reintentar</button></span>
               ) : isDataComplete ? (
                 <span className="text-green-600">● Totales confirmados</span>
               ) : null}
@@ -567,10 +613,11 @@ export default function MLImportModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-0 bg-white">
+          {scanIssue && !fetching && <div className="m-3 p-2 bg-amber-50 border border-amber-200 rounded text-xs text-amber-800">{scanIssue} <button type="button" className="font-bold underline" onClick={fetchMLItems}>Reintentar recuperación</button></div>}
           {fetchError && (
             <div className="m-4 p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{fetchError}</span>
+              <span>{fetchError}</span><button type="button" className="ml-auto font-bold underline" onClick={fetchMLItems}>Reintentar</button>
             </div>
           )}
 
