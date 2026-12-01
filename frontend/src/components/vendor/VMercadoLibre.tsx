@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { useToast } from '../../components/admin/Toast';
 import MLImportModal, { SelectedImportGroup } from '../shared/MLImportModal';
-import { getMLLink, getMLCurationState, getMLCategoryId, ML_CURATION_LABELS, ML_CURATION_COLORS, canCurateMLItem, matchesMLCategoryFilter } from '../../lib/ml/mlCurationState';
+import { getMLLink, getMLCurationState, getMLCategoryId, ML_CURATION_LABELS, ML_CURATION_COLORS, canCurateMLItem, matchesMLCategoryFilter, loadMLDirectProducts } from '../../lib/ml/mlCurationState';
 
 // Client-side cache to survive React unmounts when switching tabs
 let cachedAccount: any = null;
@@ -356,8 +356,9 @@ export default function VMercadoLibre() {
         all.push(...(data || []));
         if (!data || data.length < pageSize) break;
       }
-      setItems(all);
-      cachedItems = all;
+      const enriched = await loadMLDirectProducts(supabase, all, [{seller_id: account.seller_id, vendor_id: account.vendor_id}]);
+      setItems(enriched);
+      cachedItems = enriched;
       setSelectedItemIds([]);
     } catch (err: any) {
       toast.error('Error al cargar items de catálogo: ' + err.message);
@@ -1166,6 +1167,7 @@ export default function VMercadoLibre() {
                           </td>
                           <td className="p-4 text-center">
                              <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${ML_CURATION_COLORS[state]}`}>{ML_CURATION_LABELS[state]}</span>
+                             {item.ml_direct_product && <span className="block text-[10px] text-amber-700">Sin vínculo de sincronización</span>}
                              <span className="block mt-1 text-[10px] text-purple-700">{categoryId ? categories.find(c => c.id === categoryId)?.name || 'Categoría asignada (nombre no disponible)' : 'Sin categoría registrada'}</span>
                           </td>
                           <td className="p-4 text-right text-[15px] font-black tracking-tighter">${Math.round(item.price)}</td>
