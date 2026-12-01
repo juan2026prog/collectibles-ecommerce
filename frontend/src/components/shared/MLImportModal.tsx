@@ -212,10 +212,17 @@ export default function MLImportModal({
             let remaining = chunk;
             // Retry transient misses independently of the rest of the account.
             for (let attempt = 0; attempt < 3 && remaining.length; attempt++) {
-              const detailData = await callSyncEdge({
-                action: 'get_item_details', ml_ids: remaining,
-                ...(sellerId ? { seller_id: sellerId } : {}),
-              }, controller.signal);
+              let detailData;
+              try {
+                detailData = await callSyncEdge({
+                  action: 'get_item_details', ml_ids: remaining,
+                  ...(sellerId ? { seller_id: sellerId } : {}),
+                }, controller.signal);
+              } catch (error: any) {
+                if (controller.signal.aborted) throw error;
+                if (attempt === 2) break;
+                continue;
+              }
               const requested = new Set(remaining);
               for (const item of (detailData.items || []) as MLListingItem[]) {
                 if (item?.id && requested.has(item.id) && typeof item.title === 'string') byId.set(item.id, item);
