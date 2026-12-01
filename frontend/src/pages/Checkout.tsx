@@ -567,38 +567,49 @@ export default function Checkout() {
   const handoffRef = useRef<CheckoutHandoff | null>(initialHandoff);
   const [paymentReturn, setPaymentReturn] = useState<{
     marker: CheckoutHandoff; checking: boolean; decision?: CheckoutReturnDecision;
-  } | null>(() => initialHandoff ? { marker: initialHandoff, checking: true } : null);
-  const recoveryInFlight = useRef(false);
+  } | null>(null);
+  const recoveryInFlight = useRef<Promise<CheckoutReturnDecision> | null>(null);
   const redirectReady = useRef(false);
   const redirectWatchdog = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
+  // Returning from a provider is navigation, not a financial event. Keep the
+  // checkout normal and consult the server silently; surface a problem only
+  // when the buyer explicitly tries to pay again (or payment is confirmed).
+  const checkPreviousPayment = useCallback((marker: CheckoutHandoff): Promise<CheckoutReturnDecision> => {
+    if (recoveryInFlight.current) return recoveryInFlight.current;
+    const task = (async () => {
+      try {
+        let orderToken: string | undefined;
+        try { orderToken = sessionStorage.getItem('order_token_' + marker.orderId) || undefined; } catch {}
+        const { data, error } = await withCheckoutTimeout(supabase.functions.invoke('get-order-status', {
+          body: { order_id: marker.orderId, order_token: orderToken },
+        }), 12000);
+        return classifyCheckoutHandoff(marker, error || data?.error ? null : data?.order);
+      } catch {
+        return classifyCheckoutHandoff(marker, null);
+      }
+    })();
+    recoveryInFlight.current = task;
+    void task.finally(() => { if (recoveryInFlight.current === task) recoveryInFlight.current = null; });
+    return task;
+  }, []);
+
   const recoverPaymentReturn = useCallback(async () => {
     const marker = handoffRef.current || readCheckoutHandoff();
-    if (!marker || recoveryInFlight.current) return;
+    if (!marker) return;
     handoffRef.current = marker;
-    recoveryInFlight.current = true;
     redirectReady.current = false;
     if (redirectWatchdog.current !== undefined) clearTimeout(redirectWatchdog.current);
-    // Release only the browser/UI lock; the independent handoff guard remains.
     submitLockRef.current = false;
     setIsSubmitting(false);
     setCheckoutError('');
-    setPaymentReturn({ marker, checking: true });
-    try {
-      let orderToken: string | undefined;
-      try { orderToken = sessionStorage.getItem('order_token_' + marker.orderId) || undefined; } catch {}
-      const { data, error } = await withCheckoutTimeout(supabase.functions.invoke('get-order-status', {
-        body: { order_id: marker.orderId, order_token: orderToken },
-      }), 12000);
-      if (error || data?.error || !data?.order) throw error || new Error('Estado no disponible');
-      setPaymentReturn({ marker, checking: false, decision: classifyCheckoutHandoff(marker, data.order) });
-    } catch {
-      // Network failure is not proof of non-payment. Leave an actionable, finite state.
-      setPaymentReturn({ marker, checking: false, decision: classifyCheckoutHandoff(marker, null) });
-    } finally {
-      recoveryInFlight.current = false;
+    setPaymentReturn(null);
+    const decision = await checkPreviousPayment(marker);
+    if (handoffRef.current?.orderId !== marker.orderId) return;
+    if (decision.kind === 'confirmed') {
+      setPaymentReturn({ marker, checking: false, decision });
     }
-  }, []);
+  }, [checkPreviousPayment]);
 
   useEffect(() => {
     let wasHidden = false;
@@ -2250,6 +2261,7 @@ export default function Checkout() {
 
       // An interrupted payment request may have succeeded remotely. Reconcile read-only first.
       await recoverPaymentReturn();
+      setCheckoutError('No pudimos abrir la pasarela. Intentá nuevamente.');
     }
   }
 
@@ -2318,7 +2330,7 @@ export default function Checkout() {
       goNext();
       return;
     }
-    if (submitLockRef.current || isSubmitting || handoffRef.current) return;
+    if (submitLockRef.current || isSubmitting) return;
 
     if (typeof window !== 'undefined' && window.location?.hostname) {
       const hostResolution = classifyHost(window.location.hostname);
@@ -2367,6 +2379,27 @@ export default function Checkout() {
       paymentMethod === 'mercadopago' ? 'mercado_pago' :
       paymentMethod === 'dlocalgo' ? 'dlocal_go' :
       paymentMethod;
+
+    // The buyer explicitly requested payment. Recheck the previous order
+    // before creating any new payable session. Never treat Back as cancellation.
+    const previous = handoffRef.current || readCheckoutHandoff();
+    if (previous) {
+      submitLockRef.current = true;
+      setIsSubmitting(true);
+      setCheckoutError('');
+      const decision = await checkPreviousPayment(previous);
+      submitLockRef.current = false;
+      setIsSubmitting(false);
+      if (decision.canSwitch) {
+        clearCheckoutHandoff(previous.orderId);
+        clearRecoveredCheckout(previous.orderId);
+        handoffRef.current = null;
+        setPaymentReturn(null);
+      } else {
+        setPaymentReturn({ marker: previous, checking: false, decision });
+        return;
+      }
+    }
 
     // GA4 standard Add Payment Info event
     trackGA4Event('add_payment_info', {
@@ -4792,7 +4825,7 @@ export default function Checkout() {
                   </p>
                   <div className="flex flex-wrap gap-2">
                     {!paymentReturn.checking && (
-                      <button type="button" onClick={() => void recoverPaymentReturn()} className="px-3 py-2 rounded-lg border border-amber-500/40 font-semibold">Consultar estado</button>
+                      <button type="button" onClick={() => { const marker = paymentReturn.marker; setPaymentReturn({ marker, checking: true }); void checkPreviousPayment(marker).then(decision => setPaymentReturn({ marker, checking: false, decision })); }} className="px-3 py-2 rounded-lg border border-amber-500/40 font-semibold">Consultar estado</button>
                     )}
                     {!paymentReturn.checking && (paymentReturn.decision?.kind === 'confirmed' || paymentReturn.decision?.canRetry || paymentReturn.marker.provider === 'handy') && (
                       <Link to={'/checkout/success?order_id=' + encodeURIComponent(paymentReturn.marker.orderId) + '&checkout_return=1'} className="px-3 py-2 rounded-lg border border-white/20 font-semibold">
@@ -4873,12 +4906,12 @@ export default function Checkout() {
 
                   <button
                     type="submit"
-                    disabled={isSubmitting || Boolean(paymentReturn) || isPaymentBlocked() || !termsAccepted || (form.country === 'Argentina' && mbeShippingDetails.isQuoteRequired) || ((selectedShippingMethod === 'dac' || selectedShippingMethod === 'dac_home' || selectedShippingMethod === 'dac_agency') && dacShippingLoading)}
-                    className={`btn-primary w-full mt-4 py-3.5 text-base ${(isSubmitting || Boolean(paymentReturn) || isPaymentBlocked() || !termsAccepted || (form.country === 'Argentina' && mbeShippingDetails.isQuoteRequired) || ((selectedShippingMethod === 'dac' || selectedShippingMethod === 'dac_home' || selectedShippingMethod === 'dac_agency') && dacShippingLoading)) ? 'opacity-50 cursor-not-allowed' : ''}`}
+                    disabled={isSubmitting || paymentReturn?.decision?.kind === 'confirmed' || isPaymentBlocked() || !termsAccepted || (form.country === 'Argentina' && mbeShippingDetails.isQuoteRequired) || ((selectedShippingMethod === 'dac' || selectedShippingMethod === 'dac_home' || selectedShippingMethod === 'dac_agency') && dacShippingLoading)}
+                    className={`btn-primary w-full mt-4 py-3.5 text-base ${(isSubmitting || paymentReturn?.decision?.kind === 'confirmed' || isPaymentBlocked() || !termsAccepted || (form.country === 'Argentina' && mbeShippingDetails.isQuoteRequired) || ((selectedShippingMethod === 'dac' || selectedShippingMethod === 'dac_home' || selectedShippingMethod === 'dac_agency') && dacShippingLoading)) ? 'opacity-50 cursor-not-allowed' : ''}`}
                   >
                     {isSubmitting 
                       ? 'Procesando...' 
-                      : paymentReturn ? (paymentReturn.checking ? 'Verificando pago...' : 'Revisá el intento anterior')
+                      : paymentReturn?.decision?.kind === 'confirmed' ? 'Pago confirmado'
                       : (form.country === 'Argentina' 
                           ? (mbeShippingDetails.isQuoteRequired ? 'Cotización de envío requerida' : `Pagar con Handy (USD ${convertARSToUSD(grandTotal).toFixed(2)})`) 
                           : 'Finalizar compra')}

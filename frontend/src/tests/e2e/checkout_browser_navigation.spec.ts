@@ -83,17 +83,18 @@ test.describe('checkout browser back/forward recovery', () => {
       await expect(page.getByRole('heading', { name: 'Pasarela de prueba' })).toBeVisible();
       await page.goBack();
       const panel = page.getByTestId('checkout-payment-return');
-      await expect(panel.getByText('Tu compra aún no está confirmada', { exact: true })).toBeVisible();
+      await expect.poll(() => f.counts().statusReads).toBeGreaterThan(0);
+      await expect(panel).toHaveCount(0);
       await expect(page.getByRole('button', { name: 'Procesando...' })).toHaveCount(0);
-      await expect(panel.getByRole('button', { name: 'Consultar estado' })).toBeEnabled();
-      await expect(panel.getByRole('button', { name: 'Elegir otro método' })).toHaveCount(0);
+      // The browser may restore the form or reload it, depending on BFCache.
+      // In either case there must be no unsolicited payment warning.
       await page.screenshot({ path: testInfo.outputPath(provider + '-after-back.png'), fullPage: true });
       await page.goForward();
       await expect(page.getByRole('heading', { name: 'Pasarela de prueba' })).toBeVisible();
       await page.goBack();
-      await expect(panel.getByText('Tu compra aún no está confirmada', { exact: true })).toBeVisible();
+      await expect(panel).toHaveCount(0);
       await page.reload();
-      await expect(panel.getByText('Tu compra aún no está confirmada', { exact: true })).toBeVisible();
+      await expect(panel).toHaveCount(0);
       expect(f.counts().statusReads).toBeGreaterThan(0);
       expect(f.counts().newOrders).toBe(1);
       expect(f.counts().newPayments).toBe(1);
@@ -109,7 +110,8 @@ test.describe('checkout browser back/forward recovery', () => {
       }, { key: markerKey, orderId, provider });
       await page.goto(gateway + '/' + provider);
       await page.goBack();
-      await expect(page.getByTestId('checkout-payment-return').getByText('Tu compra aún no está confirmada', { exact: true })).toBeVisible();
+      await expect.poll(() => f.counts().statusReads).toBeGreaterThan(0);
+      await expect(page.getByTestId('checkout-payment-return')).toHaveCount(0);
       expect(f.counts().newOrders).toBe(0);
       expect(f.counts().newPayments).toBe(0);
     });
