@@ -24,7 +24,7 @@ import PaymentMethodCard from '../components/checkout/PaymentMethodCard';
 import ShipmentSummary from '../components/checkout/ShipmentSummary';
 import { formatUSD } from '../lib/formatters';
 import { classifyHost } from '../lib/marketEngine/domainMarketResolver';
-import { classifyCheckoutHandoff, readCheckoutHandoff, saveCheckoutHandoff, clearCheckoutHandoff, withCheckoutTimeout, readCheckoutReturnDraft, saveCheckoutReturnDraft, canResumeExistingMercadoPago, type CheckoutHandoff } from '../lib/checkout-navigation';
+import { classifyCheckoutHandoff, readCheckoutHandoff, saveCheckoutHandoff, clearCheckoutHandoff, withCheckoutTimeout, readCheckoutReturnDraft, saveCheckoutReturnDraft, canResumeExistingMercadoPago, canResumeExistingHandy, type CheckoutHandoff } from '../lib/checkout-navigation';
 import { clearRecoveredCheckout, checkoutFingerprint } from '../lib/checkout-recovery';
 
 const PROVINCIAS_ARGENTINA = [
@@ -2398,7 +2398,8 @@ export default function Checkout() {
           window.location.assign('/checkout/success?order_id=' + encodeURIComponent(previous.orderId) + '&checkout_return=1');
           return;
         }
-        if (canResumeExistingMercadoPago(previous, priorOrder, paymentMethod, fingerprint)) {
+        if (canResumeExistingMercadoPago(previous, priorOrder, paymentMethod, fingerprint) ||
+            canResumeExistingHandy(previous, priorOrder, paymentMethod, fingerprint)) {
           await processPaymentFlow(previous.orderId, previous.provider, form.email, fingerprint, true);
           return;
         }

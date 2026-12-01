@@ -107,3 +107,15 @@ export function canResumeExistingMercadoPago(marker: CheckoutHandoff, order: any
     order.payment_status === 'pending' &&
     !['pending_reconciliation','stock_recovery_shortage'].includes(order.reconciliation_status));
 }
+
+// Handy Botón de Pago v2.0, §5.1: the link is single-use.
+// Reopening is allowed only for the exact same checkout and original link.
+export function canResumeExistingHandy(marker: CheckoutHandoff, order: any, selected: string, fingerprint: string): boolean {
+  return Boolean(marker.provider === 'handy' && selected === 'handy' &&
+    marker.fingerprint && marker.fingerprint === fingerprint &&
+    order?.id === marker.orderId && order.payment_method === 'handy' &&
+    !order.payment_processed_at && order.status === 'awaiting_payment' &&
+    ['initiated','redirected','pending','pending_payment'].includes(order.payment_status) &&
+    !['pending_reconciliation','stock_recovery_shortage'].includes(order.reconciliation_status) &&
+    typeof order.payment_url === 'string' && order.payment_url.length > 0);
+}

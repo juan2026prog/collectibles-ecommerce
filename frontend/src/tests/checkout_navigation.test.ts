@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifyCheckoutHandoff, withCheckoutTimeout, canResumeExistingMercadoPago } from '../lib/checkout-navigation';
+import { classifyCheckoutHandoff, withCheckoutTimeout, canResumeExistingMercadoPago, canResumeExistingHandy } from '../lib/checkout-navigation';
 
 const orderId = '55555555-5555-4555-8555-555555555505';
 const base = { id: orderId, status: 'awaiting_payment', payment_status: 'redirected', capabilities: { scenario: 'not_paid', can_retry_payment: true, can_switch_gateway: true } };
@@ -43,5 +43,17 @@ describe('silent return: existing preference only', () => {
     expect(canResumeExistingMercadoPago(marker, { ...order, payment_processed_at: 'now' }, 'mercadopago', 'same')).toBe(false);
     expect(canResumeExistingMercadoPago(marker, { ...order, reconciliation_status: 'pending_reconciliation' }, 'mercadopago', 'same')).toBe(false);
     expect(canResumeExistingMercadoPago(marker, { ...order, status: 'expired' }, 'mercadopago', 'same')).toBe(false);
+  });
+});
+
+describe('Handy single-use link recovery', () => {
+  it('only reopens the same unchanged unpaid checkout with a persisted link', () => {
+    const marker = { orderId, provider: 'handy', fingerprint: 'same' };
+    const order = { ...base, payment_method: 'handy', payment_status: 'initiated', payment_url: 'https://pago.handy.uy?sessionId=fixture' };
+    expect(canResumeExistingHandy(marker, order, 'handy', 'same')).toBe(true);
+    expect(canResumeExistingHandy(marker, order, 'mercadopago', 'same')).toBe(false);
+    expect(canResumeExistingHandy(marker, order, 'handy', 'changed')).toBe(false);
+    expect(canResumeExistingHandy(marker, { ...order, payment_url: null }, 'handy', 'same')).toBe(false);
+    expect(canResumeExistingHandy(marker, { ...order, reconciliation_status: 'pending_reconciliation' }, 'handy', 'same')).toBe(false);
   });
 });

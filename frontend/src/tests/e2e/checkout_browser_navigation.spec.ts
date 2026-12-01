@@ -11,10 +11,11 @@ const cors = {
 };
 const cart = [{ product_id: 'qa-product', variant_id: 'qa-variant', title: 'Producto QA', price: 5, currency: 'UYU', quantity: 1 }];
 
-async function fixture(page: Page, provider: string) {
+async function fixture(page: Page, provider: string, resumable = false) {
   let statusReads = 0;
   let newOrders = 0;
   let newPayments = 0;
+  let resumedPayments = 0;
   let releasePayment!: () => void;
   const paymentGate = new Promise<void>(resolve => { releasePayment = resolve; });
   // Use the real Checkout component and real browser navigation, but stub all
@@ -28,14 +29,16 @@ async function fixture(page: Page, provider: string) {
     const json = (value: unknown) => route.fulfill({ status: 200, headers: cors, contentType: 'application/json', body: JSON.stringify(value) });
     if (url.pathname.endsWith('/get-order-status')) {
       statusReads++;
-      return json({ order: { id: orderId, status: 'awaiting_payment', payment_method: provider, payment_status: 'redirected', capabilities: { scenario: 'not_paid', can_retry_payment: true, can_switch_gateway: true } } });
+      return json({ order: { id: orderId, status: 'awaiting_payment', payment_method: provider, payment_status: resumable && provider === 'mercadopago' ? 'pending' : resumable && provider === 'handy' ? 'initiated' : 'redirected', payment_url: resumable && provider === 'handy' ? gateway + '/' + provider : null, capabilities: { scenario: 'not_paid', can_retry_payment: true, can_switch_gateway: true } } });
     }
     if (url.pathname.endsWith('/create-order')) {
       newOrders++;
       return json({ success: true, order: { id: orderId, total_amount: 5, payment_method: provider, currency: 'UYU' }, order_token: 'fixture-order-token' });
     }
     if (/\/(create-payment|create-handy-payment)$/.test(url.pathname)) {
-      newPayments++;
+      const body = request.postDataJSON();
+      if (body?.resume_only) resumedPayments++;
+      else newPayments++;
       await paymentGate;
       return json({ url: gateway + '/' + provider, payment_url: gateway + '/' + provider, checkout_url: gateway + '/' + provider });
     }
@@ -52,13 +55,13 @@ async function fixture(page: Page, provider: string) {
     if (!localStorage.getItem('cart')) localStorage.setItem('cart', JSON.stringify(items));
     sessionStorage.setItem('geoip_detected', 'true');
   }, cart);
-  return { counts: () => ({ statusReads, newOrders, newPayments }), releasePayment };
+  return { counts: () => ({ statusReads, newOrders, newPayments, resumedPayments }), releasePayment };
 }
 
 test.describe('checkout browser back/forward recovery', () => {
   for (const provider of ['mercadopago', 'handy', 'dlocalgo']) {
     test(provider + ': real checkout submission and browser history', async ({ page }, testInfo) => {
-      const f = await fixture(page, provider);
+      const f = await fixture(page, provider, provider !== 'dlocalgo');
       await page.goto('/checkout');
       const step = page.locator('.checkout-step-content');
       await step.locator('input[type=email]').fill('qa@example.test');
@@ -102,7 +105,13 @@ test.describe('checkout browser back/forward recovery', () => {
       await page.screenshot({ path: testInfo.outputPath(provider + '-reload.png'), fullPage: true });
       // Only an explicit second Pay click triggers financial verification.
       await page.getByRole('button', { name: 'Finalizar compra' }).click();
-      await expect(page.getByTestId('checkout-retry-issue')).toBeVisible();
+      if (provider === 'dlocalgo') {
+        await expect(page.getByTestId('checkout-retry-issue')).toBeVisible();
+        expect(f.counts().resumedPayments).toBe(0);
+      } else {
+        await expect(page.getByRole('heading', { name: 'Pasarela de prueba' })).toBeVisible();
+        expect(f.counts().resumedPayments).toBe(1);
+      }
       expect(f.counts().statusReads).toBe(1);
       expect(f.counts().newOrders).toBe(1);
       expect(f.counts().newPayments).toBe(1);

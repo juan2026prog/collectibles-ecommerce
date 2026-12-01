@@ -169,6 +169,7 @@ export async function startCheckoutPayment(params: StartPaymentParams): Promise<
         order_id: params.order_id,
         customer_email: params.customer_email,
         order_token: guestOrderToken,
+        ...(params.resume_only ? { resume_only: true } : {}),
       },
     });
 
