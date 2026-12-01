@@ -2290,6 +2290,11 @@ export default function AdminMercadoLibre() {
                   `ImportaciÃ³n completada: ${totalStaged} enviados a curaciÃ³n, ${totalLinked} vinculados, ${totalSkipped} ya importados.`
                 );
               }
+              if (totalStaged > 0) {
+                setCurationStatusFilter('pending');
+                setCurationCategoryFilter('all');
+                setActiveTab('products');
+              }
               setRefreshTrigger((p) => p + 1);
             } catch (e: any) {
               toast.error('Error general importando catÃ¡logo: ' + e.message);
