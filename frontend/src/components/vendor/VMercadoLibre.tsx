@@ -1304,6 +1304,7 @@ export default function VMercadoLibre() {
               let totalLinked = 0;
               let totalSkipped = 0;
               let totalErrors = 0;
+              const errorDetails: string[] = [];
 
               for (let i = 0; i < groups.length; i += chunkSize) {
                 const chunk = groups.slice(i, i + chunkSize);
@@ -1323,12 +1324,13 @@ export default function VMercadoLibre() {
                 const data = await res.json();
                 if (!res.ok || !data.success) {
                   totalErrors += chunk.length;
+                  errorDetails.push(data.error || 'No se pudo importar el bloque seleccionado.');
                 } else {
                   (data.results || []).forEach((r: any) => {
                     if (r.status === 'linked') totalLinked += r.linked_count || 1;
                     else if (r.status === 'staged') totalStaged += r.staged_count || 1;
                     else if (r.status === 'skipped') totalSkipped++;
-                    else if (r.status === 'error' || r.status === 'conflict') totalErrors++;
+                    else if (r.status === 'error' || r.status === 'conflict') { totalErrors++; errorDetails.push(`${r.primary_ml_id || ''}: ${r.error || 'No se pudo importar'}`); }
                   });
                 }
               }
@@ -1338,6 +1340,7 @@ export default function VMercadoLibre() {
               } else {
                 toast.success(`ImportaciÃ³n completada: ${totalStaged} nuevos, ${totalLinked} vinculados, ${totalSkipped} ya importados.`);
               }
+              if (errorDetails.length) toast.error(errorDetails.slice(0, 3).join(' · '));
               await loadItemsAndLinks();
               await loadImportLogs();
             } catch (err: any) {
