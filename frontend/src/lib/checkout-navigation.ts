@@ -1,7 +1,7 @@
 // A payment handoff is independent of the UI's submitting flag. Never infer
 // financial cancellation from browser history, elapsed time, or a failed request.
 export const CHECKOUT_HANDOFF_KEY = 'collectibles_checkout_handoff_v1';
-export type CheckoutHandoff = { orderId: string; provider: string };
+export type CheckoutHandoff = { orderId: string; provider: string; fingerprint?: string };
 export type CheckoutReturnDecision = {
   kind: 'confirmed' | 'pending' | 'unknown' | 'retryable';
   canRetry: boolean;
@@ -15,7 +15,7 @@ function parseHandoff(value: any): CheckoutHandoff | null {
   const orderId = value?.orderId;
   const provider = String(value?.provider || '').toLowerCase();
   return typeof orderId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId) && providers.includes(provider)
-    ? { orderId, provider } : null;
+    ? { orderId, provider, ...(typeof value.fingerprint === 'string' ? { fingerprint: value.fingerprint } : {}) } : null;
 }
 
 export function readCheckoutHandoff(): CheckoutHandoff | null {
@@ -38,6 +38,7 @@ export function clearCheckoutHandoff(orderId: string) {
     if (readCheckoutHandoff()?.orderId === orderId) {
       sessionStorage.removeItem(CHECKOUT_HANDOFF_KEY);
       sessionStorage.removeItem('mp_redirect_started_at');
+      sessionStorage.removeItem('collectibles_checkout_return_draft_v1');
     }
   } catch { /* storage unavailable */ }
 }
@@ -77,4 +78,32 @@ export async function withCheckoutTimeout<T>(promise: Promise<T>, ms: number): P
       new Promise<T>((_, reject) => { timer = setTimeout(() => reject(new Error('La consulta demoró demasiado.')), ms); }),
     ]);
   } finally { if (timer !== undefined) clearTimeout(timer); }
+}
+
+const DRAFT_KEY = 'collectibles_checkout_return_draft_v1';
+// Tab-scoped display state only. A draft never grants permission to charge.
+// Expire the UI draft separately from the durable financial handoff.
+export function readCheckoutReturnDraft(actor: string | null, cartKey: string): any {
+  try {
+    const marker = readCheckoutHandoff();
+    const draft = JSON.parse(sessionStorage.getItem(DRAFT_KEY) || 'null');
+    if (marker && draft?.orderId === marker.orderId && draft.actor === actor &&
+        draft.cartKey === cartKey && Date.now() - draft.savedAt < 30 * 60 * 1000 &&
+        draft.form && ['mercadopago','handy','dlocalgo','paypal'].includes(draft.paymentMethod)) return draft;
+  } catch {}
+  return null;
+}
+export function saveCheckoutReturnDraft(draft: Record<string, unknown>) {
+  try { sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ ...draft, savedAt: Date.now() })); } catch {}
+}
+
+// Only the existing Mercado Pago preference may be reopened. The server
+// independently reconciles it and resume_only prohibits a new preference.
+export function canResumeExistingMercadoPago(marker: CheckoutHandoff, order: any, selected: string, fingerprint: string): boolean {
+  return Boolean(marker.provider === 'mercadopago' && selected === 'mercadopago' &&
+    marker.fingerprint && marker.fingerprint === fingerprint &&
+    order?.id === marker.orderId && order.payment_method === 'mercadopago' &&
+    !order.payment_processed_at && order.status === 'awaiting_payment' &&
+    order.payment_status === 'pending' &&
+    !['pending_reconciliation','stock_recovery_shortage'].includes(order.reconciliation_status));
 }

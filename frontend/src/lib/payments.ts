@@ -58,6 +58,7 @@ interface CreateOrderParams {
 }
 
 interface StartPaymentParams {
+  resume_only?: boolean;
   provider: 'dlocal' | 'dlocalgo' | 'paypal' | 'mercadopago' | 'handy';
   order_id: string;
   customer_email: string;

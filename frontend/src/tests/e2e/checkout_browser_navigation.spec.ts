@@ -82,23 +82,30 @@ test.describe('checkout browser back/forward recovery', () => {
       f.releasePayment();
       await expect(page.getByRole('heading', { name: 'Pasarela de prueba' })).toBeVisible();
       await page.goBack();
-      const panel = page.getByTestId('checkout-payment-return');
-      await expect(panel.getByText('Tu compra aún no está confirmada', { exact: true })).toBeVisible();
+      await expect(page.getByTestId('checkout-payment-return')).toHaveCount(0);
+      await expect(page.getByTestId('checkout-retry-issue')).toHaveCount(0);
       await expect(page.getByRole('button', { name: 'Procesando...' })).toHaveCount(0);
-      await expect(panel.getByRole('button', { name: 'Consultar estado' })).toBeEnabled();
-      await expect(panel.getByRole('button', { name: 'Elegir otro método' })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Finalizar compra' })).toBeEnabled();
       await page.screenshot({ path: testInfo.outputPath(provider + '-after-back.png'), fullPage: true });
       await page.goForward();
       await expect(page.getByRole('heading', { name: 'Pasarela de prueba' })).toBeVisible();
       await page.goBack();
-      await expect(panel.getByText('Tu compra aún no está confirmada', { exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Finalizar compra' })).toBeEnabled();
+      await expect(page.getByTestId('checkout-retry-issue')).toHaveCount(0);
       await page.reload();
-      await expect(panel.getByText('Tu compra aún no está confirmada', { exact: true })).toBeVisible();
-      expect(f.counts().statusReads).toBeGreaterThan(0);
+      await expect(page.getByRole('button', { name: 'Finalizar compra' })).toBeEnabled();
+      await expect(page.getByTestId('checkout-retry-issue')).toHaveCount(0);
+      expect(f.counts().statusReads).toBe(0);
       expect(f.counts().newOrders).toBe(1);
       expect(f.counts().newPayments).toBe(1);
       expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cart') || '[]').length)).toBe(1);
       await page.screenshot({ path: testInfo.outputPath(provider + '-reload.png'), fullPage: true });
+      // Only an explicit second Pay click triggers financial verification.
+      await page.getByRole('button', { name: 'Finalizar compra' }).click();
+      await expect(page.getByTestId('checkout-retry-issue')).toBeVisible();
+      expect(f.counts().statusReads).toBe(1);
+      expect(f.counts().newOrders).toBe(1);
+      expect(f.counts().newPayments).toBe(1);
     });
 
     test(provider + ': restored session never initiates a payment automatically', async ({ page }) => {
@@ -109,7 +116,8 @@ test.describe('checkout browser back/forward recovery', () => {
       }, { key: markerKey, orderId, provider });
       await page.goto(gateway + '/' + provider);
       await page.goBack();
-      await expect(page.getByTestId('checkout-payment-return').getByText('Tu compra aún no está confirmada', { exact: true })).toBeVisible();
+      await expect(page.getByTestId('checkout-payment-return')).toHaveCount(0);
+      await expect(page.getByTestId('checkout-retry-issue')).toHaveCount(0);
       expect(f.counts().newOrders).toBe(0);
       expect(f.counts().newPayments).toBe(0);
     });

@@ -24,8 +24,8 @@ import PaymentMethodCard from '../components/checkout/PaymentMethodCard';
 import ShipmentSummary from '../components/checkout/ShipmentSummary';
 import { formatUSD } from '../lib/formatters';
 import { classifyHost } from '../lib/marketEngine/domainMarketResolver';
-import { classifyCheckoutHandoff, readCheckoutHandoff, saveCheckoutHandoff, clearCheckoutHandoff, withCheckoutTimeout, type CheckoutHandoff, type CheckoutReturnDecision } from '../lib/checkout-navigation';
-import { clearRecoveredCheckout } from '../lib/checkout-recovery';
+import { classifyCheckoutHandoff, readCheckoutHandoff, saveCheckoutHandoff, clearCheckoutHandoff, withCheckoutTimeout, readCheckoutReturnDraft, saveCheckoutReturnDraft, canResumeExistingMercadoPago, type CheckoutHandoff } from '../lib/checkout-navigation';
+import { clearRecoveredCheckout, checkoutFingerprint } from '../lib/checkout-recovery';
 
 const PROVINCIAS_ARGENTINA = [
   "Buenos Aires",
@@ -137,6 +137,8 @@ export default function Checkout() {
   const freeShippingThreshold = Number(settings['free_shipping_threshold'] || 4000);
   const { selectedCurrency, setSelectedCurrency, convertUSDToARS, convertARSToUSD, getFxRateUsdToArs } = useCurrency();
   const { user } = useAuth();
+  const cartKey = JSON.stringify(items.map(i => [i.product_id, i.variant_id, i.vendor_id, i.quantity]).sort());
+  const [returnDraft] = useState(() => readCheckoutReturnDraft(user?.id || null, cartKey));
   const [internationalShippingRate, setInternationalShippingRate] = useState<number>(0);
 
   // Inspección canónica de monedas en checkout
@@ -167,6 +169,7 @@ export default function Checkout() {
     razon_social: '',
     street_number: '',
     consent: false,
+    ...returnDraft?.form,
   });
   // Weight & Volume calculations for Argentina MBE Shipping
   const mbeShippingDetails = useMemo(() => {
@@ -337,8 +340,8 @@ export default function Checkout() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [checkoutError, setCheckoutError] = useState('');
   const initiateCheckoutTrackedRef = useRef(false);
-  const [termsAccepted, setTermsAccepted] = useState(false);
-  const [paymentMethod, setPaymentMethod] = useState<'mercadopago' | 'dlocalgo' | 'paypal' | 'handy'>('mercadopago');
+  const [termsAccepted, setTermsAccepted] = useState(Boolean(returnDraft?.termsAccepted));
+  const [paymentMethod, setPaymentMethod] = useState<'mercadopago' | 'dlocalgo' | 'paypal' | 'handy'>(returnDraft?.paymentMethod || 'mercadopago');
   const prevPaymentMethodRef = useRef(paymentMethod);
 
   // ═══ Payment restrictions intersection for all cart items ═══
@@ -457,10 +460,10 @@ export default function Checkout() {
   const [shippingMethod, setShippingMethod] = useState<'delivery' | 'pickup'>('delivery');
   const [publicPaymentProviders, setPublicPaymentProviders] = useState<PublicPaymentProvider[]>([]);
   const [bankPromos, setBankPromos] = useState<BankPromo[]>([]);
-  const [selectedPromo, setSelectedPromo] = useState<BankPromo | null>(null);
-  const [couponCode, setCouponCode] = useState('');
-  const [activeCoupon, setActiveCoupon] = useState<any>(null);
-  const [couponInput, setCouponInput] = useState('');
+  const [selectedPromo, setSelectedPromo] = useState<BankPromo | null>(returnDraft?.selectedPromo || null);
+  const [couponCode, setCouponCode] = useState<string>(returnDraft?.couponCode || '');
+  const [activeCoupon, setActiveCoupon] = useState<any>(returnDraft?.activeCoupon || null);
+  const [couponInput, setCouponInput] = useState<string>(returnDraft?.couponCode || '');
   const [couponError, setCouponError] = useState<string | null>(null);
   const [couponSuccess, setCouponSuccess] = useState<string | null>(null);
   const [couponLoading, setCouponLoading] = useState(false);
@@ -483,7 +486,8 @@ export default function Checkout() {
     postal_code: '',
     country: 'United States',
     phone: '',
-    instructions: ''
+    instructions: '',
+    ...returnDraft?.intlForm,
   });
   const [saveIntlAddress, setSaveIntlAddress] = useState(false);
   const [confirmCopyAddress, setConfirmCopyAddress] = useState(false);
@@ -559,54 +563,37 @@ export default function Checkout() {
   const [savedAddresses, setSavedAddresses] = useState<any[]>([]);
   const [selectedAddress, setSelectedAddress] = useState<number>(-1);
   const [showPaymentMethodsModal, setShowPaymentMethodsModal] = useState(false);
-  const [currentStep, setCurrentStep] = useState(1);
-  const [emailOptIn, setEmailOptIn] = useState(false);
-  const [whatsappOptIn, setWhatsappOptIn] = useState(false);
+  const [currentStep, setCurrentStep] = useState(returnDraft ? 3 : 1);
+  const [emailOptIn, setEmailOptIn] = useState(Boolean(returnDraft?.emailOptIn));
+  const [whatsappOptIn, setWhatsappOptIn] = useState(Boolean(returnDraft?.whatsappOptIn));
   const submitLockRef = useRef(false);
   const [initialHandoff] = useState(readCheckoutHandoff);
   const handoffRef = useRef<CheckoutHandoff | null>(initialHandoff);
-  const [paymentReturn, setPaymentReturn] = useState<{
-    marker: CheckoutHandoff; checking: boolean; decision?: CheckoutReturnDecision;
-  } | null>(() => initialHandoff ? { marker: initialHandoff, checking: true } : null);
-  const recoveryInFlight = useRef(false);
+  const [returnIssue, setReturnIssue] = useState<CheckoutHandoff | null>(null);
   const redirectReady = useRef(false);
   const redirectWatchdog = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  const recoverPaymentReturn = useCallback(async () => {
+  // Browser Back is a navigation event, not a financial result. Restore the
+  // ordinary checkout silently. A fresh check runs only on the next Pay click.
+  const recoverPaymentReturn = useCallback(() => {
     const marker = handoffRef.current || readCheckoutHandoff();
-    if (!marker || recoveryInFlight.current) return;
+    if (!marker) return;
     handoffRef.current = marker;
-    recoveryInFlight.current = true;
     redirectReady.current = false;
     if (redirectWatchdog.current !== undefined) clearTimeout(redirectWatchdog.current);
-    // Release only the browser/UI lock; the independent handoff guard remains.
     submitLockRef.current = false;
     setIsSubmitting(false);
     setCheckoutError('');
-    setPaymentReturn({ marker, checking: true });
-    try {
-      let orderToken: string | undefined;
-      try { orderToken = sessionStorage.getItem('order_token_' + marker.orderId) || undefined; } catch {}
-      const { data, error } = await withCheckoutTimeout(supabase.functions.invoke('get-order-status', {
-        body: { order_id: marker.orderId, order_token: orderToken },
-      }), 12000);
-      if (error || data?.error || !data?.order) throw error || new Error('Estado no disponible');
-      setPaymentReturn({ marker, checking: false, decision: classifyCheckoutHandoff(marker, data.order) });
-    } catch {
-      // Network failure is not proof of non-payment. Leave an actionable, finite state.
-      setPaymentReturn({ marker, checking: false, decision: classifyCheckoutHandoff(marker, null) });
-    } finally {
-      recoveryInFlight.current = false;
-    }
+    setReturnIssue(null);
   }, []);
 
   useEffect(() => {
     let wasHidden = false;
-    const onPageHide = () => { wasHidden = true; };
+    const onPageHide = () => { if (redirectReady.current) wasHidden = true; };
     const onPageShow = (event: PageTransitionEvent) => {
       if (event.persisted || wasHidden) {
         wasHidden = false;
-        void recoverPaymentReturn();
+        recoverPaymentReturn();
       }
     };
     const onVisibility = () => {
@@ -614,14 +601,13 @@ export default function Checkout() {
         if (redirectReady.current) wasHidden = true;
       } else if (wasHidden) {
         wasHidden = false;
-        void recoverPaymentReturn();
+        recoverPaymentReturn();
       }
     };
     window.addEventListener('pagehide', onPageHide);
     window.addEventListener('pageshow', onPageShow);
     document.addEventListener('visibilitychange', onVisibility);
-    // Also handles non-BFCache return and full reload with the handoff in sessionStorage.
-    if (handoffRef.current) void recoverPaymentReturn();
+    if (handoffRef.current) recoverPaymentReturn();
     return () => {
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('pageshow', onPageShow);
@@ -630,15 +616,22 @@ export default function Checkout() {
     };
   }, [recoverPaymentReturn]);
 
-  const releaseVerifiedHandoff = () => {
-    if (!paymentReturn || paymentReturn.checking || !paymentReturn.decision?.canSwitch) return;
-    // Only an explicit action after a server-verified terminal outcome may start a new order.
-    clearCheckoutHandoff(paymentReturn.marker.orderId);
-    clearRecoveredCheckout(paymentReturn.marker.orderId);
-    handoffRef.current = null;
-    setPaymentReturn(null);
-    setCheckoutError('');
-  };
+  async function readPreviousPayment(marker: CheckoutHandoff) {
+    let orderToken: string | undefined;
+    try { orderToken = sessionStorage.getItem('order_token_' + marker.orderId) || undefined; } catch {}
+    const { data, error } = await withCheckoutTimeout(supabase.functions.invoke('get-order-status', {
+      body: { order_id: marker.orderId, order_token: orderToken },
+    }), 12000);
+    if (error || data?.error || !data?.order) throw error || new Error('Estado no disponible');
+    return data.order;
+  }
+
+  function showRetryIssue(marker: CheckoutHandoff) {
+    // Show a compact, actionable exception only when an actual new payment is requested.
+    setReturnIssue(marker);
+    submitLockRef.current = false;
+    setIsSubmitting(false);
+  }
   const [suggestions, setSuggestions] = useState<any[]>([]);
   const [suggestionsLoading, setSuggestionsLoading] = useState(true);
   const [isSummaryExpanded, setIsSummaryExpanded] = useState(false);
@@ -669,7 +662,7 @@ export default function Checkout() {
   const [subordersShipping, setSubordersShipping] = useState<Record<string, {
     method: 'delivery' | 'pickup' | 'dac_home' | 'dac_agency' | 'ues' | 'correo_uruguayo' | 'manual' | 'international_courier_direct';
     selectedAgency?: any | null;
-  }>>({});
+  }>>(returnDraft?.subordersShipping || {});
 
   const getStoreKey = (item: any): string => {
     if (item.is_international === true) {
@@ -1846,7 +1839,7 @@ export default function Checkout() {
       const address = addresses.length > 0 ? addresses[0] : (data.shipping_address || {});
       if (addresses.length > 0) setSelectedAddress(0);
 
-      setForm((current) => ({
+      setForm((current) => returnDraft && returnDraft.actor === user.id ? current : ({
         ...current,
         email: user.email || current.email,
         first_name: data.first_name || current.first_name,
@@ -2195,7 +2188,13 @@ export default function Checkout() {
     }
   }, [currentStep, paymentMethod, grandTotal, total, items.length]);
 
-  async function processPaymentFlow(orderId: string, provider: string, email: string) {
+  const fingerprintForCurrentCheckout = () => checkoutFingerprint({
+    actor: user?.id || null, items: items.map(i => ({ product_id: i.product_id, variant_id: i.variant_id, vendor_id: i.vendor_id, quantity: i.quantity, price: i.price })),
+    form, intlForm, subordersShipping, couponCode, affiliateCode, promoId: selectedPromo?.id,
+    amount: finalTotal, currency: cartCurrencyInfo.canonicalCurrency, emailOptIn, whatsappOptIn,
+  });
+
+  async function processPaymentFlow(orderId: string, provider: string, email: string, fingerprint: string, resumeOnly = false) {
     console.info("payment_flow_started", {order_id:orderId,provider});
 
     const normalizedProvider = 
@@ -2213,15 +2212,19 @@ export default function Checkout() {
     trackClarityEvent('payment_redirect_started');
 
     // Persist the handoff BEFORE calling the provider; a timeout can still create a live session.
-    const marker = { orderId, provider };
+    const marker = { orderId, provider, fingerprint };
     handoffRef.current = marker;
     saveCheckoutHandoff(marker);
+    saveCheckoutReturnDraft({ orderId, actor: user?.id || null, cartKey, form, intlForm,
+      paymentMethod, subordersShipping, termsAccepted, selectedPromo, couponCode, activeCoupon,
+      emailOptIn, whatsappOptIn });
 
     try {
       const paymentResult = await withCheckoutTimeout(startCheckoutPayment({
         provider: provider as any,
         order_id: orderId,
         customer_email: email,
+        ...(resumeOnly ? { resume_only: true } : {}),
       }), 65000);
 
       console.log("create-order paymentResult:", paymentResult);
@@ -2232,7 +2235,7 @@ export default function Checkout() {
         console.info('payment_redirect_ready',{request_id:paymentResult.data?.request_id});
         redirectReady.current = true;
         // If navigation is prevented, leave the spinner and check the existing attempt.
-        redirectWatchdog.current = setTimeout(() => { void recoverPaymentReturn(); }, 10000);
+        redirectWatchdog.current = setTimeout(() => { recoverPaymentReturn(); showRetryIssue(marker); }, 10000);
         window.location.href = paymentResult.redirectUrl;
         return;
       }
@@ -2248,8 +2251,9 @@ export default function Checkout() {
         error_stage: 'payment_redirect'
       });
 
-      // An interrupted payment request may have succeeded remotely. Reconcile read-only first.
-      await recoverPaymentReturn();
+      // Do not turn an interrupted request into an authorization for another charge.
+      recoverPaymentReturn();
+      showRetryIssue(marker);
     }
   }
 
@@ -2318,7 +2322,7 @@ export default function Checkout() {
       goNext();
       return;
     }
-    if (submitLockRef.current || isSubmitting || handoffRef.current) return;
+    if (submitLockRef.current || isSubmitting) return;
 
     if (typeof window !== 'undefined' && window.location?.hostname) {
       const hostResolution = classifyHost(window.location.hostname);
@@ -2379,8 +2383,31 @@ export default function Checkout() {
     submitLockRef.current = true;
     setIsSubmitting(true);
     setCheckoutError('');
+    setReturnIssue(null);
 
     try {
+      const fingerprint = await fingerprintForCurrentCheckout();
+      const previous = handoffRef.current || readCheckoutHandoff();
+      if (previous) {
+        let priorOrder;
+        try { priorOrder = await readPreviousPayment(previous); }
+        catch { showRetryIssue(previous); return; }
+        const decision = classifyCheckoutHandoff(previous, priorOrder);
+        if (decision.kind === 'confirmed' || decision.kind === 'pending') {
+          // Genuine confirmed/pending payments have their own normal result page.
+          window.location.assign('/checkout/success?order_id=' + encodeURIComponent(previous.orderId) + '&checkout_return=1');
+          return;
+        }
+        if (canResumeExistingMercadoPago(previous, priorOrder, paymentMethod, fingerprint)) {
+          await processPaymentFlow(previous.orderId, previous.provider, form.email, fingerprint, true);
+          return;
+        }
+        if (!decision.canSwitch) { showRetryIssue(previous); return; }
+        // Only a verified terminal attempt may release the previous financial guard.
+        clearCheckoutHandoff(previous.orderId);
+        clearRecoveredCheckout(previous.orderId);
+        handoffRef.current = null;
+      }
       // 1. ZINC LIVE CHECK & CAPITAL CAPACITY RESERVATION
       let activeReservationId: string | null = null;
       const { data: { session } } = await supabase.auth.getSession();
@@ -2545,7 +2572,7 @@ export default function Checkout() {
         throw new Error("La orden no devolvió método de pago");
       }
 
-      await processPaymentFlow(orderId, epm, email);
+      await processPaymentFlow(orderId, epm, email, fingerprint);
 
       console.log("create-order processPaymentFlow returned without redirect");
     } catch (err: any) {
@@ -4776,35 +4803,11 @@ export default function Checkout() {
                 </div>
               )}
 
-              {paymentReturn && (
-                <section data-testid="checkout-payment-return" role="status" aria-live="polite" className="mt-4 p-4 rounded-xl border border-amber-500/40 bg-amber-500/10 text-sm text-amber-100 space-y-3">
-                  <p className="font-bold text-base">
-                    {paymentReturn.checking ? 'Verificando el intento de pago…' :
-                      paymentReturn.decision?.kind === 'confirmed' ? 'Tu pago está confirmado' :
-                      paymentReturn.decision?.kind === 'pending' ? 'Tu pago está pendiente de confirmación' :
-                      paymentReturn.decision?.kind === 'retryable' ? 'Podés recuperar tu compra' : 'Tu compra aún no está confirmada'}
-                  </p>
-                  <p>
-                    {paymentReturn.checking ? 'Consultamos el estado del pedido anterior.' :
-                      paymentReturn.decision?.kind === 'confirmed' ? 'No vuelvas a pagar. Consultá tu pedido.' :
-                      paymentReturn.decision?.kind === 'retryable' ? 'El intento anterior puede recuperarse de forma segura. Conservamos tus datos.' :
-                      'Todavía no tenemos confirmación definitiva del intento anterior. Si ya pagaste, no vuelvas a pagar hasta verificarlo. Conservamos tu carrito.'}
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    {!paymentReturn.checking && (
-                      <button type="button" onClick={() => void recoverPaymentReturn()} className="px-3 py-2 rounded-lg border border-amber-500/40 font-semibold">Consultar estado</button>
-                    )}
-                    {!paymentReturn.checking && (paymentReturn.decision?.kind === 'confirmed' || paymentReturn.decision?.canRetry || paymentReturn.marker.provider === 'handy') && (
-                      <Link to={'/checkout/success?order_id=' + encodeURIComponent(paymentReturn.marker.orderId) + '&checkout_return=1'} className="px-3 py-2 rounded-lg border border-white/20 font-semibold">
-                        {paymentReturn.decision?.kind === 'confirmed' ? 'Ver pedido' : paymentReturn.decision?.canRetry ? 'Retomar pedido' : 'Ver opciones de recuperación'}
-                      </Link>
-                    )}
-                    {!paymentReturn.checking && paymentReturn.decision?.canSwitch && (
-                      <button type="button" onClick={releaseVerifiedHandoff} className="px-3 py-2 rounded-lg border border-white/20 font-semibold">Elegir otro método</button>
-                    )}
-                    <Link to="/contacto" className="px-3 py-2 rounded-lg border border-white/20 font-semibold">Contactar soporte</Link>
-                  </div>
-                </section>
+              {returnIssue && (
+                <p data-testid="checkout-retry-issue" role="status" className="mt-3 text-xs text-amber-300">
+                  No pudimos verificar el pago anterior.{' '}
+                  <Link to={'/checkout/success?order_id=' + encodeURIComponent(returnIssue.orderId) + '&checkout_return=1'} className="underline">Verificar pedido</Link>
+                </p>
               )}
 
               {/* Submit button — only visible on step 3 */}
@@ -4873,12 +4876,11 @@ export default function Checkout() {
 
                   <button
                     type="submit"
-                    disabled={isSubmitting || Boolean(paymentReturn) || isPaymentBlocked() || !termsAccepted || (form.country === 'Argentina' && mbeShippingDetails.isQuoteRequired) || ((selectedShippingMethod === 'dac' || selectedShippingMethod === 'dac_home' || selectedShippingMethod === 'dac_agency') && dacShippingLoading)}
-                    className={`btn-primary w-full mt-4 py-3.5 text-base ${(isSubmitting || Boolean(paymentReturn) || isPaymentBlocked() || !termsAccepted || (form.country === 'Argentina' && mbeShippingDetails.isQuoteRequired) || ((selectedShippingMethod === 'dac' || selectedShippingMethod === 'dac_home' || selectedShippingMethod === 'dac_agency') && dacShippingLoading)) ? 'opacity-50 cursor-not-allowed' : ''}`}
+                    disabled={isSubmitting || isPaymentBlocked() || !termsAccepted || (form.country === 'Argentina' && mbeShippingDetails.isQuoteRequired) || ((selectedShippingMethod === 'dac' || selectedShippingMethod === 'dac_home' || selectedShippingMethod === 'dac_agency') && dacShippingLoading)}
+                    className={`btn-primary w-full mt-4 py-3.5 text-base ${(isSubmitting || isPaymentBlocked() || !termsAccepted || (form.country === 'Argentina' && mbeShippingDetails.isQuoteRequired) || ((selectedShippingMethod === 'dac' || selectedShippingMethod === 'dac_home' || selectedShippingMethod === 'dac_agency') && dacShippingLoading)) ? 'opacity-50 cursor-not-allowed' : ''}`}
                   >
                     {isSubmitting 
                       ? 'Procesando...' 
-                      : paymentReturn ? (paymentReturn.checking ? 'Verificando pago...' : 'Revisá el intento anterior')
                       : (form.country === 'Argentina' 
                           ? (mbeShippingDetails.isQuoteRequired ? 'Cotización de envío requerida' : `Pagar con Handy (USD ${convertARSToUSD(grandTotal).toFixed(2)})`) 
                           : 'Finalizar compra')}
