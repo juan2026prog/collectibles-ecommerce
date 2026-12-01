@@ -239,6 +239,11 @@ test.describe('ML Bulk Import, Deduplication & Multivendor E2E (Staging)', () =>
     await statusSelect.selectOption('ready');
     await expect(page.getByRole('button', {name: 'Revisar / importar igual'})).toHaveCount(0);
     await statusSelect.selectOption('requires_review');
+    await page.getByRole('button', {name:/Seleccionar todos, incluso conflictos/}).click();
+    await expect(page.locator('tbody tr').filter({hasText:'MLU_VOL_8'}).first().locator('input[type="checkbox"]')).toBeChecked();
+    await expect(page.locator('tbody tr').filter({hasText:'MLU_VOL_9'}).first().locator('input[type="checkbox"]')).toBeChecked();
+    await page.getByRole('button', {name:'Limpiar selección'}).click();
+    await page.getByLabel('Incluir posibles duplicados y conflictos').uncheck();
     const conflictRow = page.locator('tbody tr').filter({hasText:'MLU_VOL_8'}).first();
     await expect(conflictRow).toBeVisible();
     await conflictRow.getByRole('button', {name:'Revisar / importar igual'}).click();
