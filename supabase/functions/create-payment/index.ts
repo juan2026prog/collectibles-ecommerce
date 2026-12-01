@@ -6,7 +6,7 @@ import { isUntrustedEmailAddress } from "../_shared/email-guard.ts";
 import { getGuestTokenSecret, generateOrderAccessToken, verifyOrderAccessToken } from "../_shared/order-token.ts";
 
 
-import { startMercadoPagoPreference, PaymentRecoveryError } from "../_shared/mercadopago-recovery.ts";
+import { startMercadoPagoPreference, reconcileMercadoPagoPreference, PaymentRecoveryError } from "../_shared/mercadopago-recovery.ts";
 import { paymentTelemetry } from "../_shared/payment-telemetry.ts";
 
 interface PaymentRequest {
@@ -14,6 +14,7 @@ interface PaymentRequest {
   order_id: string;
   customer_email?: string;
   order_token?: string;
+  resume_only?: boolean;
 }
 
 function getCustomerName(order: Record<string, any>) {
@@ -40,7 +41,8 @@ serve(async (req: Request) => {
     const supabaseAdmin = createClient(supabaseUrl, supabaseServiceRoleKey, { global: { fetch: telemetry.fetch() } });
     const user = await verifyOptionalAuth(req);
     const body = await req.json() as PaymentRequest;
-    const { provider, order_id: orderId, customer_email: customerEmail, order_token: orderToken } = body;
+    const { provider, order_id: orderId, customer_email: customerEmail, order_token: orderToken, resume_only: resumeOnly } = body;
+    if (resumeOnly && provider !== 'mercadopago') throw new PaymentRecoveryError('RESUME_ONLY_UNSUPPORTED');
 
     if (!orderId) {
       throw new Error("Debes crear una orden validada antes de iniciar el pago.");
@@ -48,7 +50,7 @@ serve(async (req: Request) => {
 
     const { data: order, error: orderError } = await supabaseAdmin
       .from("orders")
-      .select("id, customer_id, customer_email, customer_phone, total_amount, currency, status, payment_method, payment_id, payment_processed_at, shipping_address")
+      .select("id, customer_id, customer_email, customer_phone, total_amount, currency, status, payment_method, payment_id, payment_status, reconciliation_status, payment_processed_at, shipping_address")
       .eq("id", orderId)
       .single();
 
@@ -398,6 +400,26 @@ serve(async (req: Request) => {
         statement_descriptor: "COLLECTIBLES STORE",
       };
 
+      // Browser retry can only reopen the SAME existing preference. Never fall
+      // through to claim/create when the attempt is missing or ambiguous.
+      if (resumeOnly) {
+        if (order.payment_method !== 'mercadopago' || order.status !== 'awaiting_payment' ||
+            order.payment_status !== 'pending' || ['pending_reconciliation','stock_recovery_shortage'].includes(order.reconciliation_status)) {
+          throw new PaymentRecoveryError('RECONCILIATION_REQUIRED');
+        }
+        const { data: attempts, error: attemptsError } = await supabaseAdmin.from('payment_attempts')
+          .select('external_preference_id,provider_status')
+          .eq('order_id', orderId).eq('provider','mercadopago')
+          .order('attempt_number', { ascending: false }).limit(1);
+        const existing = attempts?.[0];
+        if (attemptsError || !existing?.external_preference_id || existing.provider_status !== 'redirected') {
+          throw new PaymentRecoveryError('EXISTING_PREFERENCE_REQUIRED');
+        }
+        const resumed = await reconcileMercadoPagoPreference(order, existing.external_preference_id, mpAccessToken, telemetry.fetch());
+        return new Response(JSON.stringify({ checkout_url: resumed.checkoutUrl, preference_id: existing.external_preference_id, recovered: true, request_id: telemetry.requestId }), {
+          headers: { ...getCorsHeaders(req), ...telemetry.headers(), "Content-Type":"application/json" },
+        });
+      }
       const result = await startMercadoPagoPreference(supabaseAdmin, order, preferencePayload, mpAccessToken, telemetry.fetch());
       return new Response(JSON.stringify({ ...result, request_id:telemetry.requestId }), {
         headers: { ...getCorsHeaders(req), ...telemetry.headers(), "Content-Type":"application/json" },

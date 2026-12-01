@@ -58,6 +58,7 @@ interface CreateOrderParams {
 }
 
 interface StartPaymentParams {
+  resume_only?: boolean;
   provider: 'dlocal' | 'dlocalgo' | 'paypal' | 'mercadopago' | 'handy';
   order_id: string;
   customer_email: string;
@@ -168,6 +169,7 @@ export async function startCheckoutPayment(params: StartPaymentParams): Promise<
         order_id: params.order_id,
         customer_email: params.customer_email,
         order_token: guestOrderToken,
+        ...(params.resume_only ? { resume_only: true } : {}),
       },
     });
 

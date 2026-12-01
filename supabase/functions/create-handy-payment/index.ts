@@ -129,9 +129,9 @@ Deno.serve(async (req: Request) => {
       throw new Error("No se pudo validar el acceso a la orden.");
     }
 
-    const { data: existingPayment } = await supabaseAdmin
+    const { data: existingPayment, error: existingPaymentError } = await supabaseAdmin
       .from("payments")
-      .select("id, payment_url, status, transaction_external_id")
+      .select("id, payment_url, status, transaction_external_id, amount, currency")
       .eq("order_id", orderId)
       .eq("provider", "handy")
       .in("status", ["pending", "redirected"])
@@ -139,6 +139,30 @@ Deno.serve(async (req: Request) => {
       .limit(1)
       .maybeSingle();
 
+    if (body?.resume_only === true) {
+      // Official Handy Button v2.0 §5.1: a link is single-use. Reopen only
+      // the original persisted link; never issue a new POST /payments.
+      const unavailable = () => new Response(JSON.stringify({
+        success: false, code: "EXISTING_LINK_REQUIRED",
+        error: "No se pudo recuperar el enlace de pago anterior.",
+      }), { status: 409, headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } });
+      if ((!order.customer_id || !user || user.id !== order.customer_id) && !isTokenValid) return unavailable();
+      if (existingPaymentError || !existingPayment?.payment_url ||
+          order.status !== "awaiting_payment" ||
+          !["initiated", "redirected", "pending", "pending_payment"].includes(order.payment_status) ||
+          ["pending_reconciliation", "stock_recovery_shortage"].includes(order.reconciliation_status) ||
+          Math.round(Number(existingPayment.amount)*100) !== Math.round(Number(order.total_amount)*100) ||
+          existingPayment.currency !== order.currency) return unavailable();
+      let url: URL;
+      try { url = new URL(existingPayment.payment_url); } catch { return unavailable(); }
+      if (url.protocol !== "https:" || !["pago.handy.uy", "pago.arriba.uy"].includes(url.hostname) ||
+          !url.searchParams.get("sessionId")) return unavailable();
+      return new Response(JSON.stringify({
+        success: true, payment_url: url.href, checkout_url: url.href,
+        transaction_external_id: existingPayment.transaction_external_id, recovered: true,
+      }), { status: 200, headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } });
+    }
+    if (existingPaymentError) throw new Error("No se pudo verificar el intento Handy existente.");
     if (existingPayment?.payment_url) {
       if (existingPayment.status === "redirected") {
         return new Response(
