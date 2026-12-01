@@ -85,11 +85,16 @@ async function setupMlRoutes(page: any, sellerId: string, existingLinks: any[]) 
   const allItems = buildFixtureItems(1050, sellerId);
   const byId = new Map(allItems.map((it) => [it.id, it]));
   let importCalls = 0;
+  let listCalls = 0;
+  let missedOnce = false;
+  const temporaryMiss = 'MLU_VOL_5';
+  const unavailableId = 'MLU_VOL_6';
   const importedGroups: any[] = [];
 
   await page.route('**/functions/v1/mercadolibre-sync', async (route: any) => {
     const body = route.request().postDataJSON() || {};
     if (body.action === 'list_item_ids_page') {
+      listCalls++;
       const offset = Number(body.offset || 0);
       const pageSize = Number(body.page_size || 100);
       const slice = allItems.slice(offset, offset + pageSize).map((x) => x.id);
@@ -100,22 +105,25 @@ async function setupMlRoutes(page: any, sellerId: string, existingLinks: any[]) 
         body: JSON.stringify({
           success: true,
           item_ids: slice,
-          total: allItems.length,
+          total: allItems.length + 1, // stale advertised total
           next_offset: nextOffset,
-          scroll_id: nextOffset < allItems.length ? `scroll_${nextOffset}` : null,
-          has_more: nextOffset < allItems.length,
+          scroll_id: slice.length ? 'same-scroll-cursor' : null,
+          has_more: slice.length > 0,
           used_scan: Boolean(body.use_scan),
         }),
       });
     }
     if (body.action === 'get_item_details') {
       const mlIds: string[] = body.ml_ids || [];
+      const miss = mlIds.includes(temporaryMiss) && !missedOnce;
+      if (miss) missedOnce = true;
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
           success: true,
-          items: mlIds.map((id) => byId.get(id)).filter(Boolean),
+          items: mlIds.filter(id => id !== unavailableId && !(miss && id === temporaryMiss)).map((id) => byId.get(id)).filter(Boolean),
+          unavailable_ids: mlIds.includes(unavailableId) ? [unavailableId] : [],
         }),
       });
     }
@@ -152,7 +160,7 @@ async function setupMlRoutes(page: any, sellerId: string, existingLinks: any[]) 
     return route.continue();
   });
 
-  return { getImportCalls: () => importCalls, importedGroups };
+  return { getImportCalls: () => importCalls, getListCalls: () => listCalls, importedGroups };
 }
 
 test.describe('ML Bulk Import, Deduplication & Multivendor E2E (Staging)', () => {
@@ -198,6 +206,9 @@ test.describe('ML Bulk Import, Deduplication & Multivendor E2E (Staging)', () =>
     const chaseRow = page.locator('tbody tr').filter({ hasText: 'Funko Pop Batman 01 Chase' }).first();
     await expect(chaseRow.locator('input[type="checkbox"]')).toBeDisabled();
 
+    await expect(page.locator('text=Totales confirmados')).toBeVisible({ timeout: 20000 });
+    await expect(page.getByText('Publicaciones: 1049 / 1050 · 1 no disponibles')).toBeVisible();
+    const scansBeforeQuantityChange = importCapture.getListCalls();
     // Reset filter and test 200 unique products + selection persistence across pages + 500 + Todos + import
     await statusSelect.selectOption('all');
     await cantSelect.selectOption('200');
@@ -220,6 +231,7 @@ test.describe('ML Bulk Import, Deduplication & Multivendor E2E (Staging)', () =>
     await cantSelect.selectOption('-1');
     await expect(page.locator('text=Totales confirmados')).toBeVisible({ timeout: 20000 });
 
+    expect(importCapture.getListCalls()).toBe(scansBeforeQuantityChange);
     const doomRow = page.locator('tbody tr').filter({ hasText: 'Marvel Avengers Doomsday — Máscara Doctor Doom' }).first();
     const category = doomRow.getByRole('combobox', { name: /Categoría de Marvel Avengers/ });
     await expect(category.locator('option').nth(1)).toBeAttached({ timeout: 15000 });
