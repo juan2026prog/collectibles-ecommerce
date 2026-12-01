@@ -199,12 +199,13 @@ test.describe('ML Bulk Import, Deduplication & Multivendor E2E (Staging)', () =>
     await expect(cantSelect.locator('option[value="500"]')).toHaveText('500 productos');
     await expect(cantSelect.locator('option[value="-1"]')).toHaveText('Todos los productos');
 
-    // Filter by Requiere revisión (Chase vs Regular)
+    // Chase and Regular are distinct products, not a blocking conflict.
     const statusSelect = page.locator('select').filter({ hasText: 'Requiere revisión' });
-    await statusSelect.selectOption('requires_review');
+    await expect(page.locator('text=Totales confirmados')).toBeVisible({ timeout: 20000 });
+    await statusSelect.selectOption('not_imported');
     await expect(page.locator('text=Funko Pop Batman 01 Chase')).toBeVisible();
     const chaseRow = page.locator('tbody tr').filter({ hasText: 'Funko Pop Batman 01 Chase' }).first();
-    await expect(chaseRow.locator('input[type="checkbox"]')).toBeDisabled();
+    await expect(chaseRow.locator('input[type="checkbox"]')).toBeEnabled();
 
     await expect(page.locator('text=Totales confirmados')).toBeVisible({ timeout: 20000 });
     await expect(page.getByText('Publicaciones: 1049 / 1050 · 1 no disponibles')).toBeVisible();

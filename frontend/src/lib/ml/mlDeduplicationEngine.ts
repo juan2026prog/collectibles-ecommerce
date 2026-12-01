@@ -359,8 +359,19 @@ export function groupMLItems(
 
   const pairReasons = new Map<string, { level: MatchLevel; reason: string }>();
   const pairConflicts = new Map<string, string[]>();
+  const separateVariants = new Set<string>();
+  const blocksIndependentImport = (aId: string, bId: string, level: MatchLevel, reason: string) => {
+    if (level === 'official_relation' || reason.startsWith('Marca diferente')) return true;
+    const a = uniqueMap.get(aId)!;
+    const b = uniqueMap.get(bId)!;
+    // Same title in traditional/catalog listings with contradictory metadata is
+    // ambiguous, not proof of a second commercial product.
+    return Boolean(a.catalog_listing) !== Boolean(b.catalog_listing) &&
+      a.title.trim().toLowerCase() === b.title.trim().toLowerCase();
+  };
 
   const recordMatch = (aId: string, bId: string, level: MatchLevel, reason: string) => {
+    if (String(uniqueMap.get(aId)?.seller_id || '') !== String(uniqueMap.get(bId)?.seller_id || '')) return;
     const ra = find(aId);
     const rb = find(bId);
     const key = [aId, bId].sort().join('::');
@@ -371,15 +382,23 @@ export function groupMLItems(
 
     if (membersB.length > 0) {
       const conflictsFound: string[] = [];
+      const blockingConflicts: string[] = [];
       for (const ma of membersA) {
         for (const mb of membersB) {
           const c = checkVariantCompatibility(identities.get(ma)!, identities.get(mb)!);
           if (c && !conflictsFound.includes(c)) conflictsFound.push(c);
+          if (c && blocksIndependentImport(ma, mb, level, c) && !blockingConflicts.includes(c)) blockingConflicts.push(c);
         }
       }
       if (conflictsFound.length > 0) {
+        // Shared SKU/EAN is common for assorted toys. A real variant difference
+        // means "do not merge", not "do not import". Only inconsistent official
+        // identity is a blocking conflict. Mark all affected members so a shared
+        // code cannot automatically relink them to an unrelated internal variant.
+        for (const id of [...membersA, ...membersB]) separateVariants.add(id);
+        if (blockingConflicts.length === 0) return;
         const existing = pairConflicts.get(key) || [];
-        for (const c of conflictsFound) {
+        for (const c of blockingConflicts) {
           if (!existing.includes(c)) existing.push(c);
         }
         pairConflicts.set(key, existing);
@@ -394,6 +413,9 @@ export function groupMLItems(
     } else {
       const conflict = checkVariantCompatibility(identities.get(aId)!, identities.get(bId)!);
       if (conflict) {
+        separateVariants.add(aId);
+        separateVariants.add(bId);
+        if (!blocksIndependentImport(aId, bId, level, conflict)) return;
         const existing = pairConflicts.get(key) || [];
         if (!existing.includes(conflict)) existing.push(conflict);
         pairConflicts.set(key, existing);
@@ -439,8 +461,10 @@ export function groupMLItems(
   }
   for (const [gtin, ids] of byGtin.entries()) {
     if (ids.length > 1) {
-      for (let i = 1; i < ids.length; i++) {
-        recordMatch(ids[0], ids[i], 'verified_gtin', `GTIN/EAN verificado (${gtin})`);
+      for (let i = 0; i < ids.length; i++) {
+        for (let j = i + 1; j < ids.length; j++) {
+          if (find(ids[i]) !== find(ids[j])) recordMatch(ids[i], ids[j], 'verified_gtin', `GTIN/EAN verificado (${gtin})`);
+        }
       }
     }
   }
@@ -458,9 +482,12 @@ export function groupMLItems(
   }
   for (const [, ids] of bySellerSku.entries()) {
     if (ids.length > 1) {
-      for (let i = 1; i < ids.length; i++) {
-        const skuVal = identities.get(ids[0])!.sellerSku;
-        recordMatch(ids[0], ids[i], 'seller_sku', `Mismo SKU de vendedor (${skuVal})`);
+      for (let i = 0; i < ids.length; i++) {
+        for (let j = i + 1; j < ids.length; j++) {
+          if (find(ids[i]) === find(ids[j])) continue;
+          const skuVal = identities.get(ids[i])!.sellerSku;
+          recordMatch(ids[i], ids[j], 'seller_sku', `Mismo SKU de vendedor (${skuVal})`);
+        }
       }
     }
   }
@@ -524,7 +551,7 @@ export function groupMLItems(
       }
     }
 
-    // Check if any item in cluster had a variant conflict with another item outside cluster
+    // Check if any item in cluster had an ambiguous identity conflict with another cluster
     for (const item of clusterItems) {
       for (const [key, cList] of pairConflicts.entries()) {
         if (key.split('::').includes(item.id)) {
@@ -567,6 +594,7 @@ export function groupMLItems(
     }
 
     // Also check existingProducts by ml_item_id, catalog_product_id, or SKU/GTIN
+    const isSeparateVariant = clusterItems.some(item => separateVariants.has(item.id));
     let matchedProdByAttr: ExistingProductMatch | undefined;
     if (linkedProductIds.size === 0 && existingProducts.length > 0) {
       for (const item of clusterItems) {
@@ -576,10 +604,10 @@ export function groupMLItems(
           (id.catalogProductId
             ? existingProducts.find((p) => p.catalog_product_id === id.catalogProductId)
             : undefined) ||
-          (id.isValidGtin && id.gtin
+          (!isSeparateVariant && id.isValidGtin && id.gtin
             ? existingProducts.find((p) => p.gtin === id.gtin || p.sku === id.gtin)
             : undefined) ||
-          (id.sellerSku
+          (!isSeparateVariant && id.sellerSku
             ? existingProducts.find((p) => p.sku && p.sku.toLowerCase() === id.sellerSku!.toLowerCase())
             : undefined);
         if (matchedProdByAttr) break;
@@ -631,7 +659,7 @@ export function groupMLItems(
       items: sorted,
       identities: identityMap,
       matchLevel: conflicts.size > 0 && clusterItems.length === 1 ? 'conflict' : bestLevel,
-      matchReasons: Array.from(reasons),
+      matchReasons: [...reasons, ...(isSeparateVariant ? ['Variante independiente: comparte código con otra presentación'] : [])],
       conflictReasons: Array.from(conflicts),
       importStatus,
       linkedProductId: linkedProductIds.size === 1 ? Array.from(linkedProductIds)[0] : null,
