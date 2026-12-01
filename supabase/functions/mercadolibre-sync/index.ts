@@ -657,25 +657,46 @@ Deno.serve(async (req) => {
     }
 
     // ═══ Shared: fetch item details + categories for a list of ML IDs ═══
-    async function fetchItemDetails(mlIds: string[]) {
-        const allItems: any[] = [];
-        const chunks = [];
-        for (let i = 0; i < mlIds.length; i += 20) {
-            chunks.push(mlIds.slice(i, i + 20));
-        }
-        for (let i = 0; i < chunks.length; i += 5) {
-            const batch = chunks.slice(i, i + 5);
-            await Promise.all(batch.map(async (chunk) => {
+    async function fetchItemDetails(mlIds: string[], strict = false) {
+        const uniqueIds = Array.from(new Set(mlIds));
+        const byId = new Map<string, any>();
+        const unavailable = new Set<string>();
+        const chunks: string[][] = [];
+        for (let i = 0; i < uniqueIds.length; i += 20) chunks.push(uniqueIds.slice(i, i + 20));
+        const accept = (item: any, expected: Set<string>) => {
+          if (item && typeof item.id === 'string' && expected.has(item.id) && typeof item.title === 'string') {
+            byId.set(item.id, item);
+          }
+        };
+        for (let i = 0; i < chunks.length; i += 3) {
+            await Promise.all(chunks.slice(i, i + 3).map(async (chunk) => {
                 try {
                   const detailsRes = await customFetch(`https://api.mercadolibre.com/items?ids=${chunk.join(',')}`, { headers });
                   if (detailsRes.ok) {
                     const details = await detailsRes.json();
-                    allItems.push(...details.map((r: any) => r.body).filter(Boolean));
+                    if (Array.isArray(details)) for (const entry of details) {
+                      if (Number(entry.code) === 200) accept(entry.body, new Set(chunk));
+                    }
                   }
-                } catch (_e) { /* skip failed chunks */ }
+                } catch (_e) { /* individually retry missing IDs below */ }
             }));
         }
 
+        // A successful multiget can contain failed individual responses.
+        // Recheck only missing IDs; never treat an error body as a listing.
+        if (strict) {
+          const missing = uniqueIds.filter(id => !byId.has(id));
+          for (let i = 0; i < missing.length; i += 4) {
+            await Promise.all(missing.slice(i, i + 4).map(async id => {
+              try {
+                const res = await customFetch(`https://api.mercadolibre.com/items/${encodeURIComponent(id)}`, { headers });
+                if (res.status === 404 || res.status === 410) unavailable.add(id);
+                else if (res.ok) accept(await res.json(), new Set([id]));
+              } catch (_e) { /* report as unresolved, not unavailable */ }
+            }));
+          }
+        }
+        const allItems = uniqueIds.flatMap(id => byId.has(id) ? [byId.get(id)] : []);
         const uniqueCatIds = [...new Set(allItems.map((it: any) => it.category_id).filter(Boolean))];
         const catNameMap: Record<string, string> = {};
         await Promise.all(uniqueCatIds.map(async (catId: string) => {
@@ -684,14 +705,12 @@ Deno.serve(async (req) => {
             if (catRes.ok) {
               const catData = await catRes.json();
               const pathFromRoot = catData.path_from_root || [];
-              catNameMap[catId] = pathFromRoot.length > 0
-                ? pathFromRoot.map((p: any) => p.name).join(' > ')
-                : catData.name || catId;
+              catNameMap[catId] = pathFromRoot.length > 0 ? pathFromRoot.map((p: any) => p.name).join(' > ') : catData.name || catId;
             }
-          } catch(_e) { /* best-effort */ }
+          } catch (_e) { /* category enrichment is optional */ }
         }));
-
-        return allItems.map((it: any) => ({ ...it, category_name: catNameMap[it.category_id] || null }));
+        const items = allItems.map((it: any) => ({ ...it, category_name: catNameMap[it.category_id] || null }));
+        return { items, unavailable_ids: [...unavailable], missing_ids: uniqueIds.filter(id => !byId.has(id) && !unavailable.has(id)) };
     }
 
     // ═══ ACTION: VERIFY CREDENTIALS / STATUS PING ═══
@@ -1029,9 +1048,11 @@ Deno.serve(async (req) => {
         const total = searchData.paging?.total ?? 0;
         const nextScrollId = searchData.scroll_id || null;
         const nextOffset = offset + results.length;
-        const hasMore = useScan
-          ? results.length > 0 && Boolean(nextScrollId) && nextScrollId !== scrollId
-          : results.length > 0 && nextOffset < total;
+        // The advertised total may change during the scan, and ML can reuse a
+        // scroll cursor. Exhaustion is an empty successful page, not the count.
+        const scanning = useScan || offset >= 950;
+        const hasMore = results.length > 0;
+        const paginationIncomplete = scanning && hasMore && !nextScrollId;
 
         return new Response(
           JSON.stringify({
@@ -1041,7 +1062,8 @@ Deno.serve(async (req) => {
             scroll_id: nextScrollId,
             next_offset: nextOffset,
             has_more: hasMore,
-            used_scan: useScan || offset >= 950
+            used_scan: scanning,
+            pagination_incomplete: paginationIncomplete
           }),
           { headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } }
         );
@@ -1198,7 +1220,7 @@ Deno.serve(async (req) => {
             { headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } }
           );
         }
-        const enrichedItems = await fetchItemDetails(allIds);
+        const { items: enrichedItems } = await fetchItemDetails(allIds);
         return new Response(
           JSON.stringify({ success: true, items: enrichedItems, total: totalItems }),
           { headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } }
@@ -1214,12 +1236,15 @@ Deno.serve(async (req) => {
             { headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } }
           );
         }
-        let enrichedItems = await fetchItemDetails(mlIds);
-        if (profile?.is_vendor && !profile?.is_admin && targetSellerId) {
-          enrichedItems = enrichedItems.filter((it: any) => String(it.seller_id) === String(targetSellerId));
-        }
+        const detailResult = await fetchItemDetails(mlIds, true);
+        const enrichedItems = targetSellerId
+          ? detailResult.items.filter((it: any) => String(it.seller_id) === String(targetSellerId))
+          : detailResult.items;
+        const authorizedIds = new Set(enrichedItems.map((it: any) => it.id));
+        const unavailableIds = new Set(detailResult.unavailable_ids);
         return new Response(
-          JSON.stringify({ success: true, items: enrichedItems }),
+          JSON.stringify({ success: true, items: enrichedItems, unavailable_ids: [...unavailableIds],
+            missing_ids: mlIds.filter(id => !authorizedIds.has(id) && !unavailableIds.has(id)) }),
           { headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } }
         );
     }
