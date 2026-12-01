@@ -125,6 +125,7 @@ export interface MLProductGroup {
   matchLevel: MatchLevel;
   matchReasons: string[];
   conflictReasons: string[];
+  conflictItemIds?: string[];
   importStatus: ImportStatus;
   linkedProductId: string | null;
   linkedVariantId: string | null;
@@ -532,6 +533,7 @@ export function groupMLItems(
     // Collect match reasons & conflicts involving any item in this cluster
     const reasons = new Set<string>();
     const conflicts = new Set<string>();
+    const conflictItemIds = new Set<string>();
     let bestLevel: MatchLevel = clusterItems.length > 1 ? 'seller_sku' : 'single';
 
     if (clusterItems.length > 1) {
@@ -556,6 +558,7 @@ export function groupMLItems(
       for (const [key, cList] of pairConflicts.entries()) {
         if (key.split('::').includes(item.id)) {
           cList.forEach((c) => conflicts.add(c));
+          key.split('::').forEach(id => conflictItemIds.add(id));
         }
       }
     }
@@ -661,6 +664,7 @@ export function groupMLItems(
       matchLevel: conflicts.size > 0 && clusterItems.length === 1 ? 'conflict' : bestLevel,
       matchReasons: [...reasons, ...(isSeparateVariant ? ['Variante independiente: comparte código con otra presentación'] : [])],
       conflictReasons: Array.from(conflicts),
+      conflictItemIds: [...conflictItemIds],
       importStatus,
       linkedProductId: linkedProductIds.size === 1 ? Array.from(linkedProductIds)[0] : null,
       linkedVariantId,
