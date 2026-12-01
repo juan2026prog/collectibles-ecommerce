@@ -93,6 +93,7 @@ export default function MLImportModal({
   const [selectedGroupIds, setSelectedGroupIds] = useState<Set<string>>(new Set());
   const [expandedGroupIds, setExpandedGroupIds] = useState<Set<string>>(new Set());
   const [visualPage, setVisualPage] = useState(1);
+  const [includeConflicts, setIncludeConflicts] = useState(false);
   const [manualChoices, setManualChoices] = useState<Record<string, string>>({});
   const [reviewOpen, setReviewOpen] = useState<string | null>(null);
   const [reviewChoice, setReviewChoice] = useState('');
@@ -151,6 +152,7 @@ export default function MLImportModal({
     setSelectedGroupIds(new Set());
     setCategoryOverrides({});
     setManualChoices({});
+    setIncludeConflicts(false);
     setReviewOpen(null);
     setReviewChoice('');
     setVisualPage(1);
@@ -341,7 +343,13 @@ export default function MLImportModal({
   const canManuallyChoose = (g: MLProductGroup, choice: string) => choice === '__group__'
     ? g.items.length > 1 && g.linkedMlIds.length === 0 && !g.items.some(it => existingProducts.some(p => p.ml_item_id === it.id))
     : g.items.some(it => it.id === choice) && !g.linkedMlIds.includes(choice) && !existingProducts.some(p => p.ml_item_id === choice);
-  const manualChoiceFor = (g: MLProductGroup) => requiresReview(g) && manualChoices[g.groupId] && canManuallyChoose(g, manualChoices[g.groupId]) ? manualChoices[g.groupId] : '';
+  const defaultConflictChoice = (g: MLProductGroup) => requiresReview(g) && g.importStatus !== 'pending_verification' ? [g.primaryItem, ...g.items].find(it => canManuallyChoose(g, it.id))?.id || '' : '';
+  const manualChoiceFor = (g: MLProductGroup) => {
+    if (!requiresReview(g) || g.importStatus === 'pending_verification') return '';
+    const explicit = manualChoices[g.groupId];
+    if (explicit && canManuallyChoose(g, explicit)) return explicit;
+    return includeConflicts && selectedGroupIds.has(g.groupId) ? defaultConflictChoice(g) : '';
+  };
   const effectiveStatus = (g: MLProductGroup): ImportStatus => manualChoiceFor(g) ? 'not_imported' : g.importStatus;
   // Summary KPIs
   const summaryStats = useMemo(() => {
@@ -364,14 +372,15 @@ export default function MLImportModal({
       if (status === 'not_imported' || status === 'partial_link') counts.ready++;
     }
     return counts;
-  }, [allGroups, rawItems.length, manualChoices, existingProducts]);
+  }, [allGroups, rawItems.length, manualChoices, existingProducts, includeConflicts, selectedGroupIds]);
 
   // Combined filtering
   const filteredGroups = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const matches = allGroups.filter((g) => {
       const status = effectiveStatus(g);
-      if (importStatusFilter === 'ready') {
+      if (importStatusFilter === 'requires_review') { if (!requiresReview(g)) return false; }
+      else if (importStatusFilter === 'ready') {
         if (status !== 'not_imported' && status !== 'partial_link') return false;
       } else if (importStatusFilter !== 'all' && status !== importStatusFilter) return false;
       if (!q) return true;
@@ -383,7 +392,7 @@ export default function MLImportModal({
       return inTitle || inIds || inSku || inGtin || inBrand;
     });
     return limit > 0 ? matches.slice(0, limit) : matches;
-  }, [allGroups, importStatusFilter, searchQuery, limit, manualChoices, existingProducts]);
+  }, [allGroups, importStatusFilter, searchQuery, limit, manualChoices, existingProducts, includeConflicts, selectedGroupIds]);
 
   // Visual pagination for smooth rendering of 1000+ products
   const totalVisualPages = Math.max(1, Math.ceil(filteredGroups.length / VISUAL_PAGE_SIZE));
@@ -394,7 +403,16 @@ export default function MLImportModal({
   }, [filteredGroups, safePage]);
 
   const scanReady = !fetching && !fetchError && !isTruncated && isDataComplete;
-  const canSelect = (g: MLProductGroup) => scanReady && (Boolean(manualChoiceFor(g)) || (g.conflictReasons.length === 0 && (g.importStatus === 'not_imported' || g.importStatus === 'partial_link')));
+  const normallySelectable = (g: MLProductGroup) => Boolean(manualChoiceFor(g)) || (g.conflictReasons.length === 0 && (g.importStatus === 'not_imported' || g.importStatus === 'partial_link'));
+  const canSelect = (g: MLProductGroup) => scanReady && (normallySelectable(g) || (includeConflicts && Boolean(defaultConflictChoice(g))));
+  const bulkCandidates = scanReady ? filteredGroups.filter(g => normallySelectable(g) || Boolean(defaultConflictChoice(g))) : [];
+  const bulkConflictCount = bulkCandidates.filter(g => requiresReview(g)).length;
+  const selectAllIncludingConflicts = () => {
+    if (!scanReady || loading) return;
+    setIncludeConflicts(true);
+    setSelectedGroupIds(new Set(bulkCandidates.map(g => g.groupId)));
+    setReviewOpen(null);
+  };
   const openReview = (g: MLProductGroup) => {
     setReviewOpen(g.groupId);
     setReviewChoice(manualChoiceFor(g) || (canManuallyChoose(g, g.primaryItem.id) ? g.primaryItem.id : ''));
@@ -447,6 +465,7 @@ export default function MLImportModal({
   };
 
   const selectedGroups = allGroups.filter((g) => selectedGroupIds.has(g.groupId) && canSelect(g));
+  const selectedConflictCount = selectedGroups.filter(g => Boolean(manualChoiceFor(g))).length;
   const chosenItem = (g: MLProductGroup) => g.items.find(it => it.id === manualChoiceFor(g)) || g.primaryItem;
   const categoryFor = (g: MLProductGroup) => categoryOverrides[g.groupId] ?? getSuggestedCategory(chosenItem(g).title);
   const groupsMissingCategory = selectedGroups.filter((g) => effectiveStatus(g) === 'not_imported' && !categoryFor(g));
@@ -617,6 +636,11 @@ export default function MLImportModal({
             </div>
           </div>
 
+          <div className="mt-3 flex flex-wrap items-center gap-3 text-xs">
+            <label className="flex items-center gap-2 font-bold text-amber-800"><input type="checkbox" checked={includeConflicts} disabled={!scanReady || loading} onChange={e => setIncludeConflicts(e.target.checked)} /> Incluir posibles duplicados y conflictos</label>
+            <button type="button" onClick={selectAllIncludingConflicts} disabled={!scanReady || loading || !bulkCandidates.length} className="rounded-md bg-blue-600 px-3 py-2 font-bold text-white disabled:opacity-50">Seleccionar todos, incluso conflictos ({bulkCandidates.length})</button>
+            <span className="text-gray-600">{bulkConflictCount} con advertencias. Se usa una publicación no vinculada por grupo conflictivo, sin fusionar ni sumar stock.</span>
+          </div>
           {/* KPI Summary Bar */}
           <div className="flex flex-wrap items-center gap-2 mt-3 pt-3 border-t border-blue-100/80 text-[11px]">
             <span className="px-2 py-0.5 rounded bg-white border border-gray-200 font-bold text-gray-700">
@@ -706,7 +730,8 @@ export default function MLImportModal({
                   <th className="p-4 w-12 pb-2">
                     <input
                       type="checkbox"
-                      title="Seleccionar visibles"
+                      title={includeConflicts ? "Seleccionar visibles, incluso conflictos" : "Seleccionar visibles"}
+                      disabled={!scanReady || loading}
                       onChange={(e) => selectVisible(e.target.checked)}
                       checked={
                         selectableVisible.length > 0 &&
@@ -977,6 +1002,7 @@ export default function MLImportModal({
           <div className="flex items-center gap-3 flex-wrap">
             <span className="text-xs font-black text-blue-900">
               {selectedGroups.length} productos únicos seleccionados ({selectedRawCount} publicaciones)
+              {selectedConflictCount > 0 && <span className="block text-amber-700 font-semibold">{selectedConflictCount} con advertencias aceptadas · se importarán sin fusión forzada</span>}
             </span>
             {selectableFiltered.length > 0 && (
               <button
