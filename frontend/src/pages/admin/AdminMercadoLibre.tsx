@@ -1184,13 +1184,13 @@ export default function AdminMercadoLibre() {
                         onClick={() => setCurationStatusFilter('review_needed')}
                         className={`text-[10px] font-black uppercase px-2.5 py-1.5 rounded-full transition-colors ${curationStatusFilter === 'review_needed' ? 'bg-orange-100 text-orange-700' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
                       >
-                        Pendientes
+                        Revisar
                       </button>
                       <button 
                         onClick={() => setCurationStatusFilter('pending')}
                         className={`text-[10px] font-black uppercase px-2.5 py-1.5 rounded-full transition-colors ${curationStatusFilter === 'pending' ? 'bg-blue-100 text-blue-700' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
                       >
-                        Vinculados
+                        Pendientes
                       </button>
                       <button 
                         onClick={() => setCurationStatusFilter('ignored')}
@@ -2263,6 +2263,7 @@ export default function AdminMercadoLibre() {
               let totalLinked = 0;
               let totalSkipped = 0;
               let totalErrors = 0;
+              const errorDetails: string[] = [];
 
               for (let i = 0; i < groups.length; i += chunkSize) {
                 const chunk = groups.slice(i, i + chunkSize);
@@ -2273,7 +2274,7 @@ export default function AdminMercadoLibre() {
                     if (r.status === 'linked') totalLinked += r.linked_count || 1;
                     else if (r.status === 'staged') totalStaged += r.staged_count || 1;
                     else if (r.status === 'skipped') totalSkipped++;
-                    else if (r.status === 'error' || r.status === 'conflict') totalErrors++;
+                    else if (r.status === 'error' || r.status === 'conflict') { totalErrors++; errorDetails.push(`${r.primary_ml_id || ''}: ${r.error || 'No se pudo importar'}`); }
                   });
                 } catch (chunkErr: any) {
                   console.error(`Error importando bloque ${i} a ${i + chunk.length}:`, chunkErr);
@@ -2295,6 +2296,7 @@ export default function AdminMercadoLibre() {
                 setCurationCategoryFilter('all');
                 setActiveTab('products');
               }
+              if (errorDetails.length) toast.error(errorDetails.slice(0, 3).join(' · '));
               setRefreshTrigger((p) => p + 1);
             } catch (e: any) {
               toast.error('Error general importando catÃ¡logo: ' + e.message);
