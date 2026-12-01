@@ -113,7 +113,7 @@ describe('ML Deduplication & Import Status Engine', () => {
 
     const groups = groupMLItems([regular, chase, used, pack3]);
     expect(groups).toHaveLength(4);
-    expect(groups.every((g) => g.importStatus === 'requires_review')).toBe(true);
+    expect(groups.every((g) => g.importStatus === 'not_imported')).toBe(true);
   });
 
   it('never merges different products with identical titles when SKU/GTIN/catalog_id are absent', () => {
@@ -286,6 +286,41 @@ describe('ML Deduplication & Import Status Engine', () => {
     const unrelated = makeItem({ id: 'MLU123', seller_custom_field: 'SKU-OTHER' });
     const groups = groupMLItems([a, b, unrelated]);
     expect(groups.find(g => g.primaryItem.id === unrelated.id)?.importStatus).toBe('not_imported');
+  });
+
+
+  it('imports Majorette assorted colors independently even when the SKU is identical', () => {
+    const colors = ['Verde', 'Violeta', 'Naranja', 'Azul'];
+    const items = colors.map((color, i) => makeItem({
+      id: 'MLU_COLOR_' + i, title: 'Majorette Neon Racers Surtidos 1:64 ' + color,
+      seller_custom_field: '3467452079966',
+      attributes: [{ id: 'COLOR', value_name: color }, { id: 'BRAND', value_name: 'Majorette' }],
+    }));
+    const groups = groupMLItems(items);
+    expect(groups).toHaveLength(4);
+    expect(groups.every(g => g.importStatus === 'not_imported')).toBe(true);
+    expect(groups.every(g => g.conflictReasons.length === 0)).toBe(true);
+    const existingGreen = {id: 'green-product', title: items[0].title, ml_item_id: items[0].id, sku: '3467452079966'};
+    const after = groupMLItems(items, [{ml_item_id: items[0].id, product_id: existingGreen.id}], [existingGreen]);
+    expect(after.find(g => g.primaryItem.id === items[0].id)?.importStatus).toBe('imported');
+    expect(after.filter(g => g.primaryItem.id !== items[0].id).every(g => g.importStatus === 'not_imported')).toBe(true);
+  });
+
+  it('groups matching violet publications even when the first SKU member is green', () => {
+    const item = (id: string, color: string, catalog_listing = false) => makeItem({
+      id, title: 'Majorette ' + color, catalog_listing, seller_custom_field: 'ASSORTED',
+      attributes: [{id:'COLOR',value_name:color}],
+    });
+    const groups = groupMLItems([item('G','Verde'),item('V1','Violeta'),item('V2','Violeta',true)]);
+    expect(groups).toHaveLength(2);
+    expect(groups.find(g => g.items.some(i => i.id === 'V1'))?.items.map(i=>i.id).sort()).toEqual(['V1','V2']);
+    expect(groups.every(g=>g.importStatus==='not_imported')).toBe(true);
+  });
+
+  it('retains review when an official link contradicts the color', () => {
+    const a = makeItem({id:'A',catalog_product_id:'CAT',attributes:[{id:'COLOR',value_name:'Verde'}]});
+    const b = makeItem({id:'B',catalog_product_id:'CAT',attributes:[{id:'COLOR',value_name:'Violeta'}]});
+    expect(groupMLItems([a,b]).every(g=>g.importStatus==='requires_review')).toBe(true);
   });
 
 });
