@@ -7,12 +7,12 @@ export function getMLLink(item: any) {
 
 export function getMLCurationState(item: any): MLCurationState {
   const link = getMLLink(item);
-  if (link) {
-    const product = link.products;
+  const product = link ? link.products : item.ml_direct_product;
+  if (link || product) {
     if (!product || !product.status || typeof product.is_active !== 'boolean') return 'linked_unknown';
     if (product.status === 'draft') return 'draft';
     if (product.status !== 'published' || !product.is_active) return 'inactive';
-    if (link.vendor_product_id) {
+    if (link?.vendor_product_id) {
       if (!link.vendor_products?.status) return 'linked_unknown';
       if (link.vendor_products.status !== 'active') return 'inactive';
     }
@@ -28,7 +28,7 @@ export function getMLCurationState(item: any): MLCurationState {
 
 export function getMLCategoryId(item: any): string | null {
   const link = getMLLink(item);
-  if (link) return link.products?.category_id || null;
+  if (link || item.ml_direct_product) return (link ? link.products : item.ml_direct_product)?.category_id || null;
   return item.raw_payload?.normalized_metadata?.suggested_category_id || null;
 }
 
@@ -56,4 +56,35 @@ export function matchesMLCategoryFilter(item: any, filter: string) {
   if (filter === 'categorized') return Boolean(category);
   if (filter === 'uncategorized') return !category;
   return category === filter;
+}
+
+// Older imports may have a real catalog product but no synchronization link.
+// Match only exact publication IDs and the owner of the authorized seller.
+export function attachMLDirectProducts(items: any[], products: any[], sellers: Array<{seller_id: string; vendor_id: string | null}>) {
+  const owners = new Map(sellers.map(s => [String(s.seller_id), s.vendor_id || null]));
+  const byId = new Map<string, any[]>();
+  for (const product of products) {
+    const key = String(product.ml_item_id || '');
+    if (!key) continue;
+    const list = byId.get(key) || [];
+    list.push(product);
+    byId.set(key, list);
+  }
+  return items.map(item => {
+    const seller = String(item.seller_id);
+    if (getMLLink(item) || !owners.has(seller)) return item;
+    const matches = (byId.get(String(item.ml_item_id)) || []).filter(p => (p.vendor_id || null) === owners.get(seller));
+    return matches.length === 1 ? { ...item, ml_direct_product: matches[0] } : item;
+  });
+}
+
+export async function loadMLDirectProducts(client: any, items: any[], sellers: Array<{seller_id: string; vendor_id: string | null}>) {
+  const ids = [...new Set(items.filter(item => !getMLLink(item)).map(item => String(item.ml_item_id)))];
+  const products: any[] = [];
+  for (let offset = 0; offset < ids.length; offset += 60) {
+    const { data, error } = await client.from('products').select('id,ml_item_id,vendor_id,status,is_active,category_id').in('ml_item_id', ids.slice(offset, offset + 60));
+    if (error) throw error;
+    products.push(...(data || []));
+  }
+  return attachMLDirectProducts(items, products, sellers);
 }
