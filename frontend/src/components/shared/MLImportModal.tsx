@@ -28,6 +28,7 @@ export interface SelectedImportGroup {
   linked_variant_id: string | null;
   import_status: ImportStatus;
   category_id?: string;
+  manual_resolution?: 'import_single' | 'keep_group';
 }
 
 interface MLImportModalProps {
@@ -85,13 +86,16 @@ export default function MLImportModal({
   const [limit, setLimit] = useState<number>(20);
   const [itemStatus, setItemStatus] = useState<string>('active');
   const [orderBy, setOrderBy] = useState<string>('start_time_desc');
-  const [importStatusFilter, setImportStatusFilter] = useState<'all' | ImportStatus>('all');
+  const [importStatusFilter, setImportStatusFilter] = useState<'all' | 'ready' | ImportStatus>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
   // UI state
   const [selectedGroupIds, setSelectedGroupIds] = useState<Set<string>>(new Set());
   const [expandedGroupIds, setExpandedGroupIds] = useState<Set<string>>(new Set());
   const [visualPage, setVisualPage] = useState(1);
+  const [manualChoices, setManualChoices] = useState<Record<string, string>>({});
+  const [reviewOpen, setReviewOpen] = useState<string | null>(null);
+  const [reviewChoice, setReviewChoice] = useState('');
   const [categoryOverrides, setCategoryOverrides] = useState<Record<string, string>>({});
   const [categories, setCategories] = useState<Array<{ id: string; name: string; slug: string }>>([]);
 
@@ -146,6 +150,9 @@ export default function MLImportModal({
     setExistingProducts([]);
     setSelectedGroupIds(new Set());
     setCategoryOverrides({});
+    setManualChoices({});
+    setReviewOpen(null);
+    setReviewChoice('');
     setVisualPage(1);
 
     try {
@@ -330,6 +337,12 @@ export default function MLImportModal({
     return grouped;
   }, [rawItems, existingLinks, existingProducts, isDataComplete]);
 
+  const requiresReview = (g: MLProductGroup) => g.importStatus === 'requires_review' || (g.importStatus !== 'imported' && g.conflictReasons.length > 0);
+  const canManuallyChoose = (g: MLProductGroup, choice: string) => choice === '__group__'
+    ? g.items.length > 1 && g.linkedMlIds.length === 0 && !g.items.some(it => existingProducts.some(p => p.ml_item_id === it.id))
+    : g.items.some(it => it.id === choice) && !g.linkedMlIds.includes(choice) && !existingProducts.some(p => p.ml_item_id === choice);
+  const manualChoiceFor = (g: MLProductGroup) => requiresReview(g) && manualChoices[g.groupId] && canManuallyChoose(g, manualChoices[g.groupId]) ? manualChoices[g.groupId] : '';
+  const effectiveStatus = (g: MLProductGroup): ImportStatus => manualChoiceFor(g) ? 'not_imported' : g.importStatus;
   // Summary KPIs
   const summaryStats = useMemo(() => {
     const counts = {
@@ -340,23 +353,27 @@ export default function MLImportModal({
       imported: 0,
       partialLink: 0,
       requiresReview: 0,
+      ready: 0,
     };
     for (const g of allGroups) {
-      if (g.importStatus === 'not_imported') counts.notImported++;
-      else if (g.importStatus === 'imported') counts.imported++;
-      else if (g.importStatus === 'partial_link') counts.partialLink++;
-      else if (g.importStatus === 'requires_review') counts.requiresReview++;
+      const status = effectiveStatus(g);
+      if (status === 'not_imported') counts.notImported++;
+      else if (status === 'imported') counts.imported++;
+      else if (status === 'partial_link') counts.partialLink++;
+      else if (status === 'requires_review') counts.requiresReview++;
+      if (status === 'not_imported' || status === 'partial_link') counts.ready++;
     }
     return counts;
-  }, [allGroups, rawItems.length]);
+  }, [allGroups, rawItems.length, manualChoices, existingProducts]);
 
   // Combined filtering
   const filteredGroups = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const matches = allGroups.filter((g) => {
-      if (importStatusFilter !== 'all' && g.importStatus !== importStatusFilter) {
-        return false;
-      }
+      const status = effectiveStatus(g);
+      if (importStatusFilter === 'ready') {
+        if (status !== 'not_imported' && status !== 'partial_link') return false;
+      } else if (importStatusFilter !== 'all' && status !== importStatusFilter) return false;
       if (!q) return true;
       const inTitle = g.primaryItem.title.toLowerCase().includes(q);
       const inIds = g.items.some((it) => it.id.toLowerCase().includes(q));
@@ -366,7 +383,7 @@ export default function MLImportModal({
       return inTitle || inIds || inSku || inGtin || inBrand;
     });
     return limit > 0 ? matches.slice(0, limit) : matches;
-  }, [allGroups, importStatusFilter, searchQuery, limit]);
+  }, [allGroups, importStatusFilter, searchQuery, limit, manualChoices, existingProducts]);
 
   // Visual pagination for smooth rendering of 1000+ products
   const totalVisualPages = Math.max(1, Math.ceil(filteredGroups.length / VISUAL_PAGE_SIZE));
@@ -376,7 +393,24 @@ export default function MLImportModal({
     return filteredGroups.slice(start, start + VISUAL_PAGE_SIZE);
   }, [filteredGroups, safePage]);
 
-  const canSelect = (g: MLProductGroup) => !fetching && !fetchError && !isTruncated && isDataComplete && g.conflictReasons.length === 0 && (g.importStatus === 'not_imported' || g.importStatus === 'partial_link');
+  const scanReady = !fetching && !fetchError && !isTruncated && isDataComplete;
+  const canSelect = (g: MLProductGroup) => scanReady && (Boolean(manualChoiceFor(g)) || (g.conflictReasons.length === 0 && (g.importStatus === 'not_imported' || g.importStatus === 'partial_link')));
+  const openReview = (g: MLProductGroup) => {
+    setReviewOpen(g.groupId);
+    setReviewChoice(manualChoiceFor(g) || (canManuallyChoose(g, g.primaryItem.id) ? g.primaryItem.id : ''));
+  };
+  const approveManualChoice = (g: MLProductGroup) => {
+    if (!scanReady || !reviewChoice || !canManuallyChoose(g, reviewChoice)) return;
+    setManualChoices(prev => ({ ...prev, [g.groupId]: reviewChoice }));
+    setSelectedGroupIds(prev => new Set([...prev, g.groupId]));
+    setReviewOpen(null);
+    // Preserve visibility even if the original filter was 'requires_review'.
+    setImportStatusFilter('all');
+  };
+  const undoManualChoice = (g: MLProductGroup) => {
+    setManualChoices(prev => { const next = { ...prev }; delete next[g.groupId]; return next; });
+    setSelectedGroupIds(prev => { const next = new Set(prev); next.delete(g.groupId); return next; });
+  };
   const selectableVisible = visibleGroups.filter(canSelect);
   const selectableFiltered = filteredGroups.filter(canSelect);
 
@@ -413,21 +447,26 @@ export default function MLImportModal({
   };
 
   const selectedGroups = allGroups.filter((g) => selectedGroupIds.has(g.groupId) && canSelect(g));
-  const categoryFor = (g: MLProductGroup) => categoryOverrides[g.groupId] ?? getSuggestedCategory(g.primaryItem.title);
-  const groupsMissingCategory = selectedGroups.filter((g) => g.importStatus === 'not_imported' && !categoryFor(g));
+  const chosenItem = (g: MLProductGroup) => g.items.find(it => it.id === manualChoiceFor(g)) || g.primaryItem;
+  const categoryFor = (g: MLProductGroup) => categoryOverrides[g.groupId] ?? getSuggestedCategory(chosenItem(g).title);
+  const groupsMissingCategory = selectedGroups.filter((g) => effectiveStatus(g) === 'not_imported' && !categoryFor(g));
   const missingCategory = groupsMissingCategory.length > 0;
-  const selectedRawCount = selectedGroups.reduce((acc, g) => acc + g.items.length, 0);
+  const selectedRawCount = selectedGroups.reduce((acc, g) => acc + (manualChoiceFor(g) && manualChoiceFor(g) !== '__group__' ? 1 : g.items.length), 0);
 
   const handleConfirmImport = () => {
     if (loading || missingCategory || selectedGroups.length === 0) return;
-    const payload: SelectedImportGroup[] = selectedGroups.map((g) => ({
-      primary_ml_id: g.primaryItem.id,
-      ml_item_ids: g.items.map((it) => it.id),
-      linked_product_id: g.linkedProductId,
-      linked_variant_id: g.linkedVariantId,
-      import_status: g.importStatus,
-      ...(g.importStatus === 'not_imported' ? { category_id: categoryFor(g) } : {}),
-    }));
+    const payload: SelectedImportGroup[] = selectedGroups.map((g) => {
+      const manual = manualChoiceFor(g);
+      return {
+        primary_ml_id: chosenItem(g).id,
+        ml_item_ids: manual && manual !== '__group__' ? [manual] : g.items.map(it => it.id),
+        linked_product_id: manual ? null : g.linkedProductId,
+        linked_variant_id: manual ? null : g.linkedVariantId,
+        import_status: manual ? 'requires_review' : g.importStatus,
+        ...(effectiveStatus(g) === 'not_imported' ? { category_id: categoryFor(g) } : {}),
+        ...(manual ? { manual_resolution: manual === '__group__' ? 'keep_group' as const : 'import_single' as const } : {}),
+      };
+    });
     onImportGroups(payload);
   };
 
@@ -568,10 +607,12 @@ export default function MLImportModal({
                 className="text-xs font-bold bg-white border border-blue-200 text-blue-700 rounded-md px-2 py-1.5 outline-none shadow-sm"
               >
                 <option value="all">Todos</option>
-                <option value="not_imported">No importados</option>
+                <option value="ready">Listos para importar o vincular</option>
+                <option value="not_imported">Solo nuevos (sin importar)</option>
                 <option value="imported">Ya importados</option>
                 <option value="partial_link">Vinculación parcial</option>
                 <option value="requires_review">Requiere revisión</option>
+                <option value="pending_verification">Verificación pendiente</option>
               </select>
             </div>
           </div>
@@ -591,9 +632,12 @@ export default function MLImportModal({
                 Agrupadas (deduplicadas): +{summaryStats.groupedExtra}
               </span>
             )}
-            <span className="px-2 py-0.5 rounded bg-green-50 border border-green-200 font-semibold text-green-700">
+            <button type="button" onClick={() => { setImportStatusFilter('ready'); setVisualPage(1); }} className={`px-2 py-0.5 rounded bg-green-50 border border-green-200 font-semibold text-green-700 hover:bg-green-100 ${importStatusFilter === 'ready' ? 'ring-2 ring-green-400' : ''}`}>
+              Listos: {summaryStats.ready}
+            </button>
+            <button type="button" onClick={() => { setImportStatusFilter('not_imported'); setVisualPage(1); }} className="px-2 py-0.5 rounded bg-green-50 border border-green-200 font-semibold text-green-700 hover:bg-green-100">
               No importados: {summaryStats.notImported}
-            </span>
+            </button>
             <span className="px-2 py-0.5 rounded bg-sky-50 border border-sky-200 font-semibold text-sky-700">
               Ya importados: {summaryStats.imported}
             </span>
@@ -603,9 +647,9 @@ export default function MLImportModal({
               </span>
             )}
             {summaryStats.requiresReview > 0 && (
-              <span className="px-2 py-0.5 rounded bg-red-50 border border-red-200 font-semibold text-red-700">
+              <button type="button" onClick={() => { setImportStatusFilter('requires_review'); setVisualPage(1); }} className={`px-2 py-0.5 rounded bg-red-50 border border-red-200 font-semibold text-red-700 hover:bg-red-100 ${importStatusFilter === 'requires_review' ? 'ring-2 ring-red-400' : ''}`}>
                 Requieren revisión: {summaryStats.requiresReview}
-              </span>
+              </button>
             )}
             <span className="ml-auto text-[10px] font-bold uppercase tracking-wider">
               {fetching ? (
@@ -793,7 +837,7 @@ export default function MLImportModal({
                           </div>
                         </td>
                         <td className="p-4 align-top text-xs">
-                          {group.importStatus === 'imported' || group.importStatus === 'partial_link' ? (
+                          {effectiveStatus(group) === 'imported' || effectiveStatus(group) === 'partial_link' ? (
                             <span className="text-[10px] text-gray-500">Conserva categoría existente</span>
                           ) : (
                             <select
@@ -822,11 +866,49 @@ export default function MLImportModal({
                           )}
                         </td>
                         <td className="p-4 align-top text-right pr-6">
-                          {renderImportStatusBadge(group.importStatus)}
-                          {group.conflictReasons.length > 0 && <p className="mt-1 text-[10px] text-red-600">Importación bloqueada: revisar publicaciones antes de crear el producto.</p>}
+                          {manualChoiceFor(group) ? (
+                            <div className="space-y-1">
+                              <span className="inline-flex px-2 py-1 rounded text-[10px] font-bold bg-green-100 text-green-800">Importación manual</span>
+                              <p className="text-[10px] text-gray-600">{manualChoiceFor(group) === '__group__' ? 'Grupo sujeto a validación' : chosenItem(group).id}</p>
+                              <button type="button" onClick={() => undoManualChoice(group)} className="text-[10px] font-bold text-blue-700 underline">Deshacer decisión</button>
+                            </div>
+                          ) : requiresReview(group) ? (
+                            <button type="button" onClick={() => openReview(group)} disabled={!scanReady || loading} className="inline-flex items-center gap-1 px-2 py-1 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[10px] font-bold disabled:opacity-50">
+                              <AlertTriangle className="w-3 h-3" /> Revisar / importar igual
+                            </button>
+                          ) : renderImportStatusBadge(group.importStatus)}
                         </td>
                       </tr>
 
+                      {reviewOpen === group.groupId && (
+                        <tr className="bg-amber-50/60">
+                          <td colSpan={6} className="p-4">
+                            <div className="border border-amber-200 rounded-xl bg-white p-3 space-y-3 text-xs">
+                              <div className="flex justify-between items-center gap-2"><strong>Resolver conflicto manualmente</strong><button type="button" onClick={() => setReviewOpen(null)} aria-label="Cerrar revisión"><X className="w-4 h-4"/></button></div>
+                              <p className="text-amber-800">{group.conflictReasons.join(' · ') || 'Revisá la relación entre publicaciones.'}</p>
+                              <p className="text-gray-600">Elegí la publicación que querés importar como producto independiente. No se copiará el stock de las demás ni se cambiarán vínculos existentes.</p>
+                              {group.items.map(it => (
+                                <label key={it.id} className="flex items-center gap-2 border rounded p-2">
+                                  <input type="radio" name={`resolve-${group.groupId}`} value={it.id} checked={reviewChoice === it.id} disabled={!canManuallyChoose(group,it.id)} onChange={() => setReviewChoice(it.id)} />
+                                  <span className="flex-1">{it.title} <span className="text-gray-500">· {it.id} · {it.catalog_listing ? 'Catálogo' : 'Tradicional'}</span></span>
+                                  <span className="font-semibold">{it.currency_id || 'UYU'} {it.price} · {it.available_quantity || 0} u.</span>
+                                  {!canManuallyChoose(group,it.id) && <span className="text-blue-700">Ya vinculada</span>}
+                                </label>
+                              ))}
+                              {canManuallyChoose(group,'__group__') && <label className="flex items-center gap-2 border rounded p-2"><input type="radio" name={`resolve-${group.groupId}`} checked={reviewChoice === '__group__'} onChange={() => setReviewChoice('__group__')} /> Importar juntas las {group.items.length} publicaciones como un producto (solo si el servidor confirma compatibilidad y stock).</label>}
+                              {(group.conflictItemIds || []).some(id => !group.items.some(it => it.id === id)) && (
+                                <div className="text-gray-600 space-y-1"><strong>Otras publicaciones relacionadas con la advertencia</strong>
+                                  {rawItems.filter(it => (group.conflictItemIds || []).includes(it.id) && !group.items.some(own => own.id === it.id)).map(it => <div key={it.id}>{it.title} · {it.id} · {it.available_quantity || 0} u.</div>)}
+                                </div>
+                              )}
+                              <div className="flex items-center justify-end gap-3">
+                                <button type="button" onClick={() => setReviewOpen(null)} className="text-gray-600 font-bold">Cancelar</button>
+                                <button type="button" onClick={() => approveManualChoice(group)} disabled={!reviewChoice || !canManuallyChoose(group,reviewChoice) || !scanReady} className="rounded bg-blue-600 px-3 py-2 font-bold text-white disabled:opacity-50">Importar igual — confirmar selección</button>
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
                       {isExpanded && (
                         <tr key={`${group.groupId}_expanded`} className="bg-slate-50/80">
                           <td colSpan={6} className="px-6 py-3">

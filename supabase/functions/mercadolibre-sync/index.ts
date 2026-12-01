@@ -3088,6 +3088,7 @@ Deno.serve(async (req) => {
           linked_variant_id?: string | null;
           import_status?: string;
           category_id?: string;
+          manual_resolution?: 'import_single' | 'keep_group';
         }> = Array.isArray(body.groups) ? body.groups : [];
 
         if (!groups.length) {
@@ -3112,8 +3113,16 @@ Deno.serve(async (req) => {
 
           try {
             if (!mlIds.includes(grp.primary_ml_id)) throw new Error('La publicación principal no pertenece al grupo.');
-            if (grp.import_status === 'requires_review' || grp.import_status === 'pending_verification') {
+            const manual = grp.manual_resolution;
+            if (manual !== undefined && manual !== 'import_single' && manual !== 'keep_group') throw new Error('Resolución manual inválida.');
+            if (grp.import_status === 'pending_verification' || (grp.import_status === 'requires_review' && !manual)) {
               throw new Error('El producto tiene una verificación pendiente y no puede importarse automáticamente.');
+            }
+            if (manual) {
+              if (grp.import_status !== 'requires_review' || grp.linked_product_id || grp.linked_variant_id ||
+                  (manual === 'import_single' && mlIds.length !== 1) || (manual === 'keep_group' && mlIds.length < 2) || !grp.category_id) {
+                throw new Error('La resolución manual exige una selección explícita sin vínculo forzado y con categoría.');
+              }
             }
             // 1. Check existing links for any ml_item_id in this group (idempotency + multivendor isolation)
             let linkQuery = supabase
@@ -3123,6 +3132,15 @@ Deno.serve(async (req) => {
             linkQuery = linkQuery.eq('seller_id', groupSellerId);
             const { data: existingLinks, error: existingLinkError } = await linkQuery;
             if (existingLinkError) throw existingLinkError;
+            if (manual && existingLinks?.length) {
+              throw new Error('Una publicación seleccionada ya está vinculada. No se creará otro producto ni se cambiará el vínculo.');
+            }
+            if (manual) {
+              const { data: priorProducts, error: priorProductsError } = await supabase.from('products')
+                .select('id').in('ml_item_id', mlIds).limit(1);
+              if (priorProductsError) throw priorProductsError;
+              if (priorProducts?.length) throw new Error('Una publicación ya tiene un producto interno. Revisá la vinculación existente.');
+            }
             const linkedIds = new Set((existingLinks || []).map((l: any) => l.product_id).filter(Boolean));
             if (linkedIds.size > 1 || (grp.linked_product_id && linkedIds.size && !linkedIds.has(grp.linked_product_id))) {
               throw new Error('Las publicaciones están vinculadas a productos diferentes. Requieren revisión.');
@@ -3228,6 +3246,7 @@ Deno.serve(async (req) => {
                 normalized_metadata: {
                   ...previousMeta,
                   suggested_category_id: suggestedCategoryId,
+                  ...(manual ? { manual_import_resolution: { mode: manual, decided_at: new Date().toISOString(), selected_ml_ids: mlIds } } : {}),
                   is_group_secondary: mlId !== grp.primary_ml_id,
                   clean_title: cleanTitleText,
                   extracted_seller_sku: sellerSku,

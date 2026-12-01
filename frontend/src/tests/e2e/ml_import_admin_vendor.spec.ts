@@ -78,6 +78,9 @@ function buildFixtureItems(count: number, sellerId: string) {
       attributes: [{ id: 'BRAND', value_name: 'Hasbro' }],
     });
   }
+  // Explicitly contradictory official metadata; review must be actionable.
+  Object.assign(items[8], { title: 'Funko Pop QA conflicto pack', catalog_product_id: 'QA-CONFLICT-PACK', attributes: [{id:'UNITS_PER_PACK',value_name:'1'}] });
+  Object.assign(items[9], { title: 'Funko Pop QA conflicto pack catálogo', catalog_product_id: 'QA-CONFLICT-PACK', catalog_listing: true, attributes: [{id:'UNITS_PER_PACK',value_name:'2'}] });
   return items;
 }
 
@@ -233,6 +236,20 @@ test.describe('ML Bulk Import, Deduplication & Multivendor E2E (Staging)', () =>
     await expect(page.locator('text=Totales confirmados')).toBeVisible({ timeout: 20000 });
 
     expect(importCapture.getListCalls()).toBe(scansBeforeQuantityChange);
+    await statusSelect.selectOption('ready');
+    await expect(page.getByRole('button', {name: 'Revisar / importar igual'})).toHaveCount(0);
+    await statusSelect.selectOption('requires_review');
+    const conflictRow = page.locator('tbody tr').filter({hasText:'MLU_VOL_8'}).first();
+    await expect(conflictRow).toBeVisible();
+    await conflictRow.getByRole('button', {name:'Revisar / importar igual'}).click();
+    await expect(page.getByText('Resolver conflicto manualmente')).toBeVisible();
+    await page.getByRole('button', {name:'Importar igual — confirmar selección'}).click();
+    await expect(page.getByText('Importación manual').first()).toBeVisible();
+    const manualRow = page.locator('tbody tr').filter({hasText:'MLU_VOL_8'}).first();
+    await expect(manualRow.locator('input[type="checkbox"]')).toBeChecked();
+    const manualCategory = manualRow.getByRole('combobox', {name:/Categoría de Funko Pop QA conflicto pack/});
+    const manualOptions = await manualCategory.locator('option').evaluateAll(nodes => nodes.map(n => (n as HTMLOptionElement).value).filter(Boolean));
+    await manualCategory.selectOption(manualOptions[0]);
     const doomRow = page.locator('tbody tr').filter({ hasText: 'Marvel Avengers Doomsday — Máscara Doctor Doom' }).first();
     const category = doomRow.getByRole('combobox', { name: /Categoría de Marvel Avengers/ });
     await expect(category.locator('option').nth(1)).toBeAttached({ timeout: 15000 });
@@ -243,9 +260,14 @@ test.describe('ML Bulk Import, Deduplication & Multivendor E2E (Staging)', () =>
     await doomRow.locator('input[type="checkbox"]').check();
     await page.getByRole('button', { name: 'CONFIRMAR IMPORTACIÓN' }).click();
     await expect.poll(() => importCapture.getImportCalls()).toBeGreaterThan(0);
-    expect(importCapture.importedGroups).toHaveLength(1);
-    expect(importCapture.importedGroups[0].category_id).toBe(chosenCategory);
-    expect(importCapture.importedGroups[0].ml_item_ids).toEqual(['MLU1543120102', 'MLU1543120104']);
+    expect(importCapture.importedGroups).toHaveLength(2);
+    const doom = importCapture.importedGroups.find(g => g.primary_ml_id === 'MLU1543120102');
+    const manual = importCapture.importedGroups.find(g => g.primary_ml_id === 'MLU_VOL_8');
+    expect(doom.category_id).toBe(chosenCategory);
+    expect(doom.ml_item_ids).toEqual(['MLU1543120102', 'MLU1543120104']);
+    expect(manual.manual_resolution).toBe('import_single');
+    expect(manual.ml_item_ids).toEqual(['MLU_VOL_8']);
+    expect(manual.linked_product_id).toBeNull();
   });
 
   test('Vendor MLImportModal: shared modal, 200/500/Todos & partial link', async ({ page }) => {
