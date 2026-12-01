@@ -360,6 +360,15 @@ export function groupMLItems(
   const pairReasons = new Map<string, { level: MatchLevel; reason: string }>();
   const pairConflicts = new Map<string, string[]>();
   const separateVariants = new Set<string>();
+  const blocksIndependentImport = (aId: string, bId: string, level: MatchLevel, reason: string) => {
+    if (level === 'official_relation' || reason.startsWith('Marca diferente')) return true;
+    const a = uniqueMap.get(aId)!;
+    const b = uniqueMap.get(bId)!;
+    // Same title in traditional/catalog listings with contradictory metadata is
+    // ambiguous, not proof of a second commercial product.
+    return Boolean(a.catalog_listing) !== Boolean(b.catalog_listing) &&
+      a.title.trim().toLowerCase() === b.title.trim().toLowerCase();
+  };
 
   const recordMatch = (aId: string, bId: string, level: MatchLevel, reason: string) => {
     if (String(uniqueMap.get(aId)?.seller_id || '') !== String(uniqueMap.get(bId)?.seller_id || '')) return;
@@ -373,10 +382,12 @@ export function groupMLItems(
 
     if (membersB.length > 0) {
       const conflictsFound: string[] = [];
+      const blockingConflicts: string[] = [];
       for (const ma of membersA) {
         for (const mb of membersB) {
           const c = checkVariantCompatibility(identities.get(ma)!, identities.get(mb)!);
           if (c && !conflictsFound.includes(c)) conflictsFound.push(c);
+          if (c && blocksIndependentImport(ma, mb, level, c) && !blockingConflicts.includes(c)) blockingConflicts.push(c);
         }
       }
       if (conflictsFound.length > 0) {
@@ -385,9 +396,9 @@ export function groupMLItems(
         // identity is a blocking conflict. Mark all affected members so a shared
         // code cannot automatically relink them to an unrelated internal variant.
         for (const id of [...membersA, ...membersB]) separateVariants.add(id);
-        if (level !== 'official_relation') return;
+        if (blockingConflicts.length === 0) return;
         const existing = pairConflicts.get(key) || [];
-        for (const c of conflictsFound) {
+        for (const c of blockingConflicts) {
           if (!existing.includes(c)) existing.push(c);
         }
         pairConflicts.set(key, existing);
@@ -404,7 +415,7 @@ export function groupMLItems(
       if (conflict) {
         separateVariants.add(aId);
         separateVariants.add(bId);
-        if (level !== 'official_relation') return;
+        if (!blocksIndependentImport(aId, bId, level, conflict)) return;
         const existing = pairConflicts.get(key) || [];
         if (!existing.includes(conflict)) existing.push(conflict);
         pairConflicts.set(key, existing);
@@ -540,7 +551,7 @@ export function groupMLItems(
       }
     }
 
-    // Check if any item in cluster had a variant conflict with another item outside cluster
+    // Check if any item in cluster had an ambiguous identity conflict with another cluster
     for (const item of clusterItems) {
       for (const [key, cList] of pairConflicts.entries()) {
         if (key.split('::').includes(item.id)) {
