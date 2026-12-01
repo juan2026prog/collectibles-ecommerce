@@ -414,7 +414,8 @@ export default function MLImportModal({
 
   const selectedGroups = allGroups.filter((g) => selectedGroupIds.has(g.groupId) && canSelect(g));
   const categoryFor = (g: MLProductGroup) => categoryOverrides[g.groupId] ?? getSuggestedCategory(g.primaryItem.title);
-  const missingCategory = selectedGroups.some((g) => g.importStatus === 'not_imported' && !categoryFor(g));
+  const groupsMissingCategory = selectedGroups.filter((g) => g.importStatus === 'not_imported' && !categoryFor(g));
+  const missingCategory = groupsMissingCategory.length > 0;
   const selectedRawCount = selectedGroups.reduce((acc, g) => acc + g.items.length, 0);
 
   const handleConfirmImport = () => {
@@ -806,7 +807,10 @@ export default function MLImportModal({
                               {categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
                             </select>
                           )}
-                          {group.matchReasons.length > 0 && (
+                          {group.matchReasons.some(reason => reason.startsWith('Variante independiente')) && (
+                            <span className="block text-[10px] text-green-700 mt-1 font-semibold">Variante independiente · no se fusiona</span>
+                          )}
+                          {group.matchReasons.length > 0 && !group.matchReasons[0].startsWith('Variante independiente') && (
                             <span className="block text-[9px] text-blue-600 mt-1 font-semibold">
                               {group.matchReasons[0]}
                             </span>
@@ -943,7 +947,16 @@ export default function MLImportModal({
             >
               Cancelar
             </button>
-            {missingCategory && <span className="text-xs text-red-600 self-center">Elegí una categoría para cada producto nuevo.</span>}
+            {missingCategory && (
+              <div className="flex flex-col gap-1 self-center text-xs">
+                <label className="font-semibold text-amber-700">{groupsMissingCategory.length} seleccionados sin categoría</label>
+                <select aria-label="Categoría para seleccionados sin categoría" value="" className="rounded border border-amber-200 px-2 py-1"
+                  onChange={e => { const id = e.target.value; if (id) setCategoryOverrides(prev => ({ ...prev, ...Object.fromEntries(groupsMissingCategory.map(g => [g.groupId, id])) })); }}>
+                  <option value="">Asignar categoría a los que faltan</option>
+                  {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+              </div>
+            )}
             <button
               onClick={handleConfirmImport}
               disabled={selectedGroups.length === 0 || loading || missingCategory}
