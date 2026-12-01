@@ -10,7 +10,7 @@ import { useToast } from '../../components/admin/Toast';
 import { useConfirmModal } from '../../components/admin/ConfirmModal';
 import { updateCachedSettings } from '../../hooks/useSiteSettings';
 import MLImportModal, { SelectedImportGroup } from '../../components/shared/MLImportModal';
-import { getMLCurationState, getMLCategoryId, ML_CURATION_LABELS, ML_CURATION_COLORS, canCurateMLItem, matchesMLCategoryFilter } from '../../lib/ml/mlCurationState';
+import { getMLCurationState, getMLCategoryId, ML_CURATION_LABELS, ML_CURATION_COLORS, canCurateMLItem, matchesMLCategoryFilter, loadMLDirectProducts } from '../../lib/ml/mlCurationState';
 
 // Edge Function helpers
 async function callSyncEdge(body: any) {
@@ -106,6 +106,7 @@ export default function AdminMercadoLibre() {
   const [curationStatusFilter, setCurationStatusFilter] = useState('pending');
   const [curationSearch, setCurationSearch] = useState('');
   const [curationCategoryFilter, setCurationCategoryFilter] = useState('all');
+  const [curationSellerFilter, setCurationSellerFilter] = useState('all');
   const [selectedCurationItem, setSelectedCurationItem] = useState<any>(null);
   const [selectedCurationIds, setSelectedCurationIds] = useState<Set<string>>(new Set());
 
@@ -169,7 +170,7 @@ export default function AdminMercadoLibre() {
     }
   }, [activeTab, refreshTrigger]);
 
-  useEffect(() => { setSelectedCurationIds(new Set()); setSelectedCurationItem(null); }, [curationStatusFilter, curationCategoryFilter]);
+  useEffect(() => { setSelectedCurationIds(new Set()); setSelectedCurationItem(null); }, [curationStatusFilter, curationCategoryFilter, curationSellerFilter]);
 
   // Fetch sync/linked data when tab is active
   useEffect(() => {
@@ -384,8 +385,11 @@ export default function AdminMercadoLibre() {
         all.push(...(data || []));
         if (!data || data.length < pageSize) break;
       }
-      setCurationItems(all);
-      setSelectedCurationItem((current: any) => current ? all.find(row => row.id === current.id) || null : null);
+      const { data: owners, error: ownersError } = await supabase.from('ml_seller_accounts').select('seller_id, vendor_id');
+      if (ownersError) throw ownersError;
+      const enriched = await loadMLDirectProducts(supabase, all, owners || []);
+      setCurationItems(enriched);
+      setSelectedCurationItem((current: any) => current ? enriched.find(row => row.id === current.id) || null : null);
       setSelectedCurationIds(new Set());
     } catch (err: any) {
       toast.error('Error al obtener productos por revisar: ' + err.message);
@@ -919,12 +923,13 @@ export default function AdminMercadoLibre() {
   }
 
   // Filter curation items matching query
-  const curationStates = curationItems.reduce((counts: Record<string, number>, item) => { const state = getMLCurationState(item); counts[state] = (counts[state] || 0) + 1; return counts; }, {});
+  const accountCurationItems = curationItems.filter(item => curationSellerFilter === 'all' || String(item.seller_id) === curationSellerFilter);
+  const curationStates = accountCurationItems.reduce((counts: Record<string, number>, item) => { const state = getMLCurationState(item); counts[state] = (counts[state] || 0) + 1; return counts; }, {});
   const categoryLabel = (item: any) => {
     const id = getMLCategoryId(item);
     return id ? (categories.find(c => c.id === id)?.name || (!categoryLoaded || categoryLoadError ? 'Categoría asignada (nombre pendiente)' : 'Categoría asignada (no disponible)')) : 'Sin categoría registrada';
   };
-  const filteredCurationItems = curationItems.filter(item => {
+  const filteredCurationItems = accountCurationItems.filter(item => {
     if (curationStatusFilter !== 'all' && getMLCurationState(item) !== curationStatusFilter) return false;
     if (!matchesMLCategoryFilter(item, curationCategoryFilter)) return false;
     const cleanTitleText = item.raw_payload?.normalized_metadata?.clean_title || item.title;
@@ -1189,17 +1194,22 @@ export default function AdminMercadoLibre() {
                   <div className="flex items-center justify-between">
                     <h3 className="font-bold text-gray-900 flex items-center gap-2 text-sm">
                       <Layers className="w-4 h-4 text-blue-600" />
-                      Publicaciones importadas ({filteredCurationItems.length} de {curationItems.length})
+                      Publicaciones importadas ({filteredCurationItems.length} de {accountCurationItems.length})
                     </h3>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {([['all','Todas'],['pending','Pendientes'],['review_needed','Revisar'],['draft','Borradores'],['published','Publicadas'],['inactive','No visibles'],['linked_unknown','Verificar vínculo'],['secondary','Agrupadas'],['ignored','Ignoradas']] as const).map(([key,label]) => (
                       <button key={key} type="button" onClick={() => setCurationStatusFilter(key)} className={`text-[10px] font-bold px-2 py-1.5 rounded-lg border ${curationStatusFilter === key ? 'bg-blue-100 text-blue-800 border-blue-300' : 'bg-white text-gray-600 border-gray-200'}`}>
-                        {label} ({key === 'all' ? curationItems.length : curationStates[key] || 0})
+                        {label} ({key === 'all' ? accountCurationItems.length : curationStates[key] || 0})
                       </button>
                     ))}
                   </div>
+                  <select aria-label="Cuenta Mercado Libre" className="w-full text-xs border rounded-lg px-2 py-1.5" value={curationSellerFilter} onChange={e => setCurationSellerFilter(e.target.value)}>
+                    <option value="all">Todas las cuentas de Mercado Libre</option>
+                    {[...new Set(curationItems.map(item => String(item.seller_id)))].map(id => <option key={id} value={id}>{sellers.find(s => String(s.seller_id) === id)?.nickname || id}</option>)}
+                  </select>
                   <p className="text-[10px] text-gray-500">Importado no significa publicado. Los pendientes todavía no son productos visibles en la tienda.</p>
+                  {filteredCurationItems.some(canCurateMLItem) && <button type="button" disabled={actionLoading} className="text-xs font-bold text-blue-700" onClick={() => setSelectedCurationIds(new Set(filteredCurationItems.filter(canCurateMLItem).map(item => item.id)))}>Seleccionar todos los pendientes y por revisar del filtro</button>}
                   {categoryLoadError && <button type="button" className="text-xs text-red-600 underline" onClick={fetchCategoriesAndBrands}>No se pudieron cargar categorías. Reintentar.</button>}
 
                   <div className="flex gap-2">
@@ -1281,6 +1291,7 @@ export default function AdminMercadoLibre() {
                                 <span className="text-[9px] font-mono font-bold bg-gray-100 text-gray-500 px-1 rounded">{sku}</span>
                               )}
                               <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${ML_CURATION_COLORS[state]}`}>{ML_CURATION_LABELS[state]}</span>
+                              {item.ml_direct_product && <span className="text-[10px] text-amber-700">Sin vínculo de sincronización</span>}
                               <span className={`text-[10px] px-1.5 py-0.5 rounded ${categoryId ? 'bg-purple-50 text-purple-700' : 'bg-amber-50 text-amber-800'}`}>{categoryLabel(item)}</span>
                               {matchesCount > 0 && canCurateMLItem(item) ? (
                                 <span className={`text-[8px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-full ${hasStrongMatch ? 'bg-red-150 text-red-700' : 'bg-orange-100 text-orange-700'}`}>
@@ -1397,6 +1408,7 @@ export default function AdminMercadoLibre() {
 
                                     <div className="flex items-center">
                                       <button 
+                                        disabled={!prod || !canCurateMLItem(selectedCurationItem) || actionLoading}
                                         onClick={() => executeLinkProduct(prod.id, '')}
                                         className="px-2 py-1 text-[10px] font-black bg-slate-900 hover:bg-slate-800 text-white rounded shadow-sm hover:shadow active:scale-95 flex items-center gap-0.5"
                                       >
