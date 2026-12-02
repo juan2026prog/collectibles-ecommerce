@@ -192,7 +192,7 @@ function serializeJsonLd(value) {
 }
 
 function generateCanonical(type, slug) {
-  if (type === 'home' || !type) return BASE_URL;
+  if (type === 'home' || !type) return `${BASE_URL}/`;
   if (type === 'shop') return `${BASE_URL}/shop`;
   if (type === 'licencias') return slug ? `${BASE_URL}/licencias/${slug}` : `${BASE_URL}/licencias`;
   if (type === 'themes') return slug ? `${BASE_URL}/themes/${slug}` : `${BASE_URL}/themes`;
@@ -1616,7 +1616,7 @@ export function createSeoPrerenderHandler(clientFactory = createPublicSupabase) 
 
     // 6. Body Content in <div id="root"> (Only for Search Crawlers and Social Bots to avoid hydration flash in browsers)
     const userAgent = (req.headers && (req.headers['user-agent'] || req.headers['User-Agent'])) || '';
-    const isBrowser = /Mozilla\/5\.0.*(Chrome|Safari|Firefox|Edge|Mobile|Opera)/i.test(userAgent) && !/Googlebot|bingbot|Baiduspider|facebookexternalhit|Twitterbot|LinkedInBot|WhatsApp|TelegramBot|Discordbot|rogerbot|outbrain|pinterest|slackbot|vkshare|w3c_validator/i.test(userAgent);
+    const isBrowser = /Mozilla\/5\.0.*(Chrome|Safari|Firefox|Edge|Mobile|Opera)/i.test(userAgent) && !/Googlebot|Google-InspectionTool|Storebot-Google|OAI-SearchBot|ChatGPT-User|bingbot|Baiduspider|facebookexternalhit|Twitterbot|LinkedInBot|WhatsApp|TelegramBot|Discordbot|rogerbot|outbrain|pinterest|slackbot|vkshare|w3c_validator/i.test(userAgent);
     const isBot = !isBrowser;
 
     if (isBot && bodyContent) {
