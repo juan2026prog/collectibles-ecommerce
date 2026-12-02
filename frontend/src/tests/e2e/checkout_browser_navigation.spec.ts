@@ -15,6 +15,11 @@ async function fixture(page: Page, provider: string) {
   let statusReads = 0;
   let newOrders = 0;
   let newPayments = 0;
+  let resumes = 0;
+  let closures = 0;
+  let currentProvider = provider;
+  let activeOrderId = orderId;
+  let recoveryBlocked = false;
   let releasePayment!: () => void;
   const paymentGate = new Promise<void>(resolve => { releasePayment = resolve; });
   // Use the real Checkout component and real browser navigation, but stub all
@@ -28,16 +33,25 @@ async function fixture(page: Page, provider: string) {
     const json = (value: unknown) => route.fulfill({ status: 200, headers: cors, contentType: 'application/json', body: JSON.stringify(value) });
     if (url.pathname.endsWith('/get-order-status')) {
       statusReads++;
-      return json({ order: { id: orderId, status: 'awaiting_payment', payment_method: provider, payment_status: 'redirected', capabilities: { scenario: 'not_paid', can_retry_payment: true, can_switch_gateway: true } } });
+      return json({ order: { id: activeOrderId, status: 'awaiting_payment', payment_method: currentProvider, payment_status: 'redirected', capabilities: { scenario: 'not_paid', can_retry_payment: true, can_switch_gateway: true } } });
     }
     if (url.pathname.endsWith('/create-order')) {
       newOrders++;
-      return json({ success: true, order: { id: orderId, total_amount: 5, payment_method: provider, currency: 'UYU' }, order_token: 'fixture-order-token' });
+      currentProvider = request.postDataJSON().payment_method;
+      activeOrderId = newOrders === 1 ? orderId : '55555555-5555-4555-8555-555555555506';
+      return json({ success: true, order: { id: activeOrderId, total_amount: 5, payment_method: currentProvider, currency: 'UYU' }, order_token: 'fixture-order-token' });
     }
     if (/\/(create-payment|create-handy-payment)$/.test(url.pathname)) {
+      const body = request.postDataJSON();
+      if (body.recovery_action === 'resume' || body.recovery_action === 'close') {
+        if (body.recovery_action === 'resume') resumes++; else closures++;
+        if (recoveryBlocked) return route.fulfill({ status:409,headers:cors,json:{error:'Pago en verificación',code:'PAYMENT_EXISTS_OR_UNVERIFIED'} });
+        if (body.recovery_action === 'close') return json({closed:true});
+        return json({checkout_url:gateway+'/mercadopago',recovered:true});
+      }
       newPayments++;
       await paymentGate;
-      return json({ url: gateway + '/' + provider, payment_url: gateway + '/' + provider, checkout_url: gateway + '/' + provider });
+      return json({ url: gateway + '/' + currentProvider, payment_url: gateway + '/' + currentProvider, checkout_url: gateway + '/' + currentProvider });
     }
     if (url.pathname.endsWith('/rpc/get_public_payment_providers')) {
       return json([{ provider_key: 'handy', is_active: true, display_name: 'Handy', environment: 'testing' }]);
@@ -52,7 +66,7 @@ async function fixture(page: Page, provider: string) {
     if (!localStorage.getItem('cart')) localStorage.setItem('cart', JSON.stringify(items));
     sessionStorage.setItem('geoip_detected', 'true');
   }, cart);
-  return { counts: () => ({ statusReads, newOrders, newPayments }), releasePayment };
+  return { counts: () => ({ statusReads, newOrders, newPayments, resumes, closures }), releasePayment, blockRecovery: () => { recoveryBlocked = true; } };
 }
 
 test.describe('checkout browser back/forward recovery', () => {
@@ -116,4 +130,56 @@ test.describe('checkout browser back/forward recovery', () => {
       expect(f.counts().newPayments).toBe(0);
     });
   }
+});
+
+async function chooseCheckout(page:Page, method:string) {
+  const step=page.locator('.checkout-step-content');
+  // On a full browser reload the checkout may start at step 1.
+  if(await step.locator('input[type=email]').isVisible()) {
+    await step.locator('input[type=email]').fill('qa@example.test');
+    await step.locator('input[required]').nth(1).fill('QA');
+    await step.locator('input[required]').nth(2).fill('Comprador');
+    await step.locator('#shipping-phone input').fill('099123456');
+    await step.getByRole('button',{name:'Continuar'}).click();
+    await expect(step.getByText('Dirección y envío',{exact:true})).toBeVisible();
+    await step.getByText('Retiro en local',{exact:true}).first().click();
+    await step.getByRole('button',{name:'Continuar'}).click();
+  }
+  await step.getByText(method,{exact:true}).click();
+  await page.locator('#terms-checkbox').check();
+  await page.getByRole('button',{name:'Finalizar compra'}).click();
+}
+test('MP back → MP resume → back → Handy new order only after verified expiry',async({page})=>{
+  const f=await fixture(page,'mercadopago');
+  await page.goto('/checkout');
+  await chooseCheckout(page,'Mercado Pago');
+  f.releasePayment();
+  await expect(page).toHaveURL(gateway+'/mercadopago');
+  await page.goBack();
+  await expect.poll(()=>f.counts().statusReads).toBeGreaterThan(0);
+  await chooseCheckout(page,'Mercado Pago');
+  await expect(page).toHaveURL(gateway+'/mercadopago');
+  expect(f.counts().resumes).toBe(1);
+  expect(f.counts().newOrders).toBe(1);
+  expect(f.counts().newPayments).toBe(1);
+  await page.goBack();
+  await chooseCheckout(page,'Handy Pago Directo');
+  await expect(page).toHaveURL(gateway+'/handy');
+  expect(f.counts().closures).toBe(1);
+  expect(f.counts().newOrders).toBe(2);
+  expect(f.counts().newPayments).toBe(2);
+});
+test('MP back → Handy with unverified payment never creates new order',async({page})=>{
+  const f=await fixture(page,'mercadopago');
+  await page.goto('/checkout');
+  await chooseCheckout(page,'Mercado Pago');
+  f.releasePayment();
+  await expect(page).toHaveURL(gateway+'/mercadopago');
+  await page.goBack();
+  f.blockRecovery();
+  await chooseCheckout(page,'Handy Pago Directo');
+  await expect(page.getByTestId('checkout-payment-return')).toBeVisible();
+  expect(f.counts().closures).toBe(1);
+  expect(f.counts().newOrders).toBe(1);
+  expect(f.counts().newPayments).toBe(1);
 });

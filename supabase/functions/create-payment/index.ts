@@ -118,15 +118,14 @@ serve(async (req: Request) => {
       throw new PaymentRecoveryError('PROVIDER_CHANGE_REQUIRES_RECONCILIATION');
     }
 
-    const { data: settings, error: settingsError } = await supabaseAdmin.from("site_settings").select("key, value");
+    // Independent database reads; no reason to wait for one before starting the other.
+    const [{data:settings,error:settingsError},{data:orderItems,error:orderItemsError}] = await Promise.all([
+      supabaseAdmin.from("site_settings").select("key, value"),
+      supabaseAdmin.from("order_items").select("product_id, variant_id, quantity, unit_price, product:products(title)").eq("order_id",orderId),
+    ]);
     if (settingsError) throw new Error("No se pudo cargar la configuración de pagos.");
     const safeSettings = Array.isArray(settings) ? settings : [];
     const config = Object.fromEntries(safeSettings.map((item) => [item.key, item.value]));
-
-    const { data: orderItems, error: orderItemsError } = await supabaseAdmin
-      .from("order_items")
-      .select("product_id, variant_id, quantity, unit_price, product:products(title)")
-      .eq("order_id", orderId);
 
     const safeOrderItems = Array.isArray(orderItems) ? orderItems : [];
     

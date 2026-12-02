@@ -2383,6 +2383,7 @@ export default function Checkout() {
     // The buyer explicitly requested payment. Recheck the previous order
     // before creating any new payable session. Never treat Back as cancellation.
     const fingerprint = await checkoutFingerprint({items:items.map(i=>({product:i.product_id,variant:i.variant_id,quantity:i.quantity,price:i.price,vendor:i.vendor_id})),form,subordersShipping,intlForm,couponCode,affiliateCode,promo:selectedPromo?.id,total:finalTotal,currency:cartCurrencyInfo.canonicalCurrency || selectedCurrency,emailOptIn,whatsappOptIn});
+    if (submitLockRef.current || isSubmitting) return;
     const previous = handoffRef.current || readCheckoutHandoff();
     if (previous) {
       submitLockRef.current = true;
