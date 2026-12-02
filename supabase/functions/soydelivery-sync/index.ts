@@ -5,6 +5,9 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
 import { getCorsHeaders, handleOptions } from "../_shared/cors.ts";
 import { SoyDeliveryAdapter } from "../_shared/adapters/shipping-adapter.ts";
+import { resolveSoyDeliveryCredentials } from "../_shared/soydelivery.ts";
+
+const PAID_ORDER_STATUSES = new Set(["confirmed", "paid", "processing", "ready_to_ship", "in_transit", "delivered"]);
 
 serve(async (req) => {
   const optionsResponse = handleOptions(req);
@@ -20,180 +23,257 @@ serve(async (req) => {
     const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
     const supabase = createClient(supabaseUrl, supabaseKey);
 
-    // 1. Fetch order/suborder polymorphically
-    let resolvedVendorId = null;
-    let resolvedShippingMethod = null;
-    let resolvedShippingAddress = null;
-    let resolvedCustomerPhone = null;
-    let resolvedCustomerEmail = null;
+    // 1. Strict Authentication (SD-012)
+    const authHeader = req.headers.get("Authorization") || "";
+    const bearerToken = authHeader.replace("Bearer ", "").trim();
+    let callerUserId: string | null = null;
+    let isPrivileged = bearerToken === supabaseKey;
+
+    if (!isPrivileged) {
+      if (!bearerToken) {
+        return new Response(JSON.stringify({ error: "No autorizado: falta token de autenticación." }), {
+          status: 401,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      const { data: { user }, error: authErr } = await supabase.auth.getUser(bearerToken);
+      if (authErr || !user) {
+        return new Response(JSON.stringify({ error: "No autorizado: token inválido." }), {
+          status: 401,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      callerUserId = user.id;
+      const { data: profile } = await supabase.from("profiles").select("is_admin").eq("id", user.id).maybeSingle();
+      if (profile?.is_admin) isPrivileged = true;
+    }
+
+    // 2. Fetch order/suborder polymorphically + verify payment state (SD-003)
+    let resolvedVendorId: string | null = null;
+    let resolvedShippingAddress: any = null;
+    let resolvedCustomerPhone: string | null = null;
     let isSuborder = false;
     let parentOrderId = order_id;
     let suborderNumber = "";
+    let isPaid = false;
 
     const { data: suborderData } = await supabase
-      .from('order_suborders')
-      .select('*')
-      .eq('id', order_id)
+      .from("order_suborders")
+      .select("*")
+      .eq("id", order_id)
       .maybeSingle();
 
     if (suborderData) {
       isSuborder = true;
       parentOrderId = suborderData.parent_order_id;
-      resolvedVendorId = suborderData.vendor_id;
-      resolvedShippingMethod = suborderData.shipping_method;
+      resolvedVendorId = suborderData.vendor_id ?? null;
       suborderNumber = suborderData.suborder_number || "";
-      
+
       const { data: parentOrder, error: parentErr } = await supabase
-        .from('orders')
-        .select('shipping_address, customer_phone, customer_email')
-        .eq('id', suborderData.parent_order_id)
+        .from("orders")
+        .select("shipping_address, customer_phone, customer_email, payment_status, status")
+        .eq("id", suborderData.parent_order_id)
         .single();
-        
+
       if (parentErr || !parentOrder) {
         throw new Error(`No se encontró la orden principal de la suborden: ${parentErr?.message}`);
       }
       resolvedShippingAddress = parentOrder.shipping_address || {};
       resolvedCustomerPhone = parentOrder.customer_phone;
-      resolvedCustomerEmail = parentOrder.customer_email;
+      isPaid = parentOrder.payment_status === "approved" || PAID_ORDER_STATUSES.has(String(parentOrder.status || "").toLowerCase());
     } else {
       const { data: orderData, error: orderErr } = await supabase
-        .from('orders')
-        .select('*')
-        .eq('id', order_id)
+        .from("orders")
+        .select("*")
+        .eq("id", order_id)
         .single();
 
       if (orderErr || !orderData) {
         throw new Error(`No se encontró la orden: ${orderErr?.message}`);
       }
-      resolvedVendorId = orderData.vendor_id;
-      resolvedShippingMethod = orderData.shipping_method;
+      resolvedVendorId = orderData.vendor_id ?? null;
       resolvedShippingAddress = orderData.shipping_address || {};
       resolvedCustomerPhone = orderData.customer_phone;
-      resolvedCustomerEmail = orderData.customer_email;
+      isPaid = orderData.payment_status === "approved" || PAID_ORDER_STATUSES.has(String(orderData.status || "").toLowerCase());
     }
 
-    const addr = resolvedShippingAddress || {};
-
-    // 2. Fetch SoyDelivery credentials (Strict Vendor BYOC Only)
-    let sdCreds: any = null;
-
-    if (!resolvedVendorId) {
-      throw new Error("No se pudo asociar la orden a ningún vendedor para despachar por SoyDelivery.");
+    // 3. Vendor ownership isolation when not admin/service_role
+    if (!isPrivileged && callerUserId) {
+      let ownsVendor = false;
+      if (resolvedVendorId) {
+        const { data: vendorOwner } = await supabase
+          .from("vendors")
+          .select("id, user_id")
+          .eq("id", resolvedVendorId)
+          .maybeSingle();
+        ownsVendor = !!(vendorOwner && (vendorOwner.user_id === callerUserId || vendorOwner.id === callerUserId));
+      }
+      if (!ownsVendor) {
+        return new Response(JSON.stringify({ error: "No tenés permisos para despachar envíos de otro vendedor." }), {
+          status: 403,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
     }
 
-    const { data: vConn, error: vConnErr } = await supabase
-      .from('vendor_shipping_connections')
-      .select('*')
-      .eq('vendor_id', resolvedVendorId)
-      .eq('provider', 'soydelivery')
-      .maybeSingle();
-
-    if (vConnErr || !vConn) {
-      return new Response(JSON.stringify({ 
-        skipped: true, 
-        reason: "El vendedor no tiene configurada una cuenta propia (BYOC) de SoyDelivery." 
-      }), { headers: corsHeaders });
+    // 4. Strictly forbid contracting logistics for unpaid/pending/rejected orders (SD-003)
+    if (!isPaid) {
+      return new Response(JSON.stringify({
+        error: "No se puede contratar SoyDelivery para una orden que no tiene pago confirmado.",
+        code: "PAYMENT_NOT_CONFIRMED",
+      }), {
+        status: 409,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
     }
 
-    if (vConn.connection_status !== 'connected' || !vConn.enabled || !vConn.credentials_encrypted) {
-      return new Response(JSON.stringify({ 
-        skipped: true, 
-        reason: `La conexión SoyDelivery del vendedor no está activa (estado: ${vConn.connection_status}).` 
-      }), { headers: corsHeaders });
+    // 5. Idempotency check BEFORE external call (SD-004) — never delete historical rows
+    let existingQuery = supabase
+      .from("shipments")
+      .select("id, tracking_code, shipping_status")
+      .eq("provider_key", "soydelivery");
+    existingQuery = isSuborder
+      ? existingQuery.eq("suborder_id", order_id)
+      : existingQuery.eq("order_id", order_id).is("suborder_id", null);
+
+    const { data: existingShipment } = await existingQuery.maybeSingle();
+
+    if (existingShipment?.tracking_code) {
+      return new Response(JSON.stringify({
+        success: true,
+        already_exists: true,
+        trackingId: existingShipment.tracking_code,
+      }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
     }
 
-    try {
-      const { decryptData } = await import("../_shared/crypto.ts");
-      const secret = Deno.env.get("SHIPPING_ENCRYPTION_KEY") || supabaseKey.substring(0, 32);
-      const decryptedJson = await decryptData(vConn.credentials_encrypted, secret);
-      const creds = JSON.parse(decryptedJson);
-
-      sdCreds = {
-        apiKey: creds.apiKey,
-        clientId: creds.clientId || creds.negocioId,
-        negocioId: creds.negocioId || creds.clientId,
-        secret: creds.secret || creds.negocioClave,
-        negocioClave: creds.negocioClave || creds.secret,
-        isSandbox: vConn.environment === 'uat' || vConn.environment === 'testing'
-      };
-    } catch (e: any) {
-      throw new Error(`Error al descifrar las credenciales de SoyDelivery del vendedor: ${e.message}`);
+    if (existingShipment?.shipping_status === "manual_reconciliation_required") {
+      return new Response(JSON.stringify({
+        error: "Este envío requiere reconciliación manual por una respuesta previa ambigua. No se reintenta automáticamente para evitar duplicados.",
+        code: "MANUAL_RECONCILIATION_REQUIRED",
+      }), {
+        status: 409,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
     }
+
+    // 6. Centralized Credential Resolution (SD-002 & SD-005)
+    const credRes = await resolveSoyDeliveryCredentials(supabase, resolvedVendorId, supabaseKey);
+    if (!credRes.ok || !credRes.credentials) {
+      return new Response(JSON.stringify({
+        skipped: true,
+        reason: credRes.error || "Credenciales de SoyDelivery no disponibles.",
+        status: credRes.status,
+      }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
+
+    const sdCreds = {
+      apiKey: credRes.credentials.apiKey,
+      clientId: credRes.credentials.apiId,
+      negocioId: credRes.credentials.negocioId,
+      secret: credRes.credentials.negocioClave,
+      negocioClave: credRes.credentials.negocioClave,
+      isSandbox: credRes.credentials.isSandbox,
+      environment: credRes.credentials.environment,
+    };
 
     const adapter = new SoyDeliveryAdapter();
     if (!adapter.validateConfig(sdCreds)) {
       throw new Error("Credenciales de SoyDelivery incompletas.");
     }
 
-    // Call Adapter
+    const addr = resolvedShippingAddress || {};
     const result = await adapter.createShipment(
       supabase,
       order_id,
       sdCreds,
       addr,
-      1.0, // Default weight
-      1,   // Default quantity
+      1.0,
+      1,
       "",
       {
-        name: `${addr.first_name || ''} ${addr.last_name || ''}`.trim() || "Cliente",
-        phone: resolvedCustomerPhone || addr.phone || "099000000"
+        name: `${addr.first_name || ""} ${addr.last_name || ""}`.trim() || "Cliente",
+        phone: resolvedCustomerPhone || addr.phone || "",
       }
     );
+
+    if (result.ambiguous) {
+      if (existingShipment?.id) {
+        await supabase
+          .from("shipments")
+          .update({
+            shipping_status: "manual_reconciliation_required",
+            error_message: result.error,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", existingShipment.id);
+      }
+      return new Response(JSON.stringify({
+        error: result.error,
+        code: "MANUAL_RECONCILIATION_REQUIRED",
+      }), {
+        status: 409,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
 
     if (result.success && result.trackingCode) {
       const trackingId = result.trackingCode;
 
-      // Update suborder / order tracking info
       if (isSuborder) {
         await supabase
           .from("order_suborders")
-          .update({ 
+          .update({
             tracking_number: String(trackingId),
-            shipping_provider: "SoyDelivery",
+            shipping_provider: "soydelivery",
             shipping_status: "ready_to_ship",
-            updated_at: new Date().toISOString()
+            updated_at: new Date().toISOString(),
           })
           .eq("id", order_id);
       } else {
         await supabase
           .from("orders")
-          .update({ 
+          .update({
             tracking_number: String(trackingId),
-            shipping_provider: "SoyDelivery",
+            shipping_provider: "soydelivery",
             shipping_status: "ready_to_ship",
-            updated_at: new Date().toISOString()
+            updated_at: new Date().toISOString(),
           })
           .eq("id", order_id);
       }
 
-      // Clear any existing shipments to prevent duplicates
-      const delQuery = supabase.from('shipments').delete().eq('provider_key', 'soydelivery');
-      if (isSuborder) {
-        delQuery.eq('suborder_id', order_id);
+      if (existingShipment?.id) {
+        await supabase
+          .from("shipments")
+          .update({
+            tracking_code: String(trackingId),
+            shipping_status: "ready_to_ship",
+            provider_response: result.rawResponse,
+            guide_created_at: new Date().toISOString(),
+            tracking_assigned_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", existingShipment.id);
       } else {
-        delQuery.eq('order_id', order_id).is('suborder_id', null);
+        await supabase.from("shipments").insert({
+          order_id: isSuborder ? parentOrderId : order_id,
+          suborder_id: isSuborder ? order_id : null,
+          provider_key: "soydelivery",
+          tracking_code: String(trackingId),
+          internal_reference: isSuborder ? `COL-${suborderNumber}` : `COL-${order_id}`,
+          shipping_label_url: null,
+          shipping_status: "ready_to_ship",
+          customer_name: `${addr.first_name || ""} ${addr.last_name || ""}`.trim() || "Cliente",
+          customer_phone: resolvedCustomerPhone || addr.phone || "",
+          customer_address: `${addr.street || ""} ${addr.apartment || ""}`.trim() || "N/A",
+          customer_city: addr.department === "Montevideo" ? (addr.barrio || addr.city || "Montevideo") : (addr.city || ""),
+          customer_department: addr.department || "",
+          package_weight: 1.0,
+          package_quantity: 1,
+          provider_response: result.rawResponse,
+        });
       }
-      await delQuery;
-
-      // Insert shipment record
-      const shipmentPayload = {
-        order_id: isSuborder ? parentOrderId : order_id,
-        suborder_id: isSuborder ? order_id : null,
-        provider_key: 'soydelivery',
-        tracking_code: String(trackingId), // Only real tracking here
-        internal_reference: isSuborder ? `COL-${suborderNumber}` : `COL-${order_id}`,
-        shipping_label_url: null,
-        shipping_status: 'ready_to_ship',
-        customer_name: `${addr.first_name || ''} ${addr.last_name || ''}`.trim() || "Cliente",
-        customer_phone: resolvedCustomerPhone || addr.phone || "099000000",
-        customer_address: `${addr.street || ''} ${addr.apartment || ''}`.trim() || "N/A",
-        customer_city: addr.city || "Montevideo",
-        customer_department: addr.department || "",
-        package_weight: 1.0,
-        package_quantity: 1,
-        provider_response: result.rawResponse
-      };
-      await supabase.from('shipments').insert(shipmentPayload);
 
       return new Response(JSON.stringify({ success: true, trackingId }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -201,9 +281,8 @@ serve(async (req) => {
     } else {
       throw new Error(result.error || "Fallo al crear envío en SoyDelivery");
     }
-
   } catch (error: any) {
-    console.error("SoyDelivery Sync Error:", error);
+    console.error("SoyDelivery Sync Error:", error?.message || "Unknown error");
     return new Response(JSON.stringify({ error: error.message }), {
       status: 400,
       headers: { ...corsHeaders, "Content-Type": "application/json" },

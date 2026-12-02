@@ -6,6 +6,11 @@ import { verifyOptionalAuth } from "../_shared/auth.ts";
 import { getCorsHeaders, handleOptions } from "../_shared/cors.ts";
 import { syncProductsToCloudflareD1 } from "../_shared/cloudflareCatalogSync.ts";
 import { getGuestTokenSecret, generateOrderAccessToken } from "../_shared/order-token.ts";
+import {
+  isLocationInSoyDeliveryZone as isSoyDeliveryCovered,
+  calculateSoyDeliveryRate,
+  resolveSoyDeliveryCredentials,
+} from "../_shared/soydelivery.ts";
 
 const itemSchema = z.object({
   product_id: z.string().uuid().optional(),
@@ -1291,14 +1296,36 @@ function sanitizePayloadForLogging(data: any) {
         }
       }
 
-      // Check coverage
-      const isClientMontevideo = payload.shipping_address.department === "Montevideo";
-      const isClientCovered = isClientMontevideo && isLocationInSoyDeliveryZone(payload.shipping_address.department, shippingCity);
-      const isVendorCovered = vendorAddress ? isLocationInSoyDeliveryZone(vendorAddress.department, vendorAddress.city) : false;
-      const isSoyDeliveryAvailable = isSoyDeliveryEnabledGlobally && 
-        isClientCovered && 
-        isVendorCovered && 
-        (vendorId === null || shippingSettings.soydelivery?.active === true);
+      // Check coverage & eligibility (SD-002, SD-005, SD-006)
+      const isClientCovered = isSoyDeliveryCovered(payload.shipping_address.department, shippingCity);
+      const isVendorCovered = vendorAddress ? isSoyDeliveryCovered(vendorAddress.department, vendorAddress.city) : false;
+
+      let hasSoyDeliverySellerEligibility = false;
+      if (vendorId === null) {
+        const platformCreds = await resolveSoyDeliveryCredentials(supabase, null, supabaseServiceKey);
+        hasSoyDeliverySellerEligibility = platformCreds.ok;
+      } else {
+        const { data: sdConn } = await supabase
+          .from('vendor_shipping_connections')
+          .select('id, connection_status, enabled, credentials_encrypted')
+          .eq('vendor_id', vendorId)
+          .eq('provider', 'soydelivery')
+          .maybeSingle();
+        hasSoyDeliverySellerEligibility = !!(
+          sdConn &&
+          sdConn.connection_status === 'connected' &&
+          sdConn.enabled &&
+          sdConn.credentials_encrypted
+        );
+      }
+
+      const isSoyDeliveryGlobalProviderActive = globalProvidersMap['soydelivery'] !== false;
+      const isSoyDeliveryAvailable =
+        isSoyDeliveryEnabledGlobally &&
+        isSoyDeliveryGlobalProviderActive &&
+        isClientCovered &&
+        isVendorCovered &&
+        hasSoyDeliverySellerEligibility;
 
       // Resolve shipping selection for this suborder
       const suborderKey = groupKey || 'collectibles';
@@ -1323,6 +1350,10 @@ function sanitizePayloadForLogging(data: any) {
       } else if (selectedMethod === "dac" || selectedMethod === "dac_home" || selectedMethod === "dac_agency") {
         if (vendorId !== null && shippingSettings.dac?.active !== true) {
           throw new Error(`El método de envío 'dac' no está disponible para el vendedor ${vendorName}.`);
+        }
+      } else if (selectedMethod === "soydelivery") {
+        if (!isSoyDeliveryAvailable) {
+          throw new Error(`SoyDelivery no está disponible para la dirección seleccionada o el vendedor ${vendorName}. Selecciona otro método de envío.`);
         }
       } else if (selectedMethod === "ues") {
         if (vendorId !== null && shippingSettings.ues?.active !== true) {
@@ -1349,9 +1380,18 @@ function sanitizePayloadForLogging(data: any) {
       if (selectedMethod === "pickup") {
         shippingProvider = "pickup";
         groupShippingCost = 0;
-      } else if ((selectedMethod === "delivery" || selectedMethod === "soydelivery") && isSoyDeliveryAvailable) {
+      } else if (selectedMethod === "soydelivery" || (selectedMethod === "delivery" && isSoyDeliveryAvailable)) {
+        if (selectedMethod === "soydelivery" && !isSoyDeliveryAvailable) {
+          throw new Error(`SoyDelivery no está disponible para la dirección seleccionada o el vendedor ${vendorName}. Selecciona otro método de envío.`);
+        }
         shippingProvider = "soydelivery";
-        groupShippingCost = isGroupFreeShipping ? 0 : calculateShipping(shippingCity, "Montevideo", groupSubtotal, freeShippingThreshold);
+        const sdRate = calculateSoyDeliveryRate(
+          shippingCity,
+          payload.shipping_address.department || "Montevideo",
+          groupSubtotal,
+          freeShippingThreshold
+        );
+        groupShippingCost = isGroupFreeShipping ? 0 : sdRate.cost;
       } else {
         const isDacActive = shippingSettings.dac?.active && globalProvidersMap['dac'] === true;
         const isUesActive = shippingSettings.ues?.active && globalProvidersMap['ues'] === true;
@@ -1396,7 +1436,11 @@ function sanitizePayloadForLogging(data: any) {
             
             groupShippingCost = dacCostResult.cost;
           }
-        } else if (selectedMethod === "ues") {
+        } else if (selectedMethod === "soydelivery") {
+        if (!isSoyDeliveryAvailable) {
+          throw new Error(`SoyDelivery no está disponible para la dirección seleccionada o el vendedor ${vendorName}. Selecciona otro método de envío.`);
+        }
+      } else if (selectedMethod === "ues") {
           if (vendorId !== null && !isUesActive) {
             throw new Error(`UES no está disponible para el vendedor ${vendorName}.`);
           }

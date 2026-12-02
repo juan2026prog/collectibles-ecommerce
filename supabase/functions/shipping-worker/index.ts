@@ -8,6 +8,9 @@ import { DACAdapter, SoyDeliveryAdapter } from "../_shared/adapters/shipping-ada
 import { SkyPostalAdapter } from "../_shared/adapters/skypostal-adapter.ts";
 import { sanitizeProviderPayload } from "../_shared/skypostal/skypostal-sanitizer.ts";
 import { validateShipmentBeforeDispatch } from "../_shared/logistics-rules.ts";
+import { verifyAdmin } from "../_shared/auth.ts";
+import { decryptData } from "../_shared/crypto.ts";
+import { resolveSoyDeliveryCredentials } from "../_shared/soydelivery.ts";
 
 serve(async (req) => {
   const optionsResponse = handleOptions(req);
@@ -16,6 +19,12 @@ serve(async (req) => {
   const corsHeaders = getCorsHeaders(req);
 
   try {
+    const cronSecret = Deno.env.get("CRON_SECRET");
+    const reqCronSecret = req.headers.get("x-cron-secret");
+    if (!(cronSecret && reqCronSecret === cronSecret)) {
+      await verifyAdmin(req);
+    }
+
     const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
     const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
     const supabase = createClient(supabaseUrl, supabaseKey);
@@ -80,23 +89,52 @@ serve(async (req) => {
 
         if (providerCode === "dac") {
           let hasOwnAccount = false;
-          // Check if vendor has their own advanced DAC connection
           if (suborder.vendor_id) {
-            const { data: vendor } = await supabase
-              .from("vendors")
-              .select("shipping_settings")
-              .eq("id", suborder.vendor_id)
-              .single();
-            const s = vendor?.shipping_settings || {};
-            if (s.dac?.active && s.dac?.username && s.dac?.password) {
-              creds = {
-                username: s.dac.username,
-                password: s.dac.password,
-                apiUrl: s.dac.api_url || "",
-                kOficinaOrigen: s.dac.k_oficina_origen || s.dac.preferred_agency || "800",
-                settings: s.dac.settings || {}
-              };
-              hasOwnAccount = true;
+            const { data: vConn } = await supabase
+              .from("vendor_shipping_connections")
+              .select("*")
+              .eq("vendor_id", suborder.vendor_id)
+              .eq("provider", "dac")
+              .eq("connection_status", "connected")
+              .maybeSingle();
+
+            if (vConn?.credentials_encrypted) {
+              try {
+                const secret = Deno.env.get("SHIPPING_ENCRYPTION_KEY") || supabaseKey.substring(0, 32);
+                const decryptedJson = await decryptData(vConn.credentials_encrypted, secret);
+                const parsed = JSON.parse(decryptedJson);
+                if (parsed.username && parsed.password) {
+                  creds = {
+                    username: parsed.username,
+                    password: parsed.password,
+                    apiUrl: parsed.apiUrl || parsed.api_url || "",
+                    kOficinaOrigen: vConn.settings?.agencyCode || vConn.settings?.k_oficina_origen || "800",
+                    settings: vConn.settings || {}
+                  };
+                  hasOwnAccount = true;
+                }
+              } catch (decErr: any) {
+                console.warn("[Shipping Worker] Failed to decrypt DAC BYOC credentials:", decErr.message);
+              }
+            }
+
+            if (!hasOwnAccount) {
+              const { data: vendor } = await supabase
+                .from("vendors")
+                .select("shipping_settings")
+                .eq("id", suborder.vendor_id)
+                .single();
+              const s = vendor?.shipping_settings || {};
+              if (s.dac?.active && s.dac?.username && s.dac?.password) {
+                creds = {
+                  username: s.dac.username,
+                  password: s.dac.password,
+                  apiUrl: s.dac.api_url || "",
+                  kOficinaOrigen: s.dac.k_oficina_origen || s.dac.preferred_agency || "800",
+                  settings: s.dac.settings || {}
+                };
+                hasOwnAccount = true;
+              }
             }
           }
           
@@ -132,42 +170,19 @@ serve(async (req) => {
           }
         } 
         else if (providerCode === "soydelivery") {
-          if (suborder.vendor_id) {
-            const { data: vendor } = await supabase
-              .from("vendors")
-              .select("shipping_settings")
-              .eq("id", suborder.vendor_id)
-              .single();
-            const s = vendor?.shipping_settings || {};
-            if (s.soydelivery?.enabled && s.soydelivery?.apiKey) {
-              creds = {
-                apiKey: s.soydelivery.apiKey,
-                clientId: s.soydelivery.clientId || s.soydelivery.negocioId,
-                negocioId: s.soydelivery.negocioId || s.soydelivery.clientId,
-                secret: s.soydelivery.secret || s.soydelivery.negocioClave,
-                negocioClave: s.soydelivery.negocioClave || s.soydelivery.secret,
-                isSandbox: s.soydelivery.sandbox === "true" || s.soydelivery.isSandbox
-              };
-            }
+          const sdRes = await resolveSoyDeliveryCredentials(supabase, suborder.vendor_id ?? null, supabaseKey);
+          if (!sdRes.ok || !sdRes.credentials) {
+            throw new Error(sdRes.error || "Credenciales de SoyDelivery no disponibles.");
           }
-
-          if (!creds.apiKey) {
-            const { data: globalProv } = await supabase
-              .from("shipping_providers")
-              .select("*")
-              .eq("code", "soydelivery")
-              .single();
-            if (globalProv) {
-              creds = {
-                apiKey: globalProv.settings?.apiKey || globalProv.settings?.shipping_soydelivery_api_key || "",
-                clientId: globalProv.settings?.clientId || globalProv.settings?.shipping_soydelivery_api_id || "",
-                negocioId: globalProv.settings?.negocioId || globalProv.settings?.shipping_soydelivery_negocio_id || "",
-                secret: globalProv.settings?.secret || globalProv.settings?.shipping_soydelivery_negocio_clave || "",
-                negocioClave: globalProv.settings?.negocioClave || globalProv.settings?.shipping_soydelivery_negocio_clave || "",
-                isSandbox: globalProv.environment === "uat" || globalProv.settings?.sandbox === "true"
-              };
-            }
-          }
+          creds = {
+            apiKey: sdRes.credentials.apiKey,
+            clientId: sdRes.credentials.apiId,
+            negocioId: sdRes.credentials.negocioId,
+            secret: sdRes.credentials.negocioClave,
+            negocioClave: sdRes.credentials.negocioClave,
+            isSandbox: sdRes.credentials.isSandbox,
+            environment: sdRes.credentials.environment,
+          };
         }
         else if (providerCode === "skypostal") {
           const { data: globalProv } = await supabase
@@ -201,6 +216,9 @@ serve(async (req) => {
             console.log(`[Shipping Worker] Checking if guide already exists for suborder ${suborder.id} on DAC...`);
             existingResult = await adapter.checkExistingShipment(supabase, suborder.id, creds);
           }
+        } else if (providerCode === "soydelivery") {
+          const adapter = new SoyDeliveryAdapter();
+          existingResult = await adapter.checkExistingShipment(supabase, suborder.id, creds);
         } else if (providerCode === "skypostal") {
           const adapter = new SkyPostalAdapter();
           if (adapter.checkExistingShipment) {
@@ -401,6 +419,35 @@ serve(async (req) => {
             })
             .eq("id", item.id);
         } 
+        else if (result.ambiguous) {
+          // Ambiguous network/timeout after dispatch: halt auto-retries to prevent duplicate booking
+          const ambigMsg = result.error || "Respuesta ambigua del transportista; requiere reconciliación manual.";
+          await supabase
+            .from("shipping_queue")
+            .update({
+              status: "failed",
+              attempts: item.attempts + 1,
+              last_error: ambigMsg,
+              processed_at: new Date().toISOString()
+            })
+            .eq("id", item.id);
+
+          await supabase
+            .from("shipments")
+            .update({
+              shipping_status: "manual_reconciliation_required",
+              error_message: ambigMsg,
+              updated_at: new Date().toISOString()
+            })
+            .eq("id", item.shipment_id);
+
+          await supabase.from("shipment_events").insert({
+            shipment_id: item.shipment_id,
+            event_type: "manual_reconciliation_required",
+            description: ambigMsg,
+            provider_status: "ambiguous"
+          });
+        }
         else {
           throw new Error(result.error || "Unknown courier registration failure");
         }

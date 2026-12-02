@@ -1,4 +1,10 @@
 import { wsLogin, wsInGuiaPeso, wsGetPegoteJson, wsObtieneGuiasCliente } from "../dac-client.ts";
+import {
+  resolveSoyDeliveryOrigin,
+  validateSoyDeliveryRecipient,
+  computeSoyDeliverySchedule,
+  computeSoyDeliveryPackageSpecs,
+} from "../soydelivery.ts";
 
 export interface ShipmentResult {
   success: boolean;
@@ -7,6 +13,7 @@ export interface ShipmentResult {
   labelUrl?: string;
   labelPath?: string;
   labelBase64?: string;
+  ambiguous?: boolean;
   error?: string;
   rawResponse?: any;
 }
@@ -344,7 +351,42 @@ export class DACAdapter implements ShippingAdapter {
  */
 export class SoyDeliveryAdapter implements ShippingAdapter {
   validateConfig(creds: any): boolean {
-    return !!(creds && creds.apiKey && (creds.clientId || creds.negocioId));
+    return !!(
+      creds &&
+      creds.apiKey &&
+      (creds.clientId || creds.negocioId || creds.apiId) &&
+      (creds.negocioClave || creds.secret)
+    );
+  }
+
+  async checkExistingShipment(
+    supabaseClient: any,
+    orderId: string,
+    _creds: any
+  ): Promise<ShipmentResult | null> {
+    try {
+      const { data: existing } = await supabaseClient
+        .from('shipments')
+        .select('id, tracking_code, external_guide, shipping_status')
+        .or(`suborder_id.eq.${orderId},order_id.eq.${orderId}`)
+        .eq('provider_key', 'soydelivery')
+        .not('tracking_code', 'is', null)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (existing && existing.tracking_code) {
+        return {
+          success: true,
+          trackingCode: existing.tracking_code,
+          externalGuide: existing.external_guide || undefined,
+          rawResponse: { resolved_existing: true, shipment_id: existing.id, tracking_code: existing.tracking_code }
+        };
+      }
+    } catch (err: any) {
+      console.error("[SoyDelivery Adapter] Error in checkExistingShipment:", err.message);
+    }
+    return null;
   }
 
   async createShipment(
@@ -357,27 +399,90 @@ export class SoyDeliveryAdapter implements ShippingAdapter {
     observations?: string,
     recipientInfo?: { name: string; phone: string }
   ): Promise<ShipmentResult> {
+    let requestDispatched = false;
     try {
       const apiId = creds.clientId || creds.negocioId || creds.apiId;
       const apiKey = creds.apiKey;
       const negocioId = creds.negocioId || creds.clientId || apiId;
       const negocioClave = creds.secret || creds.negocioClave;
       const isSandbox = creds.isSandbox || creds.environment === 'uat';
-      
-      const baseUrl = isSandbox 
-        ? "http://testing.soydelivery.com.uy/rest" 
+
+      if (!this.validateConfig(creds)) {
+        throw new Error("Credenciales de SoyDelivery incompletas.");
+      }
+
+      // 1. Validate recipient data & coverage before external call
+      const recipientCheck = validateSoyDeliveryRecipient(shippingAddress, recipientInfo);
+      if (!recipientCheck.valid) {
+        throw new Error(recipientCheck.error || "Datos de destinatario inválidos para SoyDelivery.");
+      }
+
+      // 2. Resolve suborder / vendor / items / cutoff from DB
+      const { data: subData } = await supabaseClient
+        .from('order_suborders')
+        .select('id, parent_order_id, vendor_id, dispatch_address_id, suborder_number')
+        .eq('id', orderId)
+        .maybeSingle();
+
+      const originRes = await resolveSoyDeliveryOrigin(
+        supabaseClient,
+        subData?.vendor_id ?? null,
+        subData?.dispatch_address_id ?? null
+      );
+      if (!originRes.ok || !originRes.origin) {
+        throw new Error(originRes.error || "Dirección de despacho de origen no configurada para SoyDelivery.");
+      }
+      const origin = originRes.origin;
+
+      // Resolve items for package weight/size calculation
+      let itemRows: any[] = [];
+      if (subData?.parent_order_id) {
+        let itemsQuery = supabaseClient
+          .from('order_items')
+          .select('quantity, products(weight_kg)')
+          .eq('order_id', subData.parent_order_id);
+        if (subData.vendor_id) {
+          itemsQuery = itemsQuery.eq('vendor_id', subData.vendor_id);
+        } else {
+          itemsQuery = itemsQuery.is('vendor_id', null);
+        }
+        const { data: fetchedItems } = await itemsQuery;
+        itemRows = (fetchedItems || []).map((it: any) => ({
+          quantity: it.quantity,
+          weight_kg: it.products?.weight_kg,
+        }));
+      }
+
+      const pkgSpecs = computeSoyDeliveryPackageSpecs(itemRows, weight, quantity);
+
+      // Resolve cutoff time for scheduling (SD-007)
+      const { data: cutoffSetting } = await supabaseClient
+        .from('site_settings')
+        .select('value')
+        .eq('key', 'shipping_soydelivery_cutoff_time')
+        .maybeSingle();
+      const schedule = computeSoyDeliverySchedule({
+        cutoffTime: cutoffSetting?.value || "15:00",
+      });
+
+      const baseUrl = isSandbox
+        ? "http://testing.soydelivery.com.uy/rest"
         : "https://soydelivery.com.uy/rest";
 
-      // 1. Authenticate
+      // 3. Authenticate
       const authRes = await fetch(`${baseUrl}/sdws_autenticar`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ApiId: Number(apiId),
-          ApiKey: apiKey
-        })
+          ApiKey: String(apiKey).trim()
+        }),
+        signal: AbortSignal.timeout(12000),
       });
-      
+
+      if (!authRes.ok) {
+        throw new Error(`SoyDelivery Auth HTTP ${authRes.status}`);
+      }
       const authData = await authRes.json();
       if (authData.ErrId && authData.ErrId !== "0") {
         throw new Error(`SoyDelivery Auth Error: ${authData.ErrDescription}`);
@@ -385,90 +490,85 @@ export class SoyDeliveryAdapter implements ShippingAdapter {
       const token = authData.AccessToken;
       if (!token) throw new Error("No token returned from SoyDelivery");
 
-      // 2. Resolve origin address (remitente) from vendor addresses or default
-      let originAddress = "Vázquez 1418";
-      let originCity = "Montevideo";
-      let originPhone = "099000000";
-      
-      // Attempt to look up the suborder's vendor ID
-      const { data: subData } = await supabaseClient
-        .from('order_suborders')
-        .select('vendor_id')
-        .eq('id', orderId)
-        .maybeSingle();
+      // Parse street and number from origin & destination
+      const originMatches = origin.address.match(/^(.*?)(\d+[\w-]*)(.*)$/);
+      const originStreet = originMatches ? originMatches[1].trim() : origin.address;
+      const originNumber = originMatches ? originMatches[2].trim() : "S/N";
 
-      if (subData?.vendor_id) {
-        const { data: defaultAddr } = await supabaseClient
-          .from('vendor_dispatch_addresses')
-          .select('*')
-          .eq('vendor_id', subData.vendor_id)
-          .eq('is_default', true)
-          .maybeSingle();
-        if (defaultAddr) {
-          originAddress = defaultAddr.address;
-          originCity = defaultAddr.city;
-          originPhone = defaultAddr.phone || originPhone;
-        }
-      }
-
-      // Parse street and number from destination street
-      const destStreet = shippingAddress.street || "";
-      const streetMatches = destStreet.match(/^(.*?)([\d].*)$/);
+      const destStreet = String(shippingAddress.street || "").trim();
+      const streetMatches = destStreet.match(/^(.*?)(\d+[\w-]*)(.*)$/);
       const street = streetMatches ? streetMatches[1].trim() : destStreet;
       const number = streetMatches ? streetMatches[2].trim() : "S/N";
-
-      const tomorrow = new Date();
-      tomorrow.setDate(tomorrow.getDate() + 1);
-      const deliveryDate = tomorrow.toISOString().split('T')[0];
 
       const payload = {
         Negocio_id: Number(negocioId),
         Negocio_clave: Number(negocioClave),
         Negocio_RepartidoId: 0,
         Nombre_cliente: recipientInfo?.name || `${shippingAddress.first_name || ""} ${shippingAddress.last_name || ""}`.trim(),
-        Telefono_cliente: recipientInfo?.phone || shippingAddress.phone || "099000000",
+        Telefono_cliente: recipientInfo?.phone || shippingAddress.phone || "",
         Email_cliente: shippingAddress.email || "",
         Negocio_sucursal_external_id: "1",
-        Ciudad_origen: originCity,
-        Calle_origen: originAddress,
-        Numero_origen: "S/N",
+        Ciudad_origen: origin.city,
+        Calle_origen: originStreet,
+        Numero_origen: originNumber,
         Apto_origen: "",
         Esquina_origen: "",
         Observacion_origen: "",
         Location_origen: "",
-        Ciudad_destino: shippingAddress.city || "Montevideo",
+        Ciudad_destino: shippingAddress.department === "Montevideo"
+          ? (shippingAddress.barrio || shippingAddress.city || "Montevideo")
+          : (shippingAddress.city || shippingAddress.department || ""),
         Calle_destino: street,
         Numero_destino: number,
         Apto_destino: shippingAddress.apartment || "",
-        Esquina_destino: "",
+        Esquina_destino: shippingAddress.reference || "",
         Observacion_destino: observations || "",
         Location_destino: "",
-        Fecha_entrega: deliveryDate,
+        Fecha_entrega: schedule.deliveryDateIso,
         Franja_horaria: 4, // Todo el dia
-        Cantidad_bultos: Math.max(1, quantity),
-        Detalle: `Orden #${orderId}`,
+        Cantidad_bultos: pkgSpecs.bultos,
+        Detalle: subData?.suborder_number ? `Suborden ${subData.suborder_number}` : `Orden #${orderId}`,
         Pedido_external_id: orderId,
         Nro_Factura: "",
-        Servicio: "Express",
-        Tipo_Vehiculo_Nombre: "MOTO",
-        Tipo_Producto: 1, // CHICO
+        Servicio: pkgSpecs.servicio,
+        Tipo_Vehiculo_Nombre: pkgSpecs.tipoVehiculo,
+        Tipo_Producto: pkgSpecs.tipoProducto,
         Complejidad: "NORMAL",
         Productos: []
       };
 
-      console.log("[SoyDelivery Adapter] Creating order on SoyDelivery...");
+      console.log(`[SoyDelivery Adapter] Creating order on SoyDelivery (${isSandbox ? 'UAT' : 'PROD'}) for ${orderId}, Fecha_entrega=${schedule.deliveryDateIso}...`);
+      requestDispatched = true;
       const createRes = await fetch(`${baseUrl}/awsnuevopedido1`, {
         method: 'POST',
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}` 
+          'Authorization': `Bearer ${token}`
         },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(15000),
       });
+
+      if (!createRes.ok) {
+        return {
+          success: false,
+          ambiguous: true,
+          error: `SoyDelivery HTTP ${createRes.status} tras enviar solicitud (requiere reconciliación manual antes de reintentar).`
+        };
+      }
 
       const createData = await createRes.json();
       if (createData.Error_code !== 0) {
         throw new Error(`SoyDelivery Create Error: ${createData.Error_desc}`);
+      }
+
+      if (!createData.Pedido_id) {
+        return {
+          success: false,
+          ambiguous: true,
+          error: "SoyDelivery respondió éxito sin Pedido_id (requiere reconciliación manual).",
+          rawResponse: createData,
+        };
       }
 
       return {
@@ -477,9 +577,11 @@ export class SoyDeliveryAdapter implements ShippingAdapter {
         rawResponse: createData
       };
     } catch (err: any) {
+      const isTimeoutOrNetwork = requestDispatched && (err?.name === 'TimeoutError' || err?.name === 'AbortError' || String(err?.message).includes('fetch'));
       console.error("[SoyDelivery Adapter Error]:", err.message);
       return {
         success: false,
+        ambiguous: isTimeoutOrNetwork,
         error: err.message || String(err)
       };
     }

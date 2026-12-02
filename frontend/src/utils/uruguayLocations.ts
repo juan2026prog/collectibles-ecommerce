@@ -44,37 +44,38 @@ export const DEPARTAMENTOS = Object.keys(URUGUAY_LOCATIONS).sort();
 export function calculateShipping(city: string, department: string, total: number, freeShippingThreshold = 4000): number {
   if (!city || !department) return 350; // default unknown
 
-  const c = city.trim();
+  const normDept = normalizeLocationString(department);
+  const normCity = normalizeLocationString(city);
 
   const flexNear = [
-    'Buceo','Carrasco','Carrasco Norte','Flor de Maroñas','Las Canteras','Malvín','Malvín Norte','Maroñas','Playa Verde','Pocitos Nuevo','Puerto Buceo','Punta Gorda','Unión',
-    'Aguada','Barrio Sur','Centro','Ciudad Vieja','Cordón','Goes','Jacinto Vera','La Blanqueada','La Comercial','La Figurita','Larrañaga','Palermo','Parque Batlle','Parque Rodó','Pocitos','Punta Carretas','Reducto','Tres Cruces','Villa Biarritz','Villa Dolores','Villa Muñoz',
-    'Aires Puros','Arroyo Seco','Atahualpa','Bella Vista','Belvedere','Bolívar','Brazo Oriental','Capurro','Casavalle','Castro','Cerrito','Ituzaingó','Jardines Hipódromo','La Teja','Las Acacias','Lavalleja','Marconi','Paso de las Duranas','Paso Molino','Peñarol','Piedras Blancas','Prado','Sayago','Villa Española'
+    'buceo','carrasco','carrasco norte','flor de maronas','las canteras','malvin','malvin norte','maronas','playa verde','pocitos nuevo','puerto buceo','punta gorda','union',
+    'aguada','barrio sur','centro','ciudad vieja','cordon','goes','jacinto vera','la blanqueada','la comercial','la figurita','larranaga','palermo','parque batlle','parque rodo','pocitos','punta carretas','reducto','tres cruces','villa biarritz','villa dolores','villa munoz',
+    'aires puros','arroyo seco','atahualpa','bella vista','belvedere','bolivar','brazo oriental','capurro','casavalle','castro','cerrito','ituzaingo','jardines hipodromo','la teja','las acacias','lavalleja','marconi','paso de las duranas','paso molino','penarol','piedras blancas','prado','sayago','villa espanola'
   ];
 
   const flexMedium = [
-    'Casabó','Cerro','La Paloma','Nuevo París','Pajas Blancas','Paso de la Arena','Punta Espinillo','Santiago Vázquez','Tres Ombúes','Victoria','Villa del Cerro',
-    'Abayubá','Colón','Conciliación','Cuchilla Pereira','Lezica','Melilla',
-    'Manga','Toledo Chico','Villa García',
-    'Bañados de Carrasco','Bella Italia','Chacarita','Punta Rieles',
-    'Ciudad de la Costa','Colinas de Carrasco','El Pinar','Lagomar','Lomas de Solymar','Parque Carrasco','Paso de Carrasco','Shangrilá','Solymar'
+    'casabo','cerro','la paloma','nuevo paris','pajas blancas','paso de la arena','punta espinillo','santiago vazquez','tres ombues','victoria','villa del cerro',
+    'abayuba','colon','conciliacion','cuchilla pereira','lezica','melilla',
+    'manga','toledo chico','villa garcia',
+    'banados de carrasco','bella italia','chacarita','punta rieles',
+    'ciudad de la costa','colinas de carrasco','el pinar','lagomar','lomas de solymar','parque carrasco','paso de carrasco','shangrila','solymar'
   ];
 
   const flexFar = [
-    'La Paz','Las Piedras','Progreso',
-    'Barros Blancos','Joaquín Suárez','Pando','Toledo',
-    'Ciudad de Canelones', 'Canelones'
+    'la paz','las piedras','progreso',
+    'barros blancos','joaquin suarez','pando','toledo',
+    'ciudad de canelones','canelones','ciudad del plata'
   ];
 
   let price = 350; // base (interior)
 
-  if (flexNear.includes(c)) {
+  if (flexNear.includes(normCity)) {
     price = 169;
-  } else if (flexMedium.includes(c)) {
+  } else if (flexMedium.includes(normCity)) {
     price = 200;
-  } else if (flexFar.includes(c)) {
+  } else if (flexFar.includes(normCity)) {
     price = 290;
-  } else if (department === 'Montevideo') {
+  } else if (normDept === 'montevideo') {
     // If it's in Montevideo but somehow not in the list, fallback to medium
     price = 200;
   }
