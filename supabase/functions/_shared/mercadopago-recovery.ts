@@ -55,16 +55,20 @@ export async function readUnpaidMercadoPagoPreference(order: any, preferenceId: 
 }
 
 export function isExpiredMpPreference(preference: any, now = Date.now()) {
-  return preference.expires === true && Number.isFinite(Date.parse(preference.expiration_date_to)) && Date.parse(preference.expiration_date_to) <= now;
+  // The GET reference exposes preference_expired, while PUT may return expires.
+  // Explicit provider disagreement always fails closed.
+  if (preference.preference_expired === false || preference.expires === false) return false;
+  return (preference.preference_expired === true || preference.expires === true) &&
+    Number.isFinite(Date.parse(preference.expiration_date_to)) && Date.parse(preference.expiration_date_to) <= now;
 }
 
 /** Reopen the same provider session. Never create another preference on a recovery request. */
 export async function reconcileMercadoPagoPreference(order: any, preferenceId: string, accessToken: string, fetcher: typeof fetch = fetch) {
   const preference = await readUnpaidMercadoPagoPreference(order, preferenceId, accessToken, fetcher);
   const now = Date.now();
-  if (preference.expires === true && (!preference.expiration_date_to || !Number.isFinite(Date.parse(preference.expiration_date_to))
+  if (preference.preference_expired === true || (preference.expires === true && (!preference.expiration_date_to || !Number.isFinite(Date.parse(preference.expiration_date_to))
     || Date.parse(preference.expiration_date_to) <= now
-    || (preference.expiration_date_from && Date.parse(preference.expiration_date_from) > now))) throw new PaymentRecoveryError('PREFERENCE_EXPIRED_OR_NOT_ACTIVE');
+    || (preference.expiration_date_from && Date.parse(preference.expiration_date_from) > now)))) throw new PaymentRecoveryError('PREFERENCE_EXPIRED_OR_NOT_ACTIVE');
   const checkoutUrl = validateCheckoutUrl(accessToken.startsWith('TEST-') ? preference.sandbox_init_point : preference.init_point, preferenceId);
   return { preference, checkoutUrl };
 }

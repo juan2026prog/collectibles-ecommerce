@@ -1,5 +1,5 @@
 import {describe,it,expect,vi} from 'vitest';
-import {reconcileMercadoPagoPreference,expireUnpaidMercadoPagoPreference} from '../../../supabase/functions/_shared/mercadopago-recovery';
+import {reconcileMercadoPagoPreference,expireUnpaidMercadoPagoPreference,isExpiredMpPreference} from '../../../supabase/functions/_shared/mercadopago-recovery';
 
 const order={id:'order-1',total_amount:1090,currency:'UYU'};
 const pref='pref-1';
@@ -15,6 +15,12 @@ function mockProvider(mode='unpaid') {
  return fetcher as any;
 }
 describe('recover actual MP preference',()=>{
+ it('recognizes documented GET expiry field and rejects contradictory provider state',()=>{
+   const expiration_date_to=new Date(Date.now()-1000).toISOString();
+   expect(isExpiredMpPreference({preference_expired:true,expiration_date_to})).toBe(true);
+   expect(isExpiredMpPreference({preference_expired:false,expires:true,expiration_date_to})).toBe(false);
+   expect(isExpiredMpPreference({preference_expired:true,expiration_date_to:'invalid'})).toBe(false);
+ });
  it('reopens same preference without a new POST or PUT',async()=>{const f=mockProvider();const r=await reconcileMercadoPagoPreference(order,pref,'APP',f);expect(r.checkoutUrl).toContain(pref);expect(f.mock.calls).toHaveLength(3);expect(f.mock.calls.every((x:any)=>x[1].method==='GET')).toBe(true);});
  it('checks before and after expiring unpaid preference',async()=>{const f=mockProvider();expect(Date.parse(await expireUnpaidMercadoPagoPreference(order,pref,'APP',f))).toBeLessThan(Date.now());expect(f.mock.calls.filter((x:any)=>x[1].method==='PUT')).toHaveLength(1);expect(f.mock.calls.filter((x:any)=>x[1].method==='GET')).toHaveLength(6);});
  it('never expires if payment exists',async()=>{const f=mockProvider('paid');await expect(expireUnpaidMercadoPagoPreference(order,pref,'APP',f)).rejects.toThrow();expect(f.mock.calls.every((x:any)=>x[1].method==='GET')).toBe(true);});
