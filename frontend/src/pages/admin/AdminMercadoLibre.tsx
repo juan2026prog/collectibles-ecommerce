@@ -10,6 +10,7 @@ import { useToast } from '../../components/admin/Toast';
 import { useConfirmModal } from '../../components/admin/ConfirmModal';
 import { updateCachedSettings } from '../../hooks/useSiteSettings';
 import MLImportModal, { SelectedImportGroup } from '../../components/shared/MLImportModal';
+import { getMLCurationState, getMLCategoryId, ML_CURATION_LABELS, ML_CURATION_COLORS, canCurateMLItem, matchesMLCategoryFilter, loadMLDirectProducts } from '../../lib/ml/mlCurationState';
 
 // Edge Function helpers
 async function callSyncEdge(body: any) {
@@ -96,17 +97,20 @@ export default function AdminMercadoLibre() {
   const [sellers, setSellers] = useState<any[]>([]);
   const [categories, setCategories] = useState<any[]>([]);
   const [brands, setBrands] = useState<any[]>([]);
+  const [categoryLoadError, setCategoryLoadError] = useState(false);
+  const [categoryLoaded, setCategoryLoaded] = useState(false);
   
   // Tab 2 (Productos por revisar) states
   const [curationItems, setCurationItems] = useState<any[]>([]);
   const [curationLoading, setCurationLoading] = useState(false);
-  const [curationStatusFilter, setCurationStatusFilter] = useState('review_needed');
+  const [curationStatusFilter, setCurationStatusFilter] = useState('pending');
   const [curationSearch, setCurationSearch] = useState('');
   const [curationCategoryFilter, setCurationCategoryFilter] = useState('all');
+  const [curationSellerFilter, setCurationSellerFilter] = useState('all');
   const [selectedCurationItem, setSelectedCurationItem] = useState<any>(null);
   const [selectedCurationIds, setSelectedCurationIds] = useState<Set<string>>(new Set());
 
-  // Tab 3 (SincronizaciÃ³n) states
+  // Tab 3 (Sincronización) states
   const [linkedProducts, setLinkedProducts] = useState<any[]>([]);
   const [syncLoading, setSyncLoading] = useState(false);
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
@@ -157,12 +161,16 @@ export default function AdminMercadoLibre() {
     fetchInitialData();
   }, [refreshTrigger, activeTab]);
 
-  // Fetch curation items when curation filters change
+  useEffect(() => { fetchCategoriesAndBrands(); }, []);
+
+  // Fetch curation items on entry or after changes
   useEffect(() => {
     if (activeTab === 'products') {
       fetchCurationItems();
     }
-  }, [activeTab, curationStatusFilter, curationCategoryFilter, refreshTrigger]);
+  }, [activeTab, refreshTrigger]);
+
+  useEffect(() => { setSelectedCurationIds(new Set()); setSelectedCurationItem(null); }, [curationStatusFilter, curationCategoryFilter, curationSellerFilter]);
 
   // Fetch sync/linked data when tab is active
   useEffect(() => {
@@ -207,7 +215,7 @@ export default function AdminMercadoLibre() {
   }
 
   async function handleAdminCancelJob(job: any) {
-    if (!confirm(`Â¿EstÃ¡s seguro de cancelar la importaciÃ³n de ${job.vendors?.store_name || 'este vendor'}?`)) return;
+    if (!confirm(`¿Estás seguro de cancelar la importación de ${job.vendors?.store_name || 'este vendor'}?`)) return;
     setActionLoading(true);
     try {
       const { error } = await supabase
@@ -222,7 +230,7 @@ export default function AdminMercadoLibre() {
         .eq('job_id', job.id)
         .eq('status', 'pending');
       
-      toast.success("ImportaciÃ³n cancelada.");
+      toast.success("Importación cancelada.");
       fetchJobs();
     } catch (err: any) {
       toast.error("Error al cancelar: " + err.message);
@@ -353,34 +361,35 @@ export default function AdminMercadoLibre() {
   }
 
   async function fetchCategoriesAndBrands() {
-    const { data: catData } = await supabase.from('categories').select('id, name, slug').order('name', { ascending: true });
-    setCategories(catData || []);
+    const { data: catData, error: catError } = await supabase.from('categories').select('id, name, slug').order('name', { ascending: true });
+    setCategoryLoadError(Boolean(catError));
+    setCategoryLoaded(true);
+    if (!catError) setCategories(catData || []);
 
     const { data: brandData } = await supabase.from('brands').select('id, name').order('name', { ascending: true });
     setBrands(brandData || []);
   }
 
-  // PestaÃ±a 2: Productos por revisar logic
+  // Pestaña 2: Productos por revisar logic
   async function fetchCurationItems() {
     setCurationLoading(true);
     try {
-      let query = supabase.from('ml_raw_items').select('*, ml_import_matches(*, products(id, title, base_price, product_images(url)))');
-      
-      if (curationStatusFilter !== 'all') {
-        query = query.eq('status', curationStatusFilter);
+      const all: any[] = [];
+      const pageSize = 200;
+      for (let offset = 0; ; offset += pageSize) {
+        const { data, error } = await supabase.from('ml_raw_items')
+          .select('*, ml_import_matches(*, products(id, title, base_price, product_images(url))), ml_catalog_links(seller_id,product_id,vendor_product_id,products(id,status,is_active,category_id),vendor_products(status))')
+          .order('created_at', { ascending: false }).order('id', { ascending: true })
+          .range(offset, offset + pageSize - 1);
+        if (error) throw error;
+        all.push(...(data || []));
+        if (!data || data.length < pageSize) break;
       }
-      
-      query = query.order('created_at', { ascending: false });
-      
-      const { data, error } = await query;
-      if (error) throw error;
-
-      let filtered = data || [];
-      if (curationCategoryFilter !== 'all') {
-        filtered = filtered.filter(item => item.raw_payload?.normalized_metadata?.suggested_category_id === curationCategoryFilter);
-      }
-      
-      setCurationItems(filtered);
+      const { data: owners, error: ownersError } = await supabase.from('ml_seller_accounts').select('seller_id, vendor_id');
+      if (ownersError) throw ownersError;
+      const enriched = await loadMLDirectProducts(supabase, all, owners || []);
+      setCurationItems(enriched);
+      setSelectedCurationItem((current: any) => current ? enriched.find(row => row.id === current.id) || null : null);
       setSelectedCurationIds(new Set());
     } catch (err: any) {
       toast.error('Error al obtener productos por revisar: ' + err.message);
@@ -389,7 +398,7 @@ export default function AdminMercadoLibre() {
     }
   }
 
-  // PestaÃ±a 3: SincronizaciÃ³n logic
+  // Pestaña 3: Sincronización logic
   async function fetchSyncTabData() {
     try {
       const { data: links, error } = await supabase
@@ -402,7 +411,7 @@ export default function AdminMercadoLibre() {
     }
   }
 
-  // PestaÃ±a 4: Centro de DiagnÃ³stico logic
+  // Pestaña 4: Centro de Diagnóstico logic
   async function fetchDiagnosticTabData() {
     setDiagnosticsLoading(true);
     try {
@@ -437,7 +446,7 @@ export default function AdminMercadoLibre() {
         // Stock audit results are shown in grid
       }
     } catch (e: any) {
-      toast.error('Error cargando diagnÃ³stico: ' + e.message);
+      toast.error('Error cargando diagnóstico: ' + e.message);
     } finally {
       setDiagnosticsLoading(false);
     }
@@ -461,10 +470,10 @@ export default function AdminMercadoLibre() {
         'ml_price_markup_value': markupValue,
         'ml_price_rules_enabled': rulesEnabled ? 'true' : 'false'
       });
-      toast.success('ConfiguraciÃ³n de Mercado Libre guardada');
+      toast.success('Configuración de Mercado Libre guardada');
       setRefreshTrigger(p => p + 1);
     } catch (e: any) {
-      toast.error('Error al guardar configuraciÃ³n: ' + e.message);
+      toast.error('Error al guardar configuración: ' + e.message);
     } finally {
       setSavingSettings(false);
     }
@@ -481,7 +490,7 @@ export default function AdminMercadoLibre() {
     const redirectUri = (envRedirect && !envRedirect.includes('collectibles.uy')) ? envRedirect : `${safeOrigin}/callback`;
     
     if (!clientId) {
-      toast.error('Error: No se encontrÃ³ ML_CLIENT_ID en el sistema. AsegÃºrate de que estÃ© configurado.');
+      toast.error('Error: No se encontró ML_CLIENT_ID en el sistema. Asegúrate de que esté configurado.');
       return;
     }
 
@@ -506,10 +515,10 @@ export default function AdminMercadoLibre() {
       setSyncLoading(true);
       // Call publish edge action
       const data = await callSyncEdge({ action: 'publish', product_ids: productIds });
-      toast.success(`CatÃ¡logo enviado a Mercado Libre. ${data.count || data.results?.length || 0} productos procesados.`);
+      toast.success(`Catálogo enviado a Mercado Libre. ${data.count || data.results?.length || 0} productos procesados.`);
       setRefreshTrigger(p => p + 1);
     } catch (err: any) {
-      toast.error('Error en publicaciÃ³n: ' + err.message);
+      toast.error('Error en publicación: ' + err.message);
     } finally {
       setActionLoading(false);
       setSyncLoading(false);
@@ -530,10 +539,10 @@ export default function AdminMercadoLibre() {
       }
 
       const data = await callSyncEdge({ action: 'sync_stock', product_ids: productIds });
-      toast.success(`SincronizaciÃ³n completada. ${data.count || data.results?.length || 0} productos actualizados.`);
+      toast.success(`Sincronización completada. ${data.count || data.results?.length || 0} productos actualizados.`);
       setRefreshTrigger(p => p + 1);
     } catch (err: any) {
-      toast.error('Error en sincronizaciÃ³n: ' + err.message);
+      toast.error('Error en sincronización: ' + err.message);
     } finally {
       setActionLoading(false);
       setSyncLoading(false);
@@ -542,7 +551,7 @@ export default function AdminMercadoLibre() {
 
   // Curation actions
   async function handleIgnoreCuration(id: string) {
-    if (!(await confirm('Â¿Desea marcar este producto como ignorado? No se crearÃ¡ en el catÃ¡logo local.', { danger: true }))) return;
+    if (!(await confirm('¿Desea marcar este producto como ignorado? No se creará en el catálogo local.', { danger: true }))) return;
     setActionLoading(true);
     try {
       await callSyncEdge({ action: 'curate_ignore', raw_item_id: id });
@@ -581,12 +590,12 @@ export default function AdminMercadoLibre() {
         detected_universe: editForm.detected_universe || null,
         detected_line: editForm.detected_line || null
       });
-      toast.success('InformaciÃ³n corregida guardada.');
+      toast.success('Información corregida guardada.');
       setShowEditModal(false);
       
       const { data } = await supabase
         .from('ml_raw_items')
-        .select('*, ml_import_matches(*, products(id, title, base_price, product_images(url)))')
+        .select('*, ml_import_matches(*, products(id, title, base_price, product_images(url))), ml_catalog_links(seller_id,product_id,vendor_product_id,products(id,status,is_active,category_id),vendor_products(status))')
         .eq('id', selectedCurationItem.id)
         .single();
       if (data) setSelectedCurationItem(data);
@@ -600,7 +609,7 @@ export default function AdminMercadoLibre() {
 
   // Create Product from staging
   function openCreateProductModal() {
-    if (!selectedCurationItem) return;
+    if (!selectedCurationItem || !canCurateMLItem(selectedCurationItem)) return;
     const meta = selectedCurationItem.raw_payload?.normalized_metadata || {};
     setCreateForm({
       title: meta.clean_title || selectedCurationItem.title,
@@ -619,14 +628,14 @@ export default function AdminMercadoLibre() {
   async function executeCreateProduct() {
     if (!selectedCurationItem) return;
     if (!createForm.title.trim()) {
-      toast.error('El tÃ­tulo es obligatorio');
+      toast.error('El título es obligatorio');
       return;
     }
     if (!createForm.category_id) {
-      toast.error('La categorÃ­a es obligatoria');
+      toast.error('La categoría es obligatoria');
       return;
     }
-    if (!(await confirm('Â¿Confirmas que deseas crear un nuevo producto en el catÃ¡logo? QuedarÃ¡ guardado en borrador (no pÃºblico).'))) return;
+    if (!(await confirm('¿Confirmas que deseas crear un nuevo producto en el catálogo? Quedará guardado en borrador (no público).'))) return;
     
     setActionLoading(true);
     try {
@@ -688,7 +697,7 @@ export default function AdminMercadoLibre() {
 
   async function executeLinkProduct(prodId: string, varId: string) {
     if (!selectedCurationItem) return;
-    if (!(await confirm('Â¿Confirmas que deseas vincular esta publicaciÃ³n de Mercado Libre al producto local?'))) return;
+    if (!(await confirm('¿Confirmas que deseas vincular esta publicación de Mercado Libre al producto local?'))) return;
     setActionLoading(true);
     try {
       await callSyncEdge({
@@ -697,7 +706,7 @@ export default function AdminMercadoLibre() {
         product_id: prodId,
         variant_id: varId || null
       });
-      toast.success('SincronizaciÃ³n establecida y stock vinculado.');
+      toast.success('Sincronización establecida y stock vinculado.');
       setShowLinkModal(false);
       setSelectedCurationItem(null);
       setRefreshTrigger(p => p + 1);
@@ -722,11 +731,11 @@ export default function AdminMercadoLibre() {
   ) {
     if (selectedCurationIds.size === 0) return;
     const itemsCount = selectedCurationIds.size;
-    let msg = `Â¿Desea aplicar esta acciÃ³n a los ${itemsCount} productos seleccionados?`;
+    let msg = `¿Desea aplicar esta acción a los ${itemsCount} productos seleccionados?`;
     if (bulkAction === 'ignore') {
-      msg = `Â¿Confirmas que deseas ignorar los ${itemsCount} productos seleccionados?`;
+      msg = `¿Confirmas que deseas ignorar los ${itemsCount} productos seleccionados?`;
     } else if (bulkAction === 'link_strong') {
-      msg = `Â¿Confirmas que deseas vincular de forma masiva los ${itemsCount} productos? Solo se procesarÃ¡n los que tengan coincidencia fuerte.`;
+      msg = `¿Confirmas que deseas vincular de forma masiva los ${itemsCount} productos? Solo se procesarán los que tengan coincidencia fuerte.`;
     }
     
     if (!(await confirm(msg))) return;
@@ -744,9 +753,9 @@ export default function AdminMercadoLibre() {
       const successCount = res.results?.filter((r: any) => r.status === 'success')?.length || 0;
       const errorCount = (res.results?.length || 0) - successCount;
       if (errorCount > 0) {
-        toast.success(`AcciÃ³n completada: ${successCount} exitosos, ${errorCount} omitidos/error.`);
+        toast.success(`Acción completada: ${successCount} exitosos, ${errorCount} omitidos/error.`);
       } else {
-        toast.success(`AcciÃ³n completada con Ã©xito para los ${successCount} productos.`);
+        toast.success(`Acción completada con éxito para los ${successCount} productos.`);
       }
       setSelectedCurationIds(new Set());
       setSelectedCurationItem(null);
@@ -776,7 +785,7 @@ export default function AdminMercadoLibre() {
     setActionLoading(true);
     try {
       const data = await callSyncEdge({ action: 'process_sync_queue' });
-      toast.success(`Sincronizaciones pendientes procesadas: ${data.processed_count || 0} envÃ­os realizados.`);
+      toast.success(`Sincronizaciones pendientes procesadas: ${data.processed_count || 0} envíos realizados.`);
       setRefreshTrigger(p => p + 1);
     } catch (e: any) {
       toast.error('Error en procesador de cola: ' + e.message);
@@ -791,7 +800,7 @@ export default function AdminMercadoLibre() {
       const data = await callSyncEdge({ action: 'stock_audit' });
       setMismatches(data.report || []);
       setStats(prev => ({ ...prev, stockMismatches: data.mismatch_count }));
-      toast.success(`VerificaciÃ³n de stock finalizada. Desalineaciones: ${data.mismatch_count}`);
+      toast.success(`Verificación de stock finalizada. Desalineaciones: ${data.mismatch_count}`);
       setActiveDiagTab('stock');
     } catch (e: any) {
       toast.error('Error en verificar stock: ' + e.message);
@@ -801,12 +810,12 @@ export default function AdminMercadoLibre() {
   }
 
   async function handleReconcile(linkIds: string[], target: 'master_to_all' | 'ml_to_all') {
-    if (!(await confirm(`Â¿EstÃ¡s seguro de alinear el stock para los registros seleccionados? Modo: ${target === 'master_to_all' ? 'Local -> Mercado Libre' : 'Mercado Libre -> Local'}`))) return;
+    if (!(await confirm(`¿Estás seguro de alinear el stock para los registros seleccionados? Modo: ${target === 'master_to_all' ? 'Local -> Mercado Libre' : 'Mercado Libre -> Local'}`))) return;
     setActionLoading(true);
     try {
       const data = await callSyncEdge({ action: 'manual_reconcile', link_ids: linkIds, target });
       const successCount = data.results?.filter((r: any) => r.status === 'success').length || 0;
-      toast.success(`AlineaciÃ³n completada: ${successCount} actualizados.`);
+      toast.success(`Alineación completada: ${successCount} actualizados.`);
       handleRunStockAudit();
     } catch (e: any) {
       toast.error('Error alineando stock: ' + e.message);
@@ -816,7 +825,7 @@ export default function AdminMercadoLibre() {
   }
 
   async function handleRequeueDlq(eventId: string) {
-    if (!(await confirm('Â¿Re-encolar esta sincronizaciÃ³n fallida? VolverÃ¡ a intentarse.'))) return;
+    if (!(await confirm('¿Re-encolar esta sincronización fallida? Volverá a intentarse.'))) return;
     setActionLoading(true);
     try {
       const { error } = await supabase
@@ -870,12 +879,12 @@ export default function AdminMercadoLibre() {
   }
 
   async function handleDeleteDlq(id: string) {
-    if (!(await confirm('Â¿Eliminar definitivamente este reporte de error?', { danger: true }))) return;
+    if (!(await confirm('¿Eliminar definitivamente este reporte de error?', { danger: true }))) return;
     setActionLoading(true);
     try {
       const { error } = await supabase.from('ml_dead_letter_queue').delete().eq('id', id);
       if (error) throw error;
-      toast.success('Reporte eliminado de errores de sincronizaciÃ³n.');
+      toast.success('Reporte eliminado de errores de sincronización.');
       setRefreshTrigger(p => p + 1);
     } catch (e: any) {
       toast.error('Error al eliminar: ' + e.message);
@@ -888,7 +897,7 @@ export default function AdminMercadoLibre() {
     const nextState = !webhooksEnabled;
     const actionText = nextState ? 'ACTIVAR' : 'DESACTIVAR';
     
-    if (!(await confirm(`Â¿EstÃ¡s seguro de que deseas ${actionText} el procesamiento en tiempo real de Mercado Libre?`))) {
+    if (!(await confirm(`¿Estás seguro de que deseas ${actionText} el procesamiento en tiempo real de Mercado Libre?`))) {
       return;
     }
     
@@ -904,7 +913,7 @@ export default function AdminMercadoLibre() {
         
       if (error) throw error;
       setWebhooksEnabled(nextState);
-      toast.success(`IntegraciÃ³n con Mercado Libre ${nextState ? 'activada' : 'desactivada'} exitosamente.`);
+      toast.success(`Integración con Mercado Libre ${nextState ? 'activada' : 'desactivada'} exitosamente.`);
       setRefreshTrigger(p => p + 1);
     } catch (e: any) {
       toast.error('Error al cambiar el interruptor de emergencia: ' + e.message);
@@ -914,7 +923,15 @@ export default function AdminMercadoLibre() {
   }
 
   // Filter curation items matching query
-  const filteredCurationItems = curationItems.filter(item => {
+  const accountCurationItems = curationItems.filter(item => curationSellerFilter === 'all' || String(item.seller_id) === curationSellerFilter);
+  const curationStates = accountCurationItems.reduce((counts: Record<string, number>, item) => { const state = getMLCurationState(item); counts[state] = (counts[state] || 0) + 1; return counts; }, {});
+  const categoryLabel = (item: any) => {
+    const id = getMLCategoryId(item);
+    return id ? (categories.find(c => c.id === id)?.name || (!categoryLoaded || categoryLoadError ? 'Categoría asignada (nombre pendiente)' : 'Categoría asignada (no disponible)')) : 'Sin categoría registrada';
+  };
+  const filteredCurationItems = accountCurationItems.filter(item => {
+    if (curationStatusFilter !== 'all' && getMLCurationState(item) !== curationStatusFilter) return false;
+    if (!matchesMLCategoryFilter(item, curationCategoryFilter)) return false;
     const cleanTitleText = item.raw_payload?.normalized_metadata?.clean_title || item.title;
     const titleMatch = cleanTitleText.toLowerCase().includes(curationSearch.toLowerCase());
     const sku = item.raw_payload?.normalized_metadata?.extracted_seller_sku || '';
@@ -940,7 +957,7 @@ export default function AdminMercadoLibre() {
           <div className="flex items-center gap-2.5 px-4 py-2 bg-white border rounded-xl shadow-sm">
             <span className={`w-2.5 h-2.5 rounded-full ${webhooksEnabled && sellers.length > 0 ? 'bg-green-500 animate-pulse' : 'bg-red-500'}`} />
             <div className="flex flex-col">
-              <span className="text-[9px] uppercase font-black text-gray-400 leading-none">Estado de SincronizaciÃ³n</span>
+              <span className="text-[9px] uppercase font-black text-gray-400 leading-none">Estado de Sincronización</span>
               <span className="text-[11px] font-bold text-gray-800 mt-0.5">
                 {sellers.length === 0 ? 'Cuenta desconectada' : !webhooksEnabled ? 'Pausada temporalmente' : 'Activo'}
               </span>
@@ -962,9 +979,9 @@ export default function AdminMercadoLibre() {
         {[
           { id: 'summary', name: 'Resumen General', icon: TrendingUp },
           { id: 'products', name: 'Productos por revisar', icon: Layers },
-          { id: 'sync', name: 'SincronizaciÃ³n & Stock', icon: ShieldCheck },
+          { id: 'sync', name: 'Sincronización & Stock', icon: ShieldCheck },
           { id: 'jobs', name: 'Cola de Importaciones', icon: RefreshCw },
-          { id: 'diagnostic', name: 'Centro de DiagnÃ³stico', icon: Sliders }
+          { id: 'diagnostic', name: 'Centro de Diagnóstico', icon: Sliders }
         ].map(tab => {
           const Icon = tab.icon;
           return (
@@ -993,9 +1010,9 @@ export default function AdminMercadoLibre() {
       ) : (
         <div className="min-h-[500px]">
           
-          {/* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-              PESTAÃ‘A 1: RESUMEN GENERAL
-              â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
+          {/* ══════════════════════════════════════════════════════════════
+              PESTAÑA 1: RESUMEN GENERAL
+              ══════════════════════════════════════════════════════════════ */}
           {activeTab === 'summary' && (
             <div className="space-y-6">
               {/* Connected Account & Status Panel */}
@@ -1043,7 +1060,7 @@ export default function AdminMercadoLibre() {
                       <span className="text-xl font-bold block mt-1 text-orange-400">{stats.totalPendingReview}</span>
                     </div>
                     <div className="bg-slate-800/40 p-4 rounded-xl border border-slate-700/30">
-                      <span className="text-slate-400 text-[10px] uppercase tracking-widest font-black block">Ãšltima SincronizaciÃ³n</span>
+                      <span className="text-slate-400 text-[10px] uppercase tracking-widest font-black block">Última Sincronización</span>
                       <span className="text-xs font-bold block mt-2 text-slate-200 truncate">{stats.lastSyncTime}</span>
                     </div>
                   </div>
@@ -1057,8 +1074,8 @@ export default function AdminMercadoLibre() {
                     <div className="w-10 h-10 bg-blue-50 text-blue-600 rounded-full flex items-center justify-center mb-4">
                       <RefreshCw className="w-5 h-5" />
                     </div>
-                    <h4 className="font-bold text-base mb-1">Importar CatÃ¡logo (ML a Web)</h4>
-                    <p className="text-xs text-gray-500 mb-4">Descarga productos activos de tu cuenta de Mercado Libre y colÃ³calos en la cola para curaciÃ³n.</p>
+                    <h4 className="font-bold text-base mb-1">Importar Catálogo (ML a Web)</h4>
+                    <p className="text-xs text-gray-500 mb-4">Descarga productos activos de tu cuenta de Mercado Libre y colócalos en la cola para curación.</p>
                   </div>
                   <button 
                     onClick={() => setShowImportModal(true)}
@@ -1075,7 +1092,7 @@ export default function AdminMercadoLibre() {
                       <Play className="w-5 h-5" />
                     </div>
                     <h4 className="font-bold text-base mb-1">Publicar en Mercado Libre</h4>
-                    <p className="text-xs text-gray-500 mb-4">EnvÃ­a nuevos productos cargados en tu e-commerce hacia Mercado Libre utilizando tus reglas de precio.</p>
+                    <p className="text-xs text-gray-500 mb-4">Envía nuevos productos cargados en tu e-commerce hacia Mercado Libre utilizando tus reglas de precio.</p>
                   </div>
                   <button 
                     onClick={handlePublishCatalog}
@@ -1119,7 +1136,7 @@ export default function AdminMercadoLibre() {
                         onChange={e => setRulesEnabled(e.target.checked)} 
                         className="rounded text-blue-600 focus:ring-blue-500 w-4 h-4 cursor-pointer"
                       />
-                      <span className="font-medium select-none text-xs">Activar ajuste de precios en importaciÃ³n</span>
+                      <span className="font-medium select-none text-xs">Activar ajuste de precios en importación</span>
                     </label>
                   </div>
                   <button 
@@ -1133,7 +1150,7 @@ export default function AdminMercadoLibre() {
                 </div>
                 
                 <p className="text-xs text-gray-500 mb-4 border-b pb-4">
-                  Configura si los precios en la tienda local deben tener un aumento o reducciÃ³n respecto al precio de Mercado Libre al sincronizar.
+                  Configura si los precios en la tienda local deben tener un aumento o reducción respecto al precio de Mercado Libre al sincronizar.
                 </p>
                 
                 <div className="flex flex-col sm:flex-row gap-4 items-end">
@@ -1143,7 +1160,7 @@ export default function AdminMercadoLibre() {
                       <option value="percentage">Aumento Porcentual (%)</option>
                       <option value="fixed">Monto Fijo de Recargo ($ UYU)</option>
                       <option value="discount_percentage">Descuento Porcentual (%)</option>
-                      <option value="equal">Precio IdÃ©ntico (1:1)</option>
+                      <option value="equal">Precio Idéntico (1:1)</option>
                     </select>
                   </div>
                   <div className="flex-1">
@@ -1166,9 +1183,9 @@ export default function AdminMercadoLibre() {
             </div>
           )}
 
-          {/* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-              PESTAÃ‘A 2: PRODUCTOS POR REVISAR (CuraciÃ³n Simplificada)
-              â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
+          {/* ══════════════════════════════════════════════════════════════
+              PESTAÑA 2: PRODUCTOS POR REVISAR (Curación Simplificada)
+              ══════════════════════════════════════════════════════════════ */}
           {activeTab === 'products' && (
             <div className="flex flex-col xl:flex-row gap-6 relative">
               {/* Left sidebar listing products */}
@@ -1177,36 +1194,30 @@ export default function AdminMercadoLibre() {
                   <div className="flex items-center justify-between">
                     <h3 className="font-bold text-gray-900 flex items-center gap-2 text-sm">
                       <Layers className="w-4 h-4 text-blue-600" />
-                      Productos importados ({filteredCurationItems.length})
+                      Publicaciones importadas ({filteredCurationItems.length} de {accountCurationItems.length})
                     </h3>
-                    <div className="flex gap-1">
-                      <button 
-                        onClick={() => setCurationStatusFilter('review_needed')}
-                        className={`text-[10px] font-black uppercase px-2.5 py-1.5 rounded-full transition-colors ${curationStatusFilter === 'review_needed' ? 'bg-orange-100 text-orange-700' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
-                      >
-                        Revisar
-                      </button>
-                      <button 
-                        onClick={() => setCurationStatusFilter('pending')}
-                        className={`text-[10px] font-black uppercase px-2.5 py-1.5 rounded-full transition-colors ${curationStatusFilter === 'pending' ? 'bg-blue-100 text-blue-700' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
-                      >
-                        Pendientes
-                      </button>
-                      <button 
-                        onClick={() => setCurationStatusFilter('ignored')}
-                        className={`text-[10px] font-black uppercase px-2.5 py-1.5 rounded-full transition-colors ${curationStatusFilter === 'ignored' ? 'bg-gray-200 text-gray-700' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
-                      >
-                        Ignorados
-                      </button>
-                    </div>
                   </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {([['all','Todas'],['pending','Pendientes'],['review_needed','Revisar'],['draft','Borradores'],['published','Publicadas'],['inactive','No visibles'],['linked_unknown','Verificar vínculo'],['secondary','Agrupadas'],['ignored','Ignoradas']] as const).map(([key,label]) => (
+                      <button key={key} type="button" onClick={() => setCurationStatusFilter(key)} className={`text-[10px] font-bold px-2 py-1.5 rounded-lg border ${curationStatusFilter === key ? 'bg-blue-100 text-blue-800 border-blue-300' : 'bg-white text-gray-600 border-gray-200'}`}>
+                        {label} ({key === 'all' ? accountCurationItems.length : curationStates[key] || 0})
+                      </button>
+                    ))}
+                  </div>
+                  <select aria-label="Cuenta Mercado Libre" className="w-full text-xs border rounded-lg px-2 py-1.5" value={curationSellerFilter} onChange={e => setCurationSellerFilter(e.target.value)}>
+                    <option value="all">Todas las cuentas de Mercado Libre</option>
+                    {[...new Set(curationItems.map(item => String(item.seller_id)))].map(id => <option key={id} value={id}>{sellers.find(s => String(s.seller_id) === id)?.nickname || id}</option>)}
+                  </select>
+                  <p className="text-[10px] text-gray-500">Importado no significa publicado. Los pendientes todavía no son productos visibles en la tienda.</p>
+                  {filteredCurationItems.some(canCurateMLItem) && <button type="button" disabled={actionLoading} className="text-xs font-bold text-blue-700" onClick={() => setSelectedCurationIds(new Set(filteredCurationItems.filter(canCurateMLItem).map(item => item.id)))}>Seleccionar todos los pendientes y por revisar del filtro</button>}
+                  {categoryLoadError && <button type="button" className="text-xs text-red-600 underline" onClick={fetchCategoriesAndBrands}>No se pudieron cargar categorías. Reintentar.</button>}
 
                   <div className="flex gap-2">
                     <div className="flex-1 flex items-center gap-2 bg-white border rounded-xl px-3 py-1.5 shadow-inner focus-within:ring-2 focus-within:ring-blue-500/20">
                       <Search className="w-4 h-4 text-gray-400" />
                       <input 
                         type="text" 
-                        placeholder="Buscar por tÃ­tulo, SKU..." 
+                        placeholder="Buscar por título, SKU..." 
                         className="text-xs bg-transparent outline-none w-full border-none ring-0 focus:ring-0" 
                         value={curationSearch}
                         onChange={e => setCurationSearch(e.target.value)}
@@ -1218,7 +1229,9 @@ export default function AdminMercadoLibre() {
                       onChange={e => setCurationCategoryFilter(e.target.value)}
                       className="text-[11px] font-bold bg-white border text-blue-600 rounded-xl px-2 py-1.5 outline-none shadow-sm cursor-pointer"
                     >
-                      <option value="all">CategorÃ­as</option>
+                      <option value="all">Todas las categorías</option>
+                      <option value="categorized">Con categoría</option>
+                      <option value="uncategorized">Sin categoría registrada</option>
                       {categories.map(c => (
                         <option key={c.id} value={c.id}>{c.name}</option>
                       ))}
@@ -1243,6 +1256,8 @@ export default function AdminMercadoLibre() {
                       const sku = meta.extracted_seller_sku || '';
                       const matchesCount = item.ml_import_matches?.length || 0;
                       const hasStrongMatch = item.ml_import_matches?.some((m: any) => m.is_strong);
+                      const state = getMLCurationState(item);
+                      const categoryId = getMLCategoryId(item);
 
                       return (
                         <div 
@@ -1253,6 +1268,7 @@ export default function AdminMercadoLibre() {
                           <div className="flex items-center" onClick={e => e.stopPropagation()}>
                             <input 
                               type="checkbox" 
+                              disabled={!canCurateMLItem(item) || actionLoading}
                               checked={selectedCurationIds.has(item.id)}
                               onChange={() => toggleCurationSelect(item.id)}
                               className="rounded border-gray-300 text-blue-600 w-4 h-4 cursor-pointer"
@@ -1274,15 +1290,14 @@ export default function AdminMercadoLibre() {
                               {sku && (
                                 <span className="text-[9px] font-mono font-bold bg-gray-100 text-gray-500 px-1 rounded">{sku}</span>
                               )}
-                              {matchesCount > 0 ? (
+                              <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${ML_CURATION_COLORS[state]}`}>{ML_CURATION_LABELS[state]}</span>
+                              {item.ml_direct_product && <span className="text-[10px] text-amber-700">Sin vínculo de sincronización</span>}
+                              <span className={`text-[10px] px-1.5 py-0.5 rounded ${categoryId ? 'bg-purple-50 text-purple-700' : 'bg-amber-50 text-amber-800'}`}>{categoryLabel(item)}</span>
+                              {matchesCount > 0 && canCurateMLItem(item) ? (
                                 <span className={`text-[8px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-full ${hasStrongMatch ? 'bg-red-150 text-red-700' : 'bg-orange-100 text-orange-700'}`}>
                                   {matchesCount} Match{matchesCount > 1 ? 'es' : ''}
                                 </span>
-                              ) : (
-                                <span className="text-[8px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-green-150 text-green-700">
-                                  Nuevo
-                                </span>
-                              )}
+                              ) : null}
                             </div>
                           </div>
                         </div>
@@ -1299,7 +1314,7 @@ export default function AdminMercadoLibre() {
                     {/* Header */}
                     <div className="p-5 bg-gray-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                       <div>
-                        <span className="text-[9px] font-black uppercase tracking-widest text-gray-400">Revisando publicaciÃ³n ML</span>
+                        <span className="text-[9px] font-black uppercase tracking-widest text-gray-400">Revisando publicación ML</span>
                         <h2 className="text-base font-bold text-gray-900 mt-1 leading-tight flex items-center gap-2">
                           {selectedCurationItem.title}
                           <a href={selectedCurationItem.permalink} target="_blank" rel="noreferrer" title="Ver en Mercado Libre" className="text-blue-500 hover:text-blue-700">
@@ -1307,15 +1322,18 @@ export default function AdminMercadoLibre() {
                           </a>
                         </h2>
                         <p className="text-[10px] text-gray-400 font-mono mt-0.5">ID Externo: {selectedCurationItem.ml_item_id}</p>
+                        <span className={`inline-block mt-1 text-[11px] font-bold px-2 py-1 rounded ${ML_CURATION_COLORS[getMLCurationState(selectedCurationItem)]}`}>{ML_CURATION_LABELS[getMLCurationState(selectedCurationItem)]}</span>
                       </div>
                       <div className="flex gap-2">
                         <button 
+                          disabled={!canCurateMLItem(selectedCurationItem) || actionLoading}
                           onClick={() => openEditCuration(selectedCurationItem)}
                           className="btn-secondary text-[11px] px-2.5 py-1.5 flex items-center gap-1.5"
                         >
                           <Edit2 className="w-3 h-3" /> Editar Datos
                         </button>
                         <button 
+                          disabled={!canCurateMLItem(selectedCurationItem) || actionLoading}
                           onClick={() => handleIgnoreCuration(selectedCurationItem.id)}
                           className="px-2.5 py-1.5 text-[11px] font-bold text-red-600 bg-red-50 hover:bg-red-100 rounded-lg flex items-center gap-1 border border-red-100"
                         >
@@ -1334,10 +1352,10 @@ export default function AdminMercadoLibre() {
                           </div>
                           <div className="flex-1 space-y-2 text-xs">
                             <p className="text-xs font-black text-gray-800 border-b pb-1.5">Datos Sugeridos</p>
-                            <p className="flex justify-between border-b pb-1"><span className="text-gray-400">TÃ­tulo limpio:</span> <span className="font-semibold text-gray-900">{selectedCurationItem.raw_payload?.normalized_metadata?.clean_title || selectedCurationItem.title}</span></p>
-                            <p className="flex justify-between border-b pb-1"><span className="text-gray-400">Marca:</span> <span className="font-semibold text-gray-900">{selectedCurationItem.raw_payload?.normalized_metadata?.brand_name || 'Ninguna'}</span></p>
-                            <p className="flex justify-between border-b pb-1"><span className="text-gray-400">CategorÃ­a sugerida:</span> <span className="font-bold text-purple-700 bg-purple-50 px-2 py-0.5 rounded border border-purple-100">
-                              {categories.find(c => c.id === selectedCurationItem.raw_payload?.normalized_metadata?.suggested_category_id)?.name || 'Sin Categorizar'}
+                            <p className="flex justify-between border-b pb-1"><span className="text-gray-400">Título limpio:</span> <span className="font-semibold text-gray-900">{selectedCurationItem.raw_payload?.normalized_metadata?.clean_title || selectedCurationItem.title}</span></p>
+                            <p className="flex justify-between border-b pb-1"><span className="text-gray-400">Marca:</span> <span className="font-semibold text-gray-900">{selectedCurationItem.raw_payload?.normalized_metadata?.brand_name || selectedCurationItem.raw_payload?.attributes?.find((a: any) => a.id === 'BRAND')?.value_name || 'Sin marca registrada'}</span></p>
+                            <p className="flex justify-between border-b pb-1"><span className="text-gray-400">Categoría:</span> <span className="font-bold text-purple-700 bg-purple-50 px-2 py-0.5 rounded border border-purple-100">
+                              {categoryLabel(selectedCurationItem)}
                             </span></p>
                             <div className="flex gap-4 pt-1">
                               <p><span className="text-gray-400 mr-2">Precio ML:</span> <strong className="text-xs text-blue-700">UYU${Math.round(selectedCurationItem.price)}</strong></p>
@@ -1347,9 +1365,9 @@ export default function AdminMercadoLibre() {
                         </div>
 
                         <div className="border rounded-xl p-4">
-                          <h4 className="text-[10px] font-black uppercase tracking-wider text-gray-400 mb-2">DescripciÃ³n del Producto</h4>
+                          <h4 className="text-[10px] font-black uppercase tracking-wider text-gray-400 mb-2">Descripción del Producto</h4>
                           <div className="text-[11px] text-gray-600 bg-gray-50 p-3 rounded-lg border max-h-32 overflow-y-auto whitespace-pre-line leading-relaxed font-sans shadow-inner">
-                            {selectedCurationItem.raw_payload?.description || 'Sin descripciÃ³n.'}
+                            {selectedCurationItem.raw_payload?.description || 'Sin descripción.'}
                           </div>
                         </div>
                       </div>
@@ -1359,7 +1377,7 @@ export default function AdminMercadoLibre() {
                         <div className="border rounded-xl p-4 flex-1 flex flex-col">
                           <h4 className="text-[11px] font-black uppercase tracking-wider text-gray-500 border-b pb-2 mb-3 flex items-center gap-1.5">
                             <ShieldCheck className="w-4 h-4 text-orange-500" />
-                            Coincidencias en CatÃ¡logo ({selectedCurationItem.ml_import_matches?.length || 0})
+                            Coincidencias en Catálogo ({selectedCurationItem.ml_import_matches?.length || 0})
                           </h4>
 
                           <div className="flex-1 space-y-3 overflow-y-auto max-h-56 pr-1">
@@ -1390,6 +1408,7 @@ export default function AdminMercadoLibre() {
 
                                     <div className="flex items-center">
                                       <button 
+                                        disabled={!prod || !canCurateMLItem(selectedCurationItem) || actionLoading}
                                         onClick={() => executeLinkProduct(prod.id, '')}
                                         className="px-2 py-1 text-[10px] font-black bg-slate-900 hover:bg-slate-800 text-white rounded shadow-sm hover:shadow active:scale-95 flex items-center gap-0.5"
                                       >
@@ -1402,8 +1421,8 @@ export default function AdminMercadoLibre() {
                             ) : (
                               <div className="text-center py-6 text-gray-400">
                                 <CheckCircle2 className="w-6 h-6 text-green-500 mx-auto mb-1.5" />
-                                <p className="text-[11px] font-bold text-gray-500">Nuevo Producto</p>
-                                <p className="text-[10px] text-gray-400 mt-1">No se detectaron duplicados en el catÃ¡logo local.</p>
+                                <p className="text-[11px] font-bold text-gray-500">Sin coincidencias registradas</p>
+                                <p className="text-[10px] text-gray-400 mt-1">No hay coincidencias registradas para esta publicación.</p>
                               </div>
                             )}
                           </div>
@@ -1414,22 +1433,22 @@ export default function AdminMercadoLibre() {
                     {/* Bottom action zone */}
                     <div className="p-5 bg-gray-50/50 flex flex-col sm:flex-row gap-4 items-center justify-between">
                       <p className="text-xs text-gray-400 leading-tight">
-                        Resuelve la publicaciÃ³n: vincÃºlalo a un coleccionable existente o crea un producto en borrador.
+                        {canCurateMLItem(selectedCurationItem) ? 'Vinculá la publicación a un producto existente o creá un borrador en el catálogo.' : 'Esta publicación no requiere crear un nuevo producto. Consultá su estado y categoría arriba.'}
                       </p>
                       <div className="flex gap-2 w-full sm:w-auto">
                         <button 
                           onClick={openLinkProductModal}
-                          disabled={actionLoading}
+                          disabled={actionLoading || !canCurateMLItem(selectedCurationItem)}
                           className="btn-secondary py-2 px-3 text-xs font-bold flex-1 sm:flex-none flex items-center justify-center gap-1.5 active:scale-95 bg-white"
                         >
                           <Link2 className="w-4 h-4 text-blue-600" /> Vincular producto
                         </button>
                         <button 
                           onClick={openCreateProductModal}
-                          disabled={actionLoading}
+                          disabled={actionLoading || !canCurateMLItem(selectedCurationItem)}
                           className="btn-primary py-2 px-4 text-xs font-black flex-1 sm:flex-none flex items-center justify-center gap-1.5 bg-slate-900 border-slate-900 hover:bg-slate-800 active:scale-95 text-white shadow-md shadow-slate-900/10"
                         >
-                          <Plus className="w-4 h-4" /> Crear producto
+                          <Plus className="w-4 h-4" /> Crear borrador
                         </button>
                       </div>
                     </div>
@@ -1468,7 +1487,7 @@ export default function AdminMercadoLibre() {
                       }}
                       className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 border-none rounded-lg text-xs font-bold text-purple-300 outline-none cursor-pointer"
                     >
-                      <option value="">Asignar CategorÃ­a...</option>
+                      <option value="">Asignar Categoría...</option>
                       {categories.map(c => (
                         <option key={c.id} value={c.id}>{c.name}</option>
                       ))}
@@ -1508,15 +1527,15 @@ export default function AdminMercadoLibre() {
             </div>
           )}
 
-          {/* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-              PESTAÃ‘A 3: SINCRONIZACIÃ“N & STOCK
-              â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
+          {/* ══════════════════════════════════════════════════════════════
+              PESTAÑA 3: SINCRONIZACIÓN & STOCK
+              ══════════════════════════════════════════════════════════════ */}
           {activeTab === 'sync' && (
             <div className="space-y-6">
               {/* Sync Dashboard top bar */}
               <div className="flex flex-col sm:flex-row items-center justify-between bg-white border p-5 rounded-2xl shadow-sm gap-4">
                 <div>
-                  <h3 className="font-bold text-gray-900 text-base">SincronizaciÃ³n Activa de Productos</h3>
+                  <h3 className="font-bold text-gray-900 text-base">Sincronización Activa de Productos</h3>
                   <p className="text-xs text-gray-500 mt-1">
                     Controla los enlaces de stock y precios bidireccionales y gatilla alineaciones manuales.
                   </p>
@@ -1536,9 +1555,9 @@ export default function AdminMercadoLibre() {
                 <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-4 flex items-start gap-3 shadow-inner">
                   <AlertTriangle className="w-5 h-5 text-amber-500 flex-shrink-0 mt-0.5 animate-pulse" />
                   <div>
-                    <h4 className="font-bold text-xs">Â¡Diferencias de stock detectadas!</h4>
+                    <h4 className="font-bold text-xs">¡Diferencias de stock detectadas!</h4>
                     <p className="text-xs text-amber-700 mt-1">
-                      El sistema detectÃ³ {stats.stockMismatches} desalineaciones de inventario entre tu tienda local y Mercado Libre. Ve al **Centro de DiagnÃ³stico &gt; Verificar stock** para corregirlas.
+                      El sistema detectó {stats.stockMismatches} desalineaciones de inventario entre tu tienda local y Mercado Libre. Ve al **Centro de Diagnóstico &gt; Verificar stock** para corregirlas.
                     </p>
                   </div>
                 </div>
@@ -1582,7 +1601,7 @@ export default function AdminMercadoLibre() {
                       ))}
                       {linkedProducts.length === 0 && (
                         <tr>
-                          <td colSpan={5} className="px-6 py-12 text-center text-gray-500">No hay productos vinculados activamente. Ve a la pestaÃ±a "Productos por revisar" para asociar catÃ¡logo.</td>
+                          <td colSpan={5} className="px-6 py-12 text-center text-gray-500">No hay productos vinculados activamente. Ve a la pestaña "Productos por revisar" para asociar catálogo.</td>
                         </tr>
                       )}
                     </tbody>
@@ -1592,15 +1611,15 @@ export default function AdminMercadoLibre() {
             </div>
           )}
 
-          {/* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-              PESTAÃ‘A: COLA DE IMPORTACIONES
-              â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
+          {/* ══════════════════════════════════════════════════════════════
+              PESTAÑA: COLA DE IMPORTACIONES
+              ══════════════════════════════════════════════════════════════ */}
           {activeTab === 'jobs' && (
             <div className="space-y-6">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between bg-white p-6 rounded-2xl border shadow-sm gap-4">
                 <div>
                   <h3 className="text-base font-bold text-gray-900">Cola de Importaciones ML</h3>
-                  <p className="text-xs text-gray-500 mt-0.5">Monitoreo y administraciÃ³n global de trabajos de importaciÃ³n multivendor</p>
+                  <p className="text-xs text-gray-500 mt-0.5">Monitoreo y administración global de trabajos de importación multivendor</p>
                 </div>
                 <button
                   onClick={() => fetchJobs()}
@@ -1614,11 +1633,11 @@ export default function AdminMercadoLibre() {
 
               {jobsLoading && jobs.length === 0 ? (
                 <div className="bg-white rounded-2xl border p-12 text-center text-gray-400 text-xs uppercase tracking-wider animate-pulse">
-                  Cargando trabajos de importaciÃ³n...
+                  Cargando trabajos de importación...
                 </div>
               ) : jobs.length === 0 ? (
                 <div className="bg-white rounded-2xl border p-12 text-center text-gray-500">
-                  No hay trabajos de importaciÃ³n registrados.
+                  No hay trabajos de importación registrados.
                 </div>
               ) : (
                 <div className="bg-white border rounded-2xl overflow-hidden shadow-sm">
@@ -1743,9 +1762,9 @@ export default function AdminMercadoLibre() {
             </div>
           )}
 
-          {/* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-              PESTAÃ‘A 4: CENTRO DE DIAGNÃ“STICO (Solo visible a administradores)
-              â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */}
+          {/* ══════════════════════════════════════════════════════════════
+              PESTAÑA 4: CENTRO DE DIAGNÓSTICO (Solo visible a administradores)
+              ══════════════════════════════════════════════════════════════ */}
           {activeTab === 'diagnostic' && (
             <div className="space-y-6">
               {/* Emergency Switch and Diagnostics Header */}
@@ -1753,7 +1772,7 @@ export default function AdminMercadoLibre() {
                 <div>
                   <h3 className="font-bold text-base text-yellow-400 flex items-center gap-1.5">
                     <Sliders className="w-5 h-5" />
-                    Panel TÃ©cnico de IntegraciÃ³n
+                    Panel Técnico de Integración
                   </h3>
                   <p className="text-xs text-slate-300 mt-1">Exclusivo para administradores. Supervisa eventos de red, reintentos de cola y switch de emergencia.</p>
                 </div>
@@ -1786,10 +1805,10 @@ export default function AdminMercadoLibre() {
               {/* Sub tabs diagnostics */}
               <div className="flex border-b overflow-x-auto scrollbar-hide bg-white rounded-xl shadow-sm border p-1">
                 {[
-                  { id: 'metrics', name: 'MÃ©tricas de Red', icon: TrendingUp },
+                  { id: 'metrics', name: 'Métricas de Red', icon: TrendingUp },
                   { id: 'queue', name: 'Sincronizaciones pendientes', icon: Layers },
                   { id: 'webhooks', name: 'Eventos recibidos', icon: Clock },
-                  { id: 'dlq', name: 'Errores de sincronizaciÃ³n', icon: AlertCircle },
+                  { id: 'dlq', name: 'Errores de sincronización', icon: AlertCircle },
                   { id: 'oauth', name: 'Cuentas conectadas', icon: Sliders },
                   { id: 'stock', name: 'Verificar stock', icon: ShieldCheck },
                   { id: 'alerts', name: 'Alertas registradas', icon: AlertTriangle }
@@ -1895,10 +1914,10 @@ export default function AdminMercadoLibre() {
                               <tr>
                                 <th className="px-6 py-3 text-left text-xs font-black text-gray-500 uppercase tracking-widest">Producto</th>
                                 <th className="px-6 py-3 text-left text-xs font-black text-gray-500 uppercase tracking-widest">ML Item ID</th>
-                                <th className="px-6 py-3 text-left text-xs font-black text-gray-500 uppercase tracking-widest">AcciÃ³n</th>
+                                <th className="px-6 py-3 text-left text-xs font-black text-gray-500 uppercase tracking-widest">Acción</th>
                                 <th className="px-6 py-3 text-left text-xs font-black text-gray-500 uppercase tracking-widest">Estado</th>
                                 <th className="px-6 py-3 text-left text-xs font-black text-gray-500 uppercase tracking-widest">Intentos</th>
-                                <th className="px-6 py-3 text-left text-xs font-black text-gray-500 uppercase tracking-widest">Ãšltimo Error</th>
+                                <th className="px-6 py-3 text-left text-xs font-black text-gray-500 uppercase tracking-widest">Último Error</th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-gray-100 bg-white">
@@ -1983,7 +2002,7 @@ export default function AdminMercadoLibre() {
                       </div>
                     )}
 
-                    {/* Diagnostic: Errores de SincronizaciÃ³n (DLQ Monitor) */}
+                    {/* Diagnostic: Errores de Sincronización (DLQ Monitor) */}
                     {activeDiagTab === 'dlq' && (
                       <div className="overflow-x-auto">
                         <table className="min-w-full divide-y divide-gray-200 text-xs">
@@ -2050,7 +2069,7 @@ export default function AdminMercadoLibre() {
                               <th className="px-6 py-3 text-left text-xs font-black text-gray-500 uppercase tracking-widest">Vendedor (Nickname)</th>
                               <th className="px-6 py-3 text-left text-xs font-black text-gray-500 uppercase tracking-widest">Seller ID ML</th>
                               <th className="px-6 py-3 text-left text-xs font-black text-gray-500 uppercase tracking-widest">Client ID (App)</th>
-                              <th className="px-6 py-3 text-left text-xs font-black text-gray-500 uppercase tracking-widest">ExpiraciÃ³n Token</th>
+                              <th className="px-6 py-3 text-left text-xs font-black text-gray-500 uppercase tracking-widest">Expiración Token</th>
                               <th className="px-6 py-3 text-left text-xs font-black text-gray-500 uppercase tracking-widest">Estado</th>
                               <th className="px-6 py-3 text-left text-xs font-black text-gray-500 uppercase tracking-widest">UUID Vendedor</th>
                             </tr>
@@ -2067,7 +2086,7 @@ export default function AdminMercadoLibre() {
                                     {s.nickname || 'Plataforma / Tienda Oficial'}
                                   </td>
                                   <td className="px-6 py-4 font-mono text-gray-600">{s.seller_id}</td>
-                                  <td className="px-6 py-4 font-mono text-blue-600">{dbClientId || 'â€”'}</td>
+                                  <td className="px-6 py-4 font-mono text-blue-600">{dbClientId || '—'}</td>
                                   <td className="px-6 py-4 text-gray-500">
                                     {s.expires_at ? new Date(s.expires_at).toLocaleString() : 'N/A'}
                                     {s.expires_at && (
@@ -2098,7 +2117,7 @@ export default function AdminMercadoLibre() {
                       <div className="p-5 flex-1 flex flex-col space-y-4">
                         <div className="flex justify-between items-center bg-gray-50 p-4 rounded-xl border">
                           <div>
-                            <h4 className="font-bold text-slate-800 text-xs">Comparar existencias en el catÃ¡logo</h4>
+                            <h4 className="font-bold text-slate-800 text-xs">Comparar existencias en el catálogo</h4>
                             <p className="text-[10px] text-gray-500 mt-0.5">Busca diferencias entre el stock maestro local, el stock del vendedor y Mercado Libre.</p>
                           </div>
                           <button 
@@ -2133,7 +2152,7 @@ export default function AdminMercadoLibre() {
                           <table className="min-w-full divide-y divide-gray-200 text-xs">
                             <thead className="bg-gray-50">
                               <tr>
-                                <th className="px-6 py-3 text-left text-xs font-black text-gray-500 uppercase tracking-widest">ID PublicaciÃ³n</th>
+                                <th className="px-6 py-3 text-left text-xs font-black text-gray-500 uppercase tracking-widest">ID Publicación</th>
                                 <th className="px-6 py-3 text-left text-xs font-black text-gray-500 uppercase tracking-widest">SKU</th>
                                 <th className="px-6 py-3 text-center text-xs font-black text-gray-500 uppercase tracking-widest bg-blue-50/10">Stock Local (Maestro)</th>
                                 <th className="px-6 py-3 text-center text-xs font-black text-gray-500 uppercase tracking-widest bg-yellow-50/10">Stock Vendedor (Oferta)</th>
@@ -2192,8 +2211,8 @@ export default function AdminMercadoLibre() {
                               <th className="px-6 py-3 text-left text-xs font-black text-gray-500 uppercase tracking-widest">Tipo</th>
                               <th className="px-6 py-3 text-left text-xs font-black text-gray-500 uppercase tracking-widest">Severidad</th>
                               <th className="px-6 py-3 text-center text-xs font-black text-gray-500 uppercase tracking-widest">Repeticiones</th>
-                              <th className="px-6 py-3 text-left text-xs font-black text-gray-500 uppercase tracking-widest">Ãšltimo disparo</th>
-                              <th className="px-6 py-3 text-right pr-6 text-xs font-black text-gray-500 uppercase tracking-widest">AcciÃ³n</th>
+                              <th className="px-6 py-3 text-left text-xs font-black text-gray-500 uppercase tracking-widest">Último disparo</th>
+                              <th className="px-6 py-3 text-right pr-6 text-xs font-black text-gray-500 uppercase tracking-widest">Acción</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-gray-100 bg-white">
@@ -2210,7 +2229,7 @@ export default function AdminMercadoLibre() {
                                   <span className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase border ${
                                     a.severity === 'critical' ? 'bg-red-50 text-red-700 border-red-200' :
                                     a.severity === 'warning' ? 'bg-amber-50 text-amber-700 border-amber-200' : 'bg-blue-50 text-blue-700 border-blue-200'
-                                  }`}>{a.severity === 'critical' ? 'CrÃ­tico' : a.severity === 'warning' ? 'Advertencia' : a.severity}</span>
+                                  }`}>{a.severity === 'critical' ? 'Crítico' : a.severity === 'warning' ? 'Advertencia' : a.severity}</span>
                                 </td>
                                 <td className="px-6 py-4 text-center font-bold">{a.grouped_count || 1}</td>
                                 <td className="px-6 py-4 text-gray-500">{new Date(a.last_triggered_at).toLocaleString()}</td>
@@ -2247,7 +2266,7 @@ export default function AdminMercadoLibre() {
         </div>
       )}
 
-      {/* â•â•â• ML IMPORT SELECTOR MODAL (Shared Admin & Vendor Engine) â•â•â• */}
+      {/* ═══ ML IMPORT SELECTOR MODAL (Shared Admin & Vendor Engine) ═══ */}
       {showImportModal && (
         <MLImportModal
           mode="admin"
@@ -2284,11 +2303,11 @@ export default function AdminMercadoLibre() {
 
               if (totalErrors > 0) {
                 toast.warning(
-                  `ImportaciÃ³n completada: ${totalStaged} enviados a curaciÃ³n, ${totalLinked} vinculados, ${totalSkipped} omitidos (${totalErrors} errores).`
+                  `Importación completada: ${totalStaged} enviados a curación, ${totalLinked} vinculados, ${totalSkipped} omitidos (${totalErrors} errores).`
                 );
               } else {
                 toast.success(
-                  `ImportaciÃ³n completada: ${totalStaged} enviados a curaciÃ³n, ${totalLinked} vinculados, ${totalSkipped} ya importados.`
+                  `Importación completada: ${totalStaged} enviados a curación, ${totalLinked} vinculados, ${totalSkipped} ya importados.`
                 );
               }
               if (totalStaged > 0) {
@@ -2299,7 +2318,7 @@ export default function AdminMercadoLibre() {
               if (errorDetails.length) toast.error(errorDetails.slice(0, 3).join(' · '));
               setRefreshTrigger((p) => p + 1);
             } catch (e: any) {
-              toast.error('Error general importando catÃ¡logo: ' + e.message);
+              toast.error('Error general importando catálogo: ' + e.message);
             } finally {
               setActionLoading(false);
               setSyncLoading(false);
@@ -2309,7 +2328,7 @@ export default function AdminMercadoLibre() {
         />
       )}
 
-      {/* â•â•â• FORM MODAL: EDIT staging raw metadata â•â•â• */}
+      {/* ═══ FORM MODAL: EDIT staging raw metadata ═══ */}
       {showEditModal && selectedCurationItem && (
         <>
           <div className="fixed inset-0 bg-black/60 z-50 backdrop-blur-sm" onClick={() => setShowEditModal(false)} />
@@ -2324,13 +2343,13 @@ export default function AdminMercadoLibre() {
             
             <div className="space-y-4">
               <div>
-                <label className="block text-[10px] font-black text-gray-500 uppercase tracking-widest mb-1.5">TÃ­tulo Curado / Limpio <span className="text-red-500">*</span></label>
+                <label className="block text-[10px] font-black text-gray-500 uppercase tracking-widest mb-1.5">Título Curado / Limpio <span className="text-red-500">*</span></label>
                 <input className="form-input w-full text-xs" value={editForm.title} onChange={e => setEditForm({...editForm, title: e.target.value})} placeholder="Ej: Funko Pop Harry Potter" />
               </div>
 
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-[10px] font-black text-gray-500 uppercase tracking-widest mb-1.5">CategorÃ­a</label>
+                  <label className="block text-[10px] font-black text-gray-500 uppercase tracking-widest mb-1.5">Categoría</label>
                   <select className="form-input w-full text-xs" value={editForm.suggested_category_id} onChange={e => setEditForm({...editForm, suggested_category_id: e.target.value})}>
                     <option value="">Selecciona...</option>
                     {categories.map(c => (
@@ -2355,7 +2374,7 @@ export default function AdminMercadoLibre() {
                   <input className="form-input w-full text-xs" value={editForm.detected_universe} onChange={e => setEditForm({...editForm, detected_universe: e.target.value})} placeholder="Marvel, DC, Star Wars..." />
                 </div>
                 <div>
-                  <label className="block text-[10px] font-black text-gray-500 uppercase tracking-widest mb-1.5">LÃ­nea</label>
+                  <label className="block text-[10px] font-black text-gray-500 uppercase tracking-widest mb-1.5">Línea</label>
                   <input className="form-input w-full text-xs" value={editForm.detected_line} onChange={e => setEditForm({...editForm, detected_line: e.target.value})} placeholder="Marvel Legends, Pop!..." />
                 </div>
               </div>
@@ -2384,13 +2403,13 @@ export default function AdminMercadoLibre() {
 
             <div className="space-y-4 max-h-[55vh] overflow-y-auto pr-1">
               <div>
-                <label className="block text-[10px] font-black text-gray-500 uppercase tracking-widest mb-1.5">TÃ­tulo del Producto <span className="text-red-500">*</span></label>
-                <input className="form-input w-full text-xs" value={createForm.title} onChange={e => setCreateForm({...createForm, title: e.target.value})} placeholder="TÃ­tulo del nuevo Coleccionable" />
+                <label className="block text-[10px] font-black text-gray-500 uppercase tracking-widest mb-1.5">Título del Producto <span className="text-red-500">*</span></label>
+                <input className="form-input w-full text-xs" value={createForm.title} onChange={e => setCreateForm({...createForm, title: e.target.value})} placeholder="Título del nuevo Coleccionable" />
               </div>
 
               <div>
-                <label className="block text-[10px] font-black text-gray-500 uppercase tracking-widest mb-1.5">DescripciÃ³n</label>
-                <textarea className="form-input w-full h-24 text-xs font-sans" value={createForm.description} onChange={e => setCreateForm({...createForm, description: e.target.value})} placeholder="Escribe una descripciÃ³n completa" />
+                <label className="block text-[10px] font-black text-gray-500 uppercase tracking-widest mb-1.5">Descripción</label>
+                <textarea className="form-input w-full h-24 text-xs font-sans" value={createForm.description} onChange={e => setCreateForm({...createForm, description: e.target.value})} placeholder="Escribe una descripción completa" />
               </div>
 
               <div className="grid grid-cols-2 gap-4">
@@ -2406,7 +2425,7 @@ export default function AdminMercadoLibre() {
 
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-[10px] font-black text-gray-500 uppercase tracking-widest mb-1.5">CategorÃ­a CatÃ¡logo <span className="text-red-500">*</span></label>
+                  <label className="block text-[10px] font-black text-gray-500 uppercase tracking-widest mb-1.5">Categoría Catálogo <span className="text-red-500">*</span></label>
                   <select className="form-input w-full text-xs" value={createForm.category_id} onChange={e => setCreateForm({...createForm, category_id: e.target.value})}>
                     <option value="">Selecciona...</option>
                     {categories.map(c => (
@@ -2431,7 +2450,7 @@ export default function AdminMercadoLibre() {
                   <input className="form-input w-full text-xs" value={createForm.universe} onChange={e => setCreateForm({...createForm, universe: e.target.value})} placeholder="Ej: Marvel" />
                 </div>
                 <div>
-                  <label className="block text-[10px] font-black text-gray-500 uppercase tracking-widest mb-1.5">LÃ­nea de ColecciÃ³n</label>
+                  <label className="block text-[10px] font-black text-gray-500 uppercase tracking-widest mb-1.5">Línea de Colección</label>
                   <input className="form-input w-full text-xs" value={createForm.line} onChange={e => setCreateForm({...createForm, line: e.target.value})} placeholder="Ej: Funko POP" />
                 </div>
               </div>
@@ -2481,14 +2500,14 @@ export default function AdminMercadoLibre() {
               <div className="bg-slate-50 p-3 rounded-lg border text-xs">
                 <span className="text-[9px] font-black uppercase text-gray-400 block">Producto de Mercado Libre:</span>
                 <p className="font-bold text-gray-800 mt-0.5">{selectedCurationItem.title}</p>
-                <p className="font-mono text-[10px] text-gray-400 mt-1">ID PublicaciÃ³n: {selectedCurationItem.ml_item_id} | SKU: {selectedCurationItem.raw_payload?.normalized_metadata?.extracted_seller_sku || 'Falta'}</p>
+                <p className="font-mono text-[10px] text-gray-400 mt-1">ID Publicación: {selectedCurationItem.ml_item_id} | SKU: {selectedCurationItem.raw_payload?.normalized_metadata?.extracted_seller_sku || 'Falta'}</p>
               </div>
 
               <div className="flex items-center gap-2 bg-white border rounded-xl px-3 py-2 shadow-inner focus-within:ring-2 focus-within:ring-blue-500/20">
                 <Search className="w-4 h-4 text-gray-400" />
                 <input 
                   type="text" 
-                  placeholder="Buscar producto local por tÃ­tulo..." 
+                  placeholder="Buscar producto local por título..." 
                   className="text-xs bg-transparent outline-none w-full border-none ring-0 focus:ring-0" 
                   value={linkSearch}
                   onChange={e => setLinkSearch(e.target.value)}
@@ -2525,7 +2544,7 @@ export default function AdminMercadoLibre() {
                   <p className="text-center py-8 text-xs text-gray-400 font-medium">No se encontraron productos coincidentes.</p>
                 )}
                 {linkSearch.trim().length <= 1 && (
-                  <p className="text-center py-8 text-xs text-gray-400 font-medium">Escribe el tÃ­tulo para comenzar a buscar.</p>
+                  <p className="text-center py-8 text-xs text-gray-400 font-medium">Escribe el título para comenzar a buscar.</p>
                 )}
               </div>
 
