@@ -1,5 +1,5 @@
 import {describe,it,expect,vi} from 'vitest';
-import {reconcileMercadoPagoPreference,expireUnpaidMercadoPagoPreference,isExpiredMpPreference} from '../../../supabase/functions/_shared/mercadopago-recovery';
+import {reconcileMercadoPagoPreference,expireUnpaidMercadoPagoPreference,isExpiredMpPreference,canInspectMpRecovery} from '../../../supabase/functions/_shared/mercadopago-recovery';
 
 const order={id:'order-1',total_amount:1090,currency:'UYU'};
 const pref='pref-1';
@@ -25,4 +25,19 @@ describe('recover actual MP preference',()=>{
  it('checks before and after expiring unpaid preference',async()=>{const f=mockProvider();expect(Date.parse(await expireUnpaidMercadoPagoPreference(order,pref,'APP',f))).toBeLessThan(Date.now());expect(f.mock.calls.filter((x:any)=>x[1].method==='PUT')).toHaveLength(1);expect(f.mock.calls.filter((x:any)=>x[1].method==='GET')).toHaveLength(6);});
  it('never expires if payment exists',async()=>{const f=mockProvider('paid');await expect(expireUnpaidMercadoPagoPreference(order,pref,'APP',f)).rejects.toThrow();expect(f.mock.calls.every((x:any)=>x[1].method==='GET')).toBe(true);});
  it('does not report success if provider refuses expiry',async()=>{await expect(expireUnpaidMercadoPagoPreference(order,pref,'APP',mockProvider('refuse_expiry'))).rejects.toThrow();});
+});
+
+describe('production legacy reconciliation default',()=>{
+ const existing={id:'order-1',payment_method:'mercadopago',status:'awaiting_payment',payment_status:'pending',reconciliation_status:'pending_reconciliation',payment_provider_reference:'pref-1',last_reconciled_at:null};
+ const attempts=[{provider:'mercadopago',external_preference_id:'pref-1',external_payment_id:null,normalized_status:'initiated',provider_status:'redirected'}];
+ it('allows provider inspection for the exact production row shape, not a new charge',()=>{expect(canInspectMpRecovery(existing,attempts,[],[])).toBe(true);});
+ it('new default none follows same guard',()=>{expect(canInspectMpRecovery({...existing,reconciliation_status:'none'},attempts,[],[])).toBe(true);});
+ it('holds any reconciled or recorded payment',()=>{
+   expect(canInspectMpRecovery({...existing,last_reconciled_at:'2026-12-02'},attempts,[],[])).toBe(false);
+   expect(canInspectMpRecovery({...existing,payment_id:'real'},attempts,[],[])).toBe(false);
+   expect(canInspectMpRecovery(existing,[{...attempts[0],external_payment_id:'real'}],[],[])).toBe(false);
+   expect(canInspectMpRecovery(existing,attempts,[],[{event_type:'webhook_received'}])).toBe(false);
+   expect(canInspectMpRecovery(existing,attempts,[{provider:'mercadopago',status:'pending'}],[])).toBe(false);
+   expect(canInspectMpRecovery({...existing,reconciliation_status:'stock_recovery_shortage'},attempts,[],[])).toBe(false);
+ });
 });
