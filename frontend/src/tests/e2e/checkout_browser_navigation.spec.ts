@@ -134,22 +134,31 @@ test.describe('checkout browser back/forward recovery', () => {
 
 async function chooseCheckout(page:Page, method:string) {
   const step=page.locator('.checkout-step-content');
-  // On a full browser reload the checkout may start at step 1.
-  if(await step.locator('input[type=email]').isVisible()) {
-    await step.locator('input[type=email]').fill('qa@example.test');
+  const email=step.locator('input[type=email]');
+  const shipping=step.getByText('Dirección y envío',{exact:true});
+  const pay=step.getByText(method,{exact:true});
+  await expect(email.or(shipping).or(pay).first()).toBeVisible({timeout:15000});
+  // After history navigation, the component may remount at step 1 or restore
+  // the shipping/payment step. Wait for the active step before interacting.
+  if(await email.isVisible()) {
+    await email.fill('qa@example.test');
     await step.locator('input[required]').nth(1).fill('QA');
     await step.locator('input[required]').nth(2).fill('Comprador');
     await step.locator('#shipping-phone input').fill('099123456');
     await step.getByRole('button',{name:'Continuar'}).click();
-    await expect(step.getByText('Dirección y envío',{exact:true})).toBeVisible();
+    await expect(shipping).toBeVisible();
+  }
+  if(await shipping.isVisible()) {
     await step.getByText('Retiro en local',{exact:true}).first().click();
     await step.getByRole('button',{name:'Continuar'}).click();
   }
-  await step.getByText(method,{exact:true}).click();
+  await expect(pay).toBeVisible();
+  await pay.click();
   await page.locator('#terms-checkbox').check();
   await page.getByRole('button',{name:'Finalizar compra'}).click();
 }
 test('MP back → MP resume → back → Handy new order only after verified expiry',async({page})=>{
+  test.setTimeout(90000);
   const f=await fixture(page,'mercadopago');
   await page.goto('/checkout');
   await chooseCheckout(page,'Mercado Pago');
@@ -170,6 +179,7 @@ test('MP back → MP resume → back → Handy new order only after verified exp
   expect(f.counts().newPayments).toBe(2);
 });
 test('MP back → Handy with unverified payment never creates new order',async({page})=>{
+  test.setTimeout(90000);
   const f=await fixture(page,'mercadopago');
   await page.goto('/checkout');
   await chooseCheckout(page,'Mercado Pago');
