@@ -27,7 +27,7 @@ const checkoutSchema = z.object({
   affiliate_code: z.string().trim().min(1).optional(),
   payment_method: z.enum(["dlocalgo", "mercadopago", "paypal", "handy"]),
   currency: z.string().default("UYU"),
-  shipping_method: z.enum(["delivery", "pickup", "dac", "dac_home", "dac_agency", "ues", "correo_uruguayo", "manual", "international_courier_direct"]).default("delivery"),
+  shipping_method: z.enum(["delivery", "soydelivery", "pickup", "dac", "dac_home", "dac_agency", "ues", "correo_uruguayo", "manual", "international_courier_direct"]).default("delivery"),
   shipping_address: z.object({
     first_name: z.string().trim().min(1),
     last_name: z.string().trim().min(1),
@@ -61,7 +61,7 @@ const checkoutSchema = z.object({
   whatsapp_opt_in: z.boolean().optional().default(false),
   logistics_consent: z.boolean().optional().default(false),
   suborders_shipping: z.record(z.object({
-    shipping_method: z.enum(["delivery", "pickup", "dac", "dac_home", "dac_agency", "ues", "correo_uruguayo", "manual", "international_courier_direct"]),
+    shipping_method: z.enum(["delivery", "soydelivery", "pickup", "dac", "dac_home", "dac_agency", "ues", "correo_uruguayo", "manual", "international_courier_direct"]),
     dac_office_id: z.string().uuid().nullable().optional(),
     dac_k_oficina_destino: z.number().int().nullable().optional(),
     dac_office_name: z.string().nullable().optional(),
@@ -343,7 +343,7 @@ Deno.serve(async (req) => {
     }
 
     if (
-      (payload.shipping_method === "delivery" || payload.shipping_method === "dac" || payload.shipping_method === "dac_home") &&
+      (payload.shipping_method === "delivery" || payload.shipping_method === "soydelivery" || payload.shipping_method === "dac" || payload.shipping_method === "dac_home") &&
       (!payload.shipping_address.street || !payload.shipping_address.city || !payload.shipping_address.department)
     ) {
       throw new Error("Completa la direccion de envio antes de continuar.");
@@ -1349,7 +1349,7 @@ function sanitizePayloadForLogging(data: any) {
       if (selectedMethod === "pickup") {
         shippingProvider = "pickup";
         groupShippingCost = 0;
-      } else if ((selectedMethod === "delivery" || selectedMethod === "dac" || selectedMethod === "dac_home" || selectedMethod === "dac_agency") && isSoyDeliveryAvailable && selectedMethod === "delivery") {
+      } else if ((selectedMethod === "delivery" || selectedMethod === "soydelivery") && isSoyDeliveryAvailable) {
         shippingProvider = "soydelivery";
         groupShippingCost = isGroupFreeShipping ? 0 : calculateShipping(shippingCity, "Montevideo", groupSubtotal, freeShippingThreshold);
       } else {
