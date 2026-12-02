@@ -141,16 +141,26 @@ Deno.serve(async (req: Request) => {
 
     if (existingPayment?.payment_url) {
       if (existingPayment.status === "redirected") {
-        return new Response(
-          JSON.stringify({
-            success: false,
-            code: "RECONCILIATION_REQUIRED",
-            error: "Ya existe un intento de pago iniciado en Handy para esta orden. Si ya pagaste, no vuelvas a pagarlo hasta verificar su estado.",
-          }),
-          { status: 409, headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } }
-        );
+        // Only require reconciliation if there is actual financial/webhook evidence;
+        // opening Handy and pressing Back without paying allows safely reusing the same link.
+        const { data: handyEvents } = await supabaseAdmin
+          .from("payment_events")
+          .select("id")
+          .eq("order_id", orderId)
+          .limit(1);
+        const hasEventEvidence = Array.isArray(handyEvents) && handyEvents.length > 0;
+        if (hasEventEvidence || order.payment_id || order.reconciliation_status === "pending_reconciliation") {
+          return new Response(
+            JSON.stringify({
+              success: false,
+              code: "RECONCILIATION_REQUIRED",
+              error: "Ya existe un intento de pago iniciado en Handy para esta orden. Si ya pagaste, no vuelvas a pagarlo hasta verificar su estado.",
+            }),
+            { status: 409, headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } }
+          );
+        }
       }
-      console.log("Reusing existing pending payment URL for order_id:", orderId);
+      console.log("Reusing existing pending/redirected payment URL for order_id:", orderId);
       return new Response(
         JSON.stringify({
           success: true,

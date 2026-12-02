@@ -1922,13 +1922,14 @@ function sanitizePayloadForLogging(data: any) {
     const intentFingerprint = `${actorKey}::${normalizedItemsKey}`;
 
     if (payload.payment_method === "handy") {
-      // Query unresolved Handy orders WITHOUT a 30-min cutoff (unresolved reconciliation persists)
+      // Only block new Handy orders when there is actual financial uncertainty/reconciliation,
+      // not merely because a previous link was opened and abandoned with reconciliation_status='none'.
       let dupQuery = supabase
         .from("orders")
         .select("id, order_number, total_amount, payment_status, reconciliation_status, shipping_address, order_items(product_id, variant_id, quantity)")
         .eq("payment_method", "handy")
         .in("status", ["pending", "awaiting_payment"])
-        .or("payment_status.in.(initiated,redirected),reconciliation_status.eq.pending_reconciliation");
+        .or("payment_status.in.(in_process,processing,manual_verification_required),reconciliation_status.eq.pending_reconciliation");
 
       if (user?.id) {
         dupQuery = dupQuery.eq("customer_id", user.id);

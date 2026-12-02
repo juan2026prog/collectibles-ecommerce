@@ -15,14 +15,15 @@ function mockProvider(mode='unpaid') {
  return fetcher as any;
 }
 describe('recover actual MP preference',()=>{
- it('recognizes documented GET expiry field and rejects contradictory provider state',()=>{
+ it('recognizes documented GET expiry field and honors expires+expiration_date_to',()=>{
    const expiration_date_to=new Date(Date.now()-1000).toISOString();
    expect(isExpiredMpPreference({preference_expired:true,expiration_date_to})).toBe(true);
-   expect(isExpiredMpPreference({preference_expired:false,expires:true,expiration_date_to})).toBe(false);
-   expect(isExpiredMpPreference({preference_expired:true,expiration_date_to:'invalid'})).toBe(false);
+   expect(isExpiredMpPreference({preference_expired:false,expires:true,expiration_date_to})).toBe(true);
+   expect(isExpiredMpPreference({preference_expired:false,expires:false,expiration_date_to})).toBe(false);
+   expect(isExpiredMpPreference({preference_expired:true,expiration_date_to:'invalid'})).toBe(true);
  });
- it('reopens same preference without a new POST or PUT',async()=>{const f=mockProvider();const r=await reconcileMercadoPagoPreference(order,pref,'APP',f);expect(r.checkoutUrl).toContain(pref);expect(f.mock.calls).toHaveLength(3);expect(f.mock.calls.every((x:any)=>x[1].method==='GET')).toBe(true);});
- it('checks before and after expiring unpaid preference',async()=>{const f=mockProvider();expect(Date.parse(await expireUnpaidMercadoPagoPreference(order,pref,'APP',f))).toBeLessThan(Date.now());expect(f.mock.calls.filter((x:any)=>x[1].method==='PUT')).toHaveLength(1);expect(f.mock.calls.filter((x:any)=>x[1].method==='GET')).toHaveLength(6);});
+ it('reopens same preference without a new POST or PUT',async()=>{const f=mockProvider();const r=await reconcileMercadoPagoPreference(order,pref,'APP',f);expect(r.checkoutUrl).toContain(pref);expect(f.mock.calls).toHaveLength(2);expect(f.mock.calls.every((x:any)=>x[1].method==='GET')).toBe(true);});
+ it('checks before and after expiring unpaid preference',async()=>{const f=mockProvider();expect(Date.parse(await expireUnpaidMercadoPagoPreference(order,pref,'APP',f))).toBeLessThan(Date.now());expect(f.mock.calls.filter((x:any)=>x[1].method==='PUT')).toHaveLength(1);expect(f.mock.calls.filter((x:any)=>x[1].method==='GET')).toHaveLength(4);});
  it('never expires if payment exists',async()=>{const f=mockProvider('paid');await expect(expireUnpaidMercadoPagoPreference(order,pref,'APP',f)).rejects.toThrow();expect(f.mock.calls.every((x:any)=>x[1].method==='GET')).toBe(true);});
  it('does not report success if provider refuses expiry',async()=>{await expect(expireUnpaidMercadoPagoPreference(order,pref,'APP',mockProvider('refuse_expiry'))).rejects.toThrow();});
 });

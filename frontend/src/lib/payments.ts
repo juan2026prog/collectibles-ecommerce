@@ -308,3 +308,26 @@ export async function recoverMercadoPagoCheckout(orderId: string, action: 'resum
   if (action==='close' ? data.closed!==true : typeof data.checkout_url!=='string') throw new Error('Respuesta de recuperación inválida.');
   return data as {closed?:boolean;checkout_url?:string};
 }
+
+/** Transparently closes an unpaid abandoned gateway session (Handy/dLocal/PayPal)
+ * only when the server confirms zero financial evidence of a payment. */
+export async function abandonUnpaidCheckoutSession(orderId: string) {
+  const response = await fetch(`${SUPABASE_URL}/functions/v1/resolve-payment-intent`, {
+    method: 'POST',
+    headers: await getAuthHeaders(),
+    signal: AbortSignal.timeout(30000),
+    body: JSON.stringify({
+      order_id: orderId,
+      order_token: sessionStorage.getItem('order_token_' + orderId) || undefined,
+      resolution: 'abandon_unpaid_session',
+    }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data?.success) {
+    throw Object.assign(
+      new Error(data?.error || 'No pudimos verificar la sesión anterior.'),
+      { code: data?.code || 'PAYMENT_REQUIRES_REVIEW' }
+    );
+  }
+  return data as { success: boolean; closed?: boolean };
+}

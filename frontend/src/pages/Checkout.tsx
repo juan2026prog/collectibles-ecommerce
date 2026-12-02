@@ -8,7 +8,7 @@ import { supabase } from '../lib/supabase';
 import { useSiteSettings } from '../hooks/useSiteSettings';
 import { analytics } from '../lib/analytics';
 import AddressAutocomplete from '../components/AddressAutocomplete';
-import { createCheckoutOrder, getPublicPaymentProviders, startCheckoutPayment, recoverMercadoPagoCheckout, type PublicPaymentProvider } from '../lib/payments';
+import { createCheckoutOrder, getPublicPaymentProviders, startCheckoutPayment, recoverMercadoPagoCheckout, abandonUnpaidCheckoutSession, type PublicPaymentProvider } from '../lib/payments';
 import { URUGUAY_LOCATIONS, DEPARTAMENTOS, calculateShipping, isLocationInSoyDeliveryZone, isSoyDeliveryAvailableForVendor } from '../utils/uruguayLocations';
 import { getProductImage, resolveImage } from '../lib/imageUtils';
 import { usePromotions, evaluateItemDiscount, evaluateItemDiscountDetailed } from '../hooks/usePromotions';
@@ -2408,12 +2408,32 @@ export default function Checkout() {
           // Different gateway or modified cart: invalidate previous MP preference
           // before creating a new payable order. Legacy markers are also handled.
           await recoverMercadoPagoCheckout(previous.orderId,'close',finalTotal,currency);
-        } else {
-          const decision = await checkPreviousPayment(previous);
-          if (!decision.canSwitch) {
-            setPaymentReturn({marker:previous,checking:false,decision});
-            return;
+        } else if (previous.provider === 'handy' && paymentMethod === 'handy' && previous.fingerprint === fingerprint) {
+          // Reuse existing unpaid Handy payment link for the same checkout if still active.
+          try {
+            const handyRetry = await startCheckoutPayment({
+              provider: 'handy',
+              order_id: previous.orderId,
+              customer_email: form.email,
+            });
+            if (handyRetry?.redirectUrl) {
+              redirectReady.current = true;
+              redirectWatchdog.current = setTimeout(() => { void recoverPaymentReturn(); }, 10000);
+              window.location.href = handyRetry.redirectUrl;
+              return;
+            }
+          } catch (handyErr: any) {
+            // If order expired/closed, abandon and fall through to create a fresh order;
+            // if real reconciliation is required, surface the verification notice.
+            if (String(handyErr?.message || '').includes('verificando') || String(handyErr?.message || '').includes('Ya existe un intento')) {
+              throw handyErr;
+            }
+            await abandonUnpaidCheckoutSession(previous.orderId);
           }
+        } else {
+          // Non-MP abandoned session (Handy/dLocal/PayPal) switching gateway or modified cart:
+          // close transparently only if backend confirms zero financial evidence.
+          await abandonUnpaidCheckoutSession(previous.orderId);
         }
         clearCheckoutHandoff(previous.orderId);
         clearRecoveredCheckout(previous.orderId);

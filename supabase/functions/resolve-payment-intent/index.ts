@@ -8,7 +8,7 @@ import { orderSummary } from "../_shared/order-payments.ts";
 interface ResolveIntentRequest {
   order_id: string;
   order_token?: string;
-  resolution: "customer_claims_unpaid" | "customer_claims_paid";
+  resolution: "customer_claims_unpaid" | "customer_claims_paid" | "abandon_unpaid_session";
   note?: string;
 }
 
@@ -92,6 +92,119 @@ Deno.serve(async (req: Request) => {
 
     const nowStr = new Date().toISOString();
     const provider = String(order.payment_method || order.payment_provider || "handy").toLowerCase();
+
+    if (resolution === "abandon_unpaid_session") {
+      // Only allow transparent abandonment when there is ZERO financial evidence of a payment.
+      if (["cancelled", "cancelada"].includes(String(order.status || "").toLowerCase()) &&
+          order.reconciliation_status === "abandoned_unpaid") {
+        return new Response(JSON.stringify({ success: true, closed: true, already_closed: true }), {
+          status: 200,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const [{ data: events }, { data: paymentsRows }] = await Promise.all([
+        supabaseAdmin
+          .from("payment_events")
+          .select("event_type, normalized_status, source")
+          .eq("order_id", order.id),
+        supabaseAdmin
+          .from("payments")
+          .select("id, status, provider_payment_id")
+          .eq("order_id", order.id),
+      ]);
+
+      const payStatus = String(order.payment_status || "not_started").toLowerCase();
+      const reconStatus = String(order.reconciliation_status || "none").toLowerCase();
+      const orderStatus = String(order.status || "").toLowerCase();
+      const hasWebhookOrPaymentEvent = (events || []).some((e: any) =>
+        e.source === "webhook" ||
+        ["approved", "paid", "accredited", "in_process", "processing", "manual_verification_required", "refunded"].includes(String(e.normalized_status || "").toLowerCase()) ||
+        ["webhook_approved", "admin_reconciliation_confirmed", "customer_claims_paid"].includes(String(e.event_type || "").toLowerCase())
+      );
+      const hasActiveOrPaidPayment = (paymentsRows || []).some((p: any) =>
+        Boolean(p.provider_payment_id) ||
+        ["approved", "paid", "accredited", "in_process", "processing", "authorized", "refunded"].includes(String(p.status || "").toLowerCase())
+      );
+      const isPendingRecon = reconStatus === "pending_reconciliation" &&
+        (Boolean(order.last_reconciled_at) || (events || []).length > 0);
+      const hasFinancialEvidence =
+        Boolean(order.payment_processed_at) ||
+        Boolean(order.paid_at) ||
+        ["approved", "paid", "accredited", "in_process", "processing", "pending_offline", "pending_review", "manual_verification_required", "refunded", "partially_refunded"].includes(payStatus) ||
+        reconStatus === "stock_recovery_shortage" ||
+        isPendingRecon ||
+        hasWebhookOrPaymentEvent ||
+        hasActiveOrPaidPayment ||
+        !["pending", "awaiting_payment", "expired"].includes(orderStatus);
+
+      if (hasFinancialEvidence) {
+        return new Response(JSON.stringify({
+          success: false,
+          code: "PAYMENT_REQUIRES_REVIEW",
+          requires_reconciliation: true,
+          error: "Existe un intento de pago pendiente de verificación en esta orden.",
+        }), {
+          status: 409,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      await Promise.all([
+        supabaseAdmin
+          .from("orders")
+          .update({
+            status: "cancelled",
+            payment_status: "cancelled",
+            reconciliation_status: "abandoned_unpaid",
+            last_reconciled_at: nowStr,
+            updated_at: nowStr,
+          })
+          .eq("id", order.id)
+          .is("payment_processed_at", null),
+        supabaseAdmin
+          .from("stock_reservations")
+          .update({ status: "released", updated_at: nowStr })
+          .eq("order_id", order.id)
+          .eq("status", "active"),
+        supabaseAdmin
+          .from("payments")
+          .update({ status: "cancelled", updated_at: nowStr })
+          .eq("order_id", order.id)
+          .in("status", ["pending", "redirected"]),
+        supabaseAdmin
+          .from("payment_attempts")
+          .update({
+            normalized_status: "cancelled",
+            provider_status: "abandoned_before_payment",
+            cancelled_at: nowStr,
+            updated_at: nowStr,
+          })
+          .eq("order_id", order.id)
+          .in("normalized_status", ["initiated", "pending", "no_payment_attempt", "expired"]),
+        supabaseAdmin
+          .from("order_suborders")
+          .update({ status: "cancelled", liquidation_status: "cancelled", updated_at: nowStr })
+          .eq("parent_order_id", order.id)
+          .eq("status", "pending"),
+        supabaseAdmin.from("payment_events").insert({
+          order_id: order.id,
+          provider,
+          event_type: "checkout_session_abandoned",
+          normalized_status: "cancelled",
+          provider_status: "abandoned_before_payment",
+          source: "reconciliation",
+          payload_sanitized: { reason: "buyer_returned_and_switched_or_restarted", user_id: user?.id || null },
+          processing_result: "Sesión de pasarela abandonada sin evidencia de pago. Orden cerrada de forma segura.",
+          occurred_at: nowStr,
+        }),
+      ]);
+
+      return new Response(JSON.stringify({ success: true, closed: true }), {
+        status: 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
 
     // Log customer declaration in payment_events (audit trail)
     await supabaseAdmin.from("payment_events").insert({

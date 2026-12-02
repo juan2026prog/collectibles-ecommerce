@@ -41,19 +41,32 @@ serve(async (req: Request) => {
     }
 
     const supabaseAdmin = createClient(supabaseUrl, supabaseServiceRoleKey, { global: { fetch: telemetry.fetch() } });
-    const user = await verifyOptionalAuth(req);
-    const body = await req.json() as PaymentRequest;
+    const [user, body] = await Promise.all([
+      verifyOptionalAuth(req),
+      req.json() as Promise<PaymentRequest>,
+    ]);
     const { provider, order_id: orderId, customer_email: customerEmail, order_token: orderToken } = body;
 
     if (!orderId) {
       throw new Error("Debes crear una orden validada antes de iniciar el pago.");
     }
 
-    const { data: order, error: orderError } = await supabaseAdmin
-      .from("orders")
-      .select("id, customer_id, customer_email, customer_phone, total_amount, currency, status, payment_method, payment_id, payment_processed_at, payment_status, reconciliation_status, payment_provider_reference, last_reconciled_at, paid_at, shipping_address")
-      .eq("id", orderId)
-      .single();
+    const [
+      { data: order, error: orderError },
+      { data: settings, error: settingsError },
+      { data: orderItems, error: orderItemsError },
+    ] = await Promise.all([
+      supabaseAdmin
+        .from("orders")
+        .select("id, customer_id, customer_email, customer_phone, total_amount, currency, status, payment_method, payment_id, payment_processed_at, payment_status, reconciliation_status, payment_provider_reference, last_reconciled_at, paid_at, shipping_address")
+        .eq("id", orderId)
+        .single(),
+      supabaseAdmin.from("site_settings").select("key, value"),
+      supabaseAdmin
+        .from("order_items")
+        .select("product_id, variant_id, quantity, unit_price, product:products(title, product_group_items(group:product_groups(allowed_payment_providers, is_active)))")
+        .eq("order_id", orderId),
+    ]);
 
     if (orderError || !order) {
       throw new Error("La orden indicada no existe.");
@@ -77,41 +90,44 @@ serve(async (req: Request) => {
       }
     }
 
+    const safeSettings = Array.isArray(settings) ? settings : [];
+    const config = Object.fromEntries(safeSettings.map((item) => [item.key, item.value]));
+
     if (body.recovery_action) {
       if (provider !== 'mercadopago' || order.payment_method !== 'mercadopago' ||
           !['resume','close'].includes(body.recovery_action)) throw new PaymentRecoveryError('INVALID_RECOVERY_ACTION');
       if (order.payment_processed_at || ['approved','paid','accredited','in_process','processing','pending_offline','pending_review','manual_verification_required','refunded'].includes(String(order.payment_status)) ||
           order.reconciliation_status === 'stock_recovery_shortage') throw new PaymentRecoveryError('PAYMENT_REQUIRES_REVIEW');
       if (body.recovery_action === 'close' && order.reconciliation_status === 'mp_preference_expired_unpaid' && ['cancelled','cancelada'].includes(order.status)) {
-        return new Response(JSON.stringify({ closed: true }), {headers:{...getCorsHeaders(req),'Content-Type':'application/json'}});
+        return new Response(JSON.stringify({ closed: true }), {headers:{...getCorsHeaders(req), ...telemetry.headers(), 'Content-Type':'application/json'}});
       }
       if (!['awaiting_payment','pending','expired'].includes(order.status)) throw new PaymentRecoveryError('ORDER_CLOSED');
-      const [attemptResult,paymentResult,eventResult] = await Promise.all([
+      const [attemptResult,paymentResult,eventResult,resResult] = await Promise.all([
         supabaseAdmin.from('payment_attempts').select('id,provider,external_preference_id,external_payment_id,normalized_status,provider_status').eq('order_id',orderId),
         supabaseAdmin.from('payments').select('provider,status').eq('order_id',orderId),
         supabaseAdmin.from('payment_events').select('event_type,normalized_status').eq('order_id',orderId),
+        body.recovery_action === 'resume'
+          ? supabaseAdmin.from('stock_reservations').select('reserved_until').eq('order_id',orderId).eq('status','active').order('reserved_until',{ascending:true}).limit(1).maybeSingle()
+          : Promise.resolve({ data: null, error: null }),
       ]);
       const attempts=attemptResult.data;
       if (attemptResult.error || paymentResult.error || eventResult.error || !Array.isArray(attempts) ||
           !Array.isArray(paymentResult.data) || !Array.isArray(eventResult.data)) throw new PaymentRecoveryError('CHECKOUT_PERSISTENCE_FAILED');
       if (!canInspectMpRecovery(order,attempts,paymentResult.data,eventResult.data)) throw new PaymentRecoveryError('PREFERENCE_REQUIRES_REVIEW');
       const preferenceId = attempts.find((a:any)=>a.external_preference_id)!.external_preference_id;
-      const {data: settings,error: settingsErr} = await supabaseAdmin.from('site_settings').select('key,value').eq('key','payments_mercadopago_access_token').maybeSingle();
-      if (settingsErr) throw new PaymentRecoveryError('PROVIDER_CONFIGURATION_UNAVAILABLE');
-      const token = (Deno.env.get('MERCADOPAGO_ACCESS_TOKEN') || settings?.value || '').trim();
+      const token = (Deno.env.get('MERCADOPAGO_ACCESS_TOKEN') || config.payments_mercadopago_access_token || '').trim();
       if (!token) throw new PaymentRecoveryError('PROVIDER_CONFIGURATION_UNAVAILABLE');
       if (body.recovery_action === 'resume') {
         if (Math.round(Number(body.expected_amount)*100) !== Math.round(Number(order.total_amount)*100) ||
             body.expected_currency !== order.currency || order.status === 'expired') throw new PaymentRecoveryError('CHECKOUT_CHANGED_OR_EXPIRED');
-        const {data: reservation,error: resError} = await supabaseAdmin.from('stock_reservations').select('reserved_until').eq('order_id',orderId).eq('status','active').order('reserved_until',{ascending:true}).limit(1).maybeSingle();
-        if (resError || !reservation || Date.parse(reservation.reserved_until) <= Date.now()) throw new PaymentRecoveryError('RESERVATION_EXPIRED');
+        if (resResult.error || !resResult.data || Date.parse(resResult.data.reserved_until) <= Date.now()) throw new PaymentRecoveryError('RESERVATION_EXPIRED');
         const {checkoutUrl} = await reconcileMercadoPagoPreference(order,preferenceId,token,telemetry.fetch());
-        return new Response(JSON.stringify({checkout_url:checkoutUrl,recovered:true}),{headers:{...getCorsHeaders(req),'Content-Type':'application/json'}});
+        return new Response(JSON.stringify({checkout_url:checkoutUrl,recovered:true,request_id:telemetry.requestId}),{headers:{...getCorsHeaders(req), ...telemetry.headers(), 'Content-Type':'application/json'}});
       }
       const expiry = await expireUnpaidMercadoPagoPreference(order,preferenceId,token,telemetry.fetch());
       const {data: closed,error: closeError} = await supabaseAdmin.rpc('close_expired_mp_checkout',{p_order_id:orderId,p_preference_id:preferenceId,p_provider_expired_at:expiry});
       if (closeError || !closed?.success) throw new PaymentRecoveryError('CHECKOUT_CLOSE_REQUIRES_REVIEW');
-      return new Response(JSON.stringify({closed:true}),{headers:{...getCorsHeaders(req),'Content-Type':'application/json'}});
+      return new Response(JSON.stringify({closed:true,request_id:telemetry.requestId}),{headers:{...getCorsHeaders(req), ...telemetry.headers(), 'Content-Type':'application/json'}});
     }
 
     if (['expired','cancelled','cancelada','refunded'].includes(order.status) || ['approved','paid','accredited','manual_verification_required'].includes(String(order.payment_status))) throw new PaymentRecoveryError('ORDER_CLOSED_OR_PAID');
@@ -120,50 +136,31 @@ serve(async (req: Request) => {
       throw new PaymentRecoveryError('PROVIDER_CHANGE_REQUIRES_RECONCILIATION');
     }
 
-    // Independent database reads; no reason to wait for one before starting the other.
-    const [{data:settings,error:settingsError},{data:orderItems,error:orderItemsError}] = await Promise.all([
-      supabaseAdmin.from("site_settings").select("key, value"),
-      supabaseAdmin.from("order_items").select("product_id, variant_id, quantity, unit_price, product:products(title)").eq("order_id",orderId),
-    ]);
     if (settingsError) throw new Error("No se pudo cargar la configuración de pagos.");
-    const safeSettings = Array.isArray(settings) ? settings : [];
-    const config = Object.fromEntries(safeSettings.map((item) => [item.key, item.value]));
-
     const safeOrderItems = Array.isArray(orderItems) ? orderItems : [];
     
     if (orderItemsError || safeOrderItems.length === 0) {
       throw new Error("La orden no tiene items para procesar el pago.");
     }
 
-    // Verify payment provider restrictions
-    const productIds = safeOrderItems.map((item: any) => item.product_id).filter(Boolean);
-    if (productIds.length > 0) {
-      const { data: dbProducts, error: productsError } = await supabaseAdmin
-        .from("products")
-        .select("id, product_group_items(group:product_groups(allowed_payment_providers, is_active))")
-        .in("id", productIds);
-
-      if (productsError) throw new Error("No se pudieron validar los proveedores permitidos.");
-      if (dbProducts) {
-        let allowedProvidersIntersection: string[] | null = null;
-        for (const p of dbProducts) {
-          const items = (p.product_group_items || []) as any[];
-          const activeGroups = items.map(i => i.group).filter(g => g && g.is_active);
-          for (const g of activeGroups) {
-            if (Array.isArray(g.allowed_payment_providers) && g.allowed_payment_providers.length > 0) {
-              if (allowedProvidersIntersection === null) {
-                allowedProvidersIntersection = [...g.allowed_payment_providers];
-              } else {
-                allowedProvidersIntersection = allowedProvidersIntersection.filter(prov => g.allowed_payment_providers.includes(prov));
-              }
-            }
+    // Verify payment provider restrictions using preloaded product_group_items
+    let allowedProvidersIntersection: string[] | null = null;
+    for (const item of safeOrderItems as any[]) {
+      const p = item?.product;
+      const groupItems = (p?.product_group_items || []) as any[];
+      const activeGroups = groupItems.map(i => i.group).filter(g => g && g.is_active);
+      for (const g of activeGroups) {
+        if (Array.isArray(g.allowed_payment_providers) && g.allowed_payment_providers.length > 0) {
+          if (allowedProvidersIntersection === null) {
+            allowedProvidersIntersection = [...g.allowed_payment_providers];
+          } else {
+            allowedProvidersIntersection = allowedProvidersIntersection.filter(prov => g.allowed_payment_providers.includes(prov));
           }
         }
-
-        if (allowedProvidersIntersection !== null && !allowedProvidersIntersection.includes(provider)) {
-          throw new Error(`El proveedor de pago ${provider} no está permitido para uno o más productos de esta orden.`);
-        }
       }
+    }
+    if (allowedProvidersIntersection !== null && !allowedProvidersIntersection.includes(provider)) {
+      throw new Error(`El proveedor de pago ${provider} no está permitido para uno o más productos de esta orden.`);
     }
 
     const amount = Number(order.total_amount);

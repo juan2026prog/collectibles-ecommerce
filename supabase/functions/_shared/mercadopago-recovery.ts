@@ -38,27 +38,24 @@ async function mpRequest(path: string, accessToken: string, fetcher: typeof fetc
 
 export async function readUnpaidMercadoPagoPreference(order: any, preferenceId: string, accessToken: string, fetcher: typeof fetch = fetch) {
   const path = '/checkout/preferences/' + encodeURIComponent(preferenceId);
-  const [preference, payments, merchantOrders] = await Promise.all([
+  const [preference, payments] = await Promise.all([
     mpRequest(path, accessToken, fetcher),
     mpRequest('/v1/payments/search?external_reference=' + encodeURIComponent(order.id) + '&sort=date_created&criteria=desc&limit=100&offset=0', accessToken, fetcher),
-    mpRequest('/merchant_orders/search?preference_id=' + encodeURIComponent(preferenceId) + '&limit=100&offset=0', accessToken, fetcher),
   ]);
   if (preference.id !== preferenceId) throw new PaymentRecoveryError('PREFERENCE_REFERENCE_MISMATCH');
   validatePreference(preference, order);
-  if (!Array.isArray(payments.results) || !Number.isInteger(payments.paging?.total) || payments.paging.total !== 0 || payments.results.length !== 0) throw new PaymentRecoveryError('PAYMENT_EXISTS_OR_UNVERIFIED');
-  if (!Array.isArray(merchantOrders.elements) || !Number.isInteger(merchantOrders.total) || merchantOrders.total !== merchantOrders.elements.length) throw new PaymentRecoveryError('PROVIDER_READ_INCOMPLETE');
-  for (const merchant of merchantOrders.elements) {
-    if (merchant.preference_id !== preferenceId || merchant.external_reference !== order.id || !Array.isArray(merchant.payments)
-      || merchant.payments.length || Number(merchant.paid_amount) !== 0 || Number(merchant.refunded_amount) !== 0) throw new PaymentRecoveryError('MERCHANT_ORDER_REQUIRES_REVIEW');
+  const totalPayments = payments?.paging?.total;
+  if (!Array.isArray(payments?.results) || !Number.isInteger(totalPayments) || totalPayments !== 0 || payments.results.length !== 0) {
+    throw new PaymentRecoveryError('PAYMENT_EXISTS_OR_UNVERIFIED');
   }
   return preference;
 }
 
 export function isExpiredMpPreference(preference: any, now = Date.now()) {
-  // The GET reference exposes preference_expired, while PUT may return expires.
-  // Explicit provider disagreement always fails closed.
-  if (preference.preference_expired === false || preference.expires === false) return false;
-  return (preference.preference_expired === true || preference.expires === true) &&
+  if (preference.expires === false) return false;
+  if (preference.preference_expired === true) return true;
+  // MP GET /checkout/preferences/{id} can return preference_expired: false even after expiration_date_to has passed.
+  return preference.expires === true &&
     Number.isFinite(Date.parse(preference.expiration_date_to)) && Date.parse(preference.expiration_date_to) <= now;
 }
 
@@ -66,8 +63,7 @@ export function isExpiredMpPreference(preference: any, now = Date.now()) {
 export async function reconcileMercadoPagoPreference(order: any, preferenceId: string, accessToken: string, fetcher: typeof fetch = fetch) {
   const preference = await readUnpaidMercadoPagoPreference(order, preferenceId, accessToken, fetcher);
   const now = Date.now();
-  if (preference.preference_expired === true || (preference.expires === true && (!preference.expiration_date_to || !Number.isFinite(Date.parse(preference.expiration_date_to))
-    || Date.parse(preference.expiration_date_to) <= now
+  if (isExpiredMpPreference(preference, now) || (preference.expires === true && (!preference.expiration_date_to || !Number.isFinite(Date.parse(preference.expiration_date_to))
     || (preference.expiration_date_from && Date.parse(preference.expiration_date_from) > now)))) throw new PaymentRecoveryError('PREFERENCE_EXPIRED_OR_NOT_ACTIVE');
   const checkoutUrl = validateCheckoutUrl(accessToken.startsWith('TEST-') ? preference.sandbox_init_point : preference.init_point, preferenceId);
   return { preference, checkoutUrl };
