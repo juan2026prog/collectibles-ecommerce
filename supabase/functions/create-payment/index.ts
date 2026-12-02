@@ -6,7 +6,7 @@ import { isUntrustedEmailAddress } from "../_shared/email-guard.ts";
 import { getGuestTokenSecret, generateOrderAccessToken, verifyOrderAccessToken } from "../_shared/order-token.ts";
 
 
-import { startMercadoPagoPreference, PaymentRecoveryError } from "../_shared/mercadopago-recovery.ts";
+import { startMercadoPagoPreference, PaymentRecoveryError, reconcileMercadoPagoPreference, expireUnpaidMercadoPagoPreference } from "../_shared/mercadopago-recovery.ts";
 import { paymentTelemetry } from "../_shared/payment-telemetry.ts";
 
 interface PaymentRequest {
@@ -14,6 +14,9 @@ interface PaymentRequest {
   order_id: string;
   customer_email?: string;
   order_token?: string;
+  recovery_action?: 'resume' | 'close';
+  expected_amount?: number;
+  expected_currency?: string;
 }
 
 function getCustomerName(order: Record<string, any>) {
@@ -48,7 +51,7 @@ serve(async (req: Request) => {
 
     const { data: order, error: orderError } = await supabaseAdmin
       .from("orders")
-      .select("id, customer_id, customer_email, customer_phone, total_amount, currency, status, payment_method, payment_id, payment_processed_at, shipping_address")
+      .select("id, customer_id, customer_email, customer_phone, total_amount, currency, status, payment_method, payment_id, payment_processed_at, payment_status, reconciliation_status, payment_provider_reference, shipping_address")
       .eq("id", orderId)
       .single();
 
@@ -74,19 +77,55 @@ serve(async (req: Request) => {
       }
     }
 
+    if (body.recovery_action) {
+      if (provider !== 'mercadopago' || order.payment_method !== 'mercadopago' ||
+          !['resume','close'].includes(body.recovery_action)) throw new PaymentRecoveryError('INVALID_RECOVERY_ACTION');
+      if (order.payment_processed_at || ['approved','paid','accredited','in_process','processing','pending_offline','pending_review','manual_verification_required','refunded'].includes(String(order.payment_status)) ||
+          ['pending_reconciliation','stock_recovery_shortage'].includes(String(order.reconciliation_status))) throw new PaymentRecoveryError('PAYMENT_REQUIRES_REVIEW');
+      if (body.recovery_action === 'close' && order.reconciliation_status === 'mp_preference_expired_unpaid' && ['cancelled','cancelada'].includes(order.status)) {
+        return new Response(JSON.stringify({ closed: true }), {headers:{...getCorsHeaders(req),'Content-Type':'application/json'}});
+      }
+      if (!['awaiting_payment','pending','expired'].includes(order.status)) throw new PaymentRecoveryError('ORDER_CLOSED');
+      const {data: attempts,error: attemptError} = await supabaseAdmin.from('payment_attempts')
+        .select('id,external_preference_id,external_payment_id,normalized_status,provider_status')
+        .eq('order_id',orderId).eq('provider','mercadopago');
+      if (attemptError || !Array.isArray(attempts)) throw new PaymentRecoveryError('CHECKOUT_PERSISTENCE_FAILED');
+      const prefs = attempts.filter((a:any)=>a.external_preference_id);
+      if (prefs.length !== 1 || attempts.some((a:any)=>a.external_payment_id || !['initiated','pending','no_payment_attempt','expired'].includes(a.normalized_status)) ||
+          prefs[0].external_preference_id !== order.payment_provider_reference) throw new PaymentRecoveryError('PREFERENCE_REQUIRES_REVIEW');
+      const preferenceId = prefs[0].external_preference_id;
+      const {data: settings,error: settingsErr} = await supabaseAdmin.from('site_settings').select('key,value').eq('key','payments_mercadopago_access_token').maybeSingle();
+      if (settingsErr) throw new PaymentRecoveryError('PROVIDER_CONFIGURATION_UNAVAILABLE');
+      const token = (Deno.env.get('MERCADOPAGO_ACCESS_TOKEN') || settings?.value || '').trim();
+      if (!token) throw new PaymentRecoveryError('PROVIDER_CONFIGURATION_UNAVAILABLE');
+      if (body.recovery_action === 'resume') {
+        if (Math.round(Number(body.expected_amount)*100) !== Math.round(Number(order.total_amount)*100) ||
+            body.expected_currency !== order.currency || order.status === 'expired') throw new PaymentRecoveryError('CHECKOUT_CHANGED_OR_EXPIRED');
+        const {data: reservation,error: resError} = await supabaseAdmin.from('stock_reservations').select('reserved_until').eq('order_id',orderId).eq('status','active').order('reserved_until',{ascending:true}).limit(1).maybeSingle();
+        if (resError || !reservation || Date.parse(reservation.reserved_until) <= Date.now()) throw new PaymentRecoveryError('RESERVATION_EXPIRED');
+        const {checkoutUrl} = await reconcileMercadoPagoPreference(order,preferenceId,token,telemetry.fetch());
+        return new Response(JSON.stringify({checkout_url:checkoutUrl,recovered:true}),{headers:{...getCorsHeaders(req),'Content-Type':'application/json'}});
+      }
+      const expiry = await expireUnpaidMercadoPagoPreference(order,preferenceId,token,telemetry.fetch());
+      const {data: closed,error: closeError} = await supabaseAdmin.rpc('close_expired_mp_checkout',{p_order_id:orderId,p_preference_id:preferenceId,p_provider_expired_at:expiry});
+      if (closeError || !closed?.success) throw new PaymentRecoveryError('CHECKOUT_CLOSE_REQUIRES_REVIEW');
+      return new Response(JSON.stringify({closed:true}),{headers:{...getCorsHeaders(req),'Content-Type':'application/json'}});
+    }
+
+    if (['expired','cancelled','cancelada','refunded'].includes(order.status) || ['approved','paid','accredited','manual_verification_required'].includes(String(order.payment_status))) throw new PaymentRecoveryError('ORDER_CLOSED_OR_PAID');
+
     if (order.payment_method === 'mercadopago' && provider !== 'mercadopago') {
       throw new PaymentRecoveryError('PROVIDER_CHANGE_REQUIRES_RECONCILIATION');
     }
 
-    const { data: settings, error: settingsError } = await supabaseAdmin.from("site_settings").select("key, value");
+    // Independent database reads; no reason to wait for one before starting the other.
+    const [{data:settings,error:settingsError},{data:orderItems,error:orderItemsError}] = await Promise.all([
+      supabaseAdmin.from("site_settings").select("key, value"),
+      supabaseAdmin.from("order_items").select("product_id, variant_id, quantity, unit_price, product:products(title)").eq("order_id",orderId),
+    ]);
     if (settingsError) throw new Error("No se pudo cargar la configuración de pagos.");
     const safeSettings = Array.isArray(settings) ? settings : [];
     const config = Object.fromEntries(safeSettings.map((item) => [item.key, item.value]));
-
-    const { data: orderItems, error: orderItemsError } = await supabaseAdmin
-      .from("order_items")
-      .select("product_id, variant_id, quantity, unit_price, product:products(title)")
-      .eq("order_id", orderId);
 
     const safeOrderItems = Array.isArray(orderItems) ? orderItems : [];
     

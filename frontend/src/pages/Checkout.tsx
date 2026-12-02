@@ -8,7 +8,7 @@ import { supabase } from '../lib/supabase';
 import { useSiteSettings } from '../hooks/useSiteSettings';
 import { analytics } from '../lib/analytics';
 import AddressAutocomplete from '../components/AddressAutocomplete';
-import { createCheckoutOrder, getPublicPaymentProviders, startCheckoutPayment, type PublicPaymentProvider } from '../lib/payments';
+import { createCheckoutOrder, getPublicPaymentProviders, startCheckoutPayment, recoverMercadoPagoCheckout, type PublicPaymentProvider } from '../lib/payments';
 import { URUGUAY_LOCATIONS, DEPARTAMENTOS, calculateShipping, isLocationInSoyDeliveryZone, isSoyDeliveryAvailableForVendor } from '../utils/uruguayLocations';
 import { getProductImage, resolveImage } from '../lib/imageUtils';
 import { usePromotions, evaluateItemDiscount, evaluateItemDiscountDetailed } from '../hooks/usePromotions';
@@ -25,7 +25,7 @@ import ShipmentSummary from '../components/checkout/ShipmentSummary';
 import { formatUSD } from '../lib/formatters';
 import { classifyHost } from '../lib/marketEngine/domainMarketResolver';
 import { classifyCheckoutHandoff, readCheckoutHandoff, saveCheckoutHandoff, clearCheckoutHandoff, withCheckoutTimeout, type CheckoutHandoff, type CheckoutReturnDecision } from '../lib/checkout-navigation';
-import { clearRecoveredCheckout } from '../lib/checkout-recovery';
+import { clearRecoveredCheckout, checkoutFingerprint } from '../lib/checkout-recovery';
 
 const PROVINCIAS_ARGENTINA = [
   "Buenos Aires",
@@ -2206,7 +2206,7 @@ export default function Checkout() {
     }
   }, [currentStep, paymentMethod, grandTotal, total, items.length]);
 
-  async function processPaymentFlow(orderId: string, provider: string, email: string) {
+  async function processPaymentFlow(orderId: string, provider: string, email: string, fingerprint?: string) {
     console.info("payment_flow_started", {order_id:orderId,provider});
 
     const normalizedProvider = 
@@ -2224,7 +2224,7 @@ export default function Checkout() {
     trackClarityEvent('payment_redirect_started');
 
     // Persist the handoff BEFORE calling the provider; a timeout can still create a live session.
-    const marker = { orderId, provider };
+    const marker = { orderId, provider, fingerprint };
     handoffRef.current = marker;
     saveCheckoutHandoff(marker);
 
@@ -2382,22 +2382,51 @@ export default function Checkout() {
 
     // The buyer explicitly requested payment. Recheck the previous order
     // before creating any new payable session. Never treat Back as cancellation.
+    const fingerprint = await checkoutFingerprint({items:items.map(i=>({product:i.product_id,variant:i.variant_id,quantity:i.quantity,price:i.price,vendor:i.vendor_id})),form,subordersShipping,intlForm,couponCode,affiliateCode,promo:selectedPromo?.id,total:finalTotal,currency:cartCurrencyInfo.canonicalCurrency || selectedCurrency,emailOptIn,whatsappOptIn});
+    if (submitLockRef.current || isSubmitting) return;
     const previous = handoffRef.current || readCheckoutHandoff();
     if (previous) {
       submitLockRef.current = true;
       setIsSubmitting(true);
       setCheckoutError('');
-      const decision = await checkPreviousPayment(previous);
-      submitLockRef.current = false;
-      setIsSubmitting(false);
-      if (decision.canSwitch) {
+      setPaymentReturn(null);
+      try {
+        const currency = cartCurrencyInfo.canonicalCurrency || (form.country === 'Argentina' ? 'USD' : (selectedCurrency || 'UYU'));
+        if (previous.provider === 'mercadopago') {
+          const sameCheckout = paymentMethod === 'mercadopago' && previous.fingerprint === fingerprint;
+          if (sameCheckout) {
+            try {
+              const result = await recoverMercadoPagoCheckout(previous.orderId,'resume',finalTotal,currency);
+              redirectReady.current = true;
+              redirectWatchdog.current = setTimeout(() => { void recoverPaymentReturn(); },10000);
+              window.location.href = result.checkout_url!;
+              return;
+            } catch (err: any) {
+              if (!['PREFERENCE_EXPIRED_OR_NOT_ACTIVE','RESERVATION_EXPIRED','CHECKOUT_CHANGED_OR_EXPIRED'].includes(err?.code)) throw err;
+            }
+          }
+          // Different gateway or modified cart: invalidate previous MP preference
+          // before creating a new payable order. Legacy markers are also handled.
+          await recoverMercadoPagoCheckout(previous.orderId,'close',finalTotal,currency);
+        } else {
+          const decision = await checkPreviousPayment(previous);
+          if (!decision.canSwitch) {
+            setPaymentReturn({marker:previous,checking:false,decision});
+            return;
+          }
+        }
         clearCheckoutHandoff(previous.orderId);
         clearRecoveredCheckout(previous.orderId);
         handoffRef.current = null;
-        setPaymentReturn(null);
-      } else {
-        setPaymentReturn({ marker: previous, checking: false, decision });
+      } catch {
+        const decision = await checkPreviousPayment(previous);
+        setPaymentReturn({marker:previous,checking:false,decision});
         return;
+      } finally {
+        if (!redirectReady.current) {
+          submitLockRef.current = false;
+          setIsSubmitting(false);
+        }
       }
     }
 
@@ -2578,7 +2607,7 @@ export default function Checkout() {
         throw new Error("La orden no devolvió método de pago");
       }
 
-      await processPaymentFlow(orderId, epm, email);
+      await processPaymentFlow(orderId, epm, email, fingerprint);
 
       console.log("create-order processPaymentFlow returned without redirect");
     } catch (err: any) {
