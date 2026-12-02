@@ -126,3 +126,20 @@ export async function startMercadoPagoPreference(client: any, order: any, payloa
     p_preference_id:preference.id, p_checkout_url:checkoutUrl, p_reconciled:claim.mode === 'existing' });
   return { checkout_url:checkoutUrl, preference_id:preference.id, recovered:claim.mode === 'existing' };
 }
+
+// Legacy orders inherited pending_reconciliation from the database DEFAULT,
+// before a provider payment even existed. This is only permission to CONSULT
+// the provider, never evidence of absence of payment or permission to charge.
+export function canInspectMpRecovery(order: any, attempts: any[], payments: any[], events: any[]): boolean {
+  if (order.payment_method !== 'mercadopago' || order.payment_processed_at || order.payment_id || order.paid_at ||
+      !['awaiting_payment','pending','expired'].includes(order.status) ||
+      !['pending','initiated','redirected','expired','not_started','awaiting_payment','pending_payment'].includes(order.payment_status)) return false;
+  const recon=order.reconciliation_status;
+  if (recon && recon !== 'none' && recon !== 'pending_reconciliation') return false;
+  if (recon==='pending_reconciliation' && (order.last_reconciled_at || events.length || payments.length)) return false;
+  const prefs=attempts.filter(a=>a.external_preference_id);
+  return prefs.length===1 && prefs[0].external_preference_id===order.payment_provider_reference &&
+    attempts.every(a=>a.provider==='mercadopago' && !a.external_payment_id && ['initiated','pending','no_payment_attempt','expired'].includes(a.normalized_status)) &&
+    payments.every(p=>p.provider==='mercadopago' && ['pending','redirected','cancelled'].includes(p.status)) &&
+    events.every(e=>['checkout_preference_created','checkout_created','checkout_redirected','order_created'].includes(e.event_type));
+}
