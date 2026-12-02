@@ -1,7 +1,7 @@
 // A payment handoff is independent of the UI's submitting flag. Never infer
 // financial cancellation from browser history, elapsed time, or a failed request.
 export const CHECKOUT_HANDOFF_KEY = 'collectibles_checkout_handoff_v1';
-export type CheckoutHandoff = { orderId: string; provider: string };
+export type CheckoutHandoff = { orderId: string; provider: string; fingerprint?: string };
 export type CheckoutReturnDecision = {
   kind: 'confirmed' | 'pending' | 'unknown' | 'retryable';
   canRetry: boolean;
@@ -15,7 +15,7 @@ function parseHandoff(value: any): CheckoutHandoff | null {
   const orderId = value?.orderId;
   const provider = String(value?.provider || '').toLowerCase();
   return typeof orderId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId) && providers.includes(provider)
-    ? { orderId, provider } : null;
+    ? { orderId, provider, fingerprint: typeof value?.fingerprint === 'string' ? value.fingerprint : undefined } : null;
 }
 
 export function readCheckoutHandoff(): CheckoutHandoff | null {

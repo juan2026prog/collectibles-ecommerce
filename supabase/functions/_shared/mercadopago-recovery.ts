@@ -24,34 +24,67 @@ function validatePreference(preference: any, order: any) {
   if (cents !== Math.round(Number(order.total_amount)*100)) throw new PaymentRecoveryError('PREFERENCE_AMOUNT_MISMATCH');
 }
 
-/** No payment/capture/cancel/refund endpoints. An incomplete read always keeps the retry gate closed. */
-export async function reconcileMercadoPagoPreference(order: any, preferenceId: string, accessToken: string, fetcher: typeof fetch = fetch) {
-  const get = async (path: string) => {
-    let response: Response;
-    try { response = await fetcher(`https://api.mercadopago.com${path}`, { method: 'GET', headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(15000) }); }
-    catch { throw new PaymentRecoveryError('PROVIDER_READ_UNAVAILABLE'); }
-    if (!response.ok) throw new PaymentRecoveryError(`PROVIDER_READ_HTTP_${response.status}`);
-    try { return await response.json(); } catch { throw new PaymentRecoveryError('PROVIDER_READ_INVALID'); }
-  };
-  const preference = await get(`/checkout/preferences/${encodeURIComponent(preferenceId)}`);
+async function mpRequest(path: string, accessToken: string, fetcher: typeof fetch, body?: any) {
+  let response: Response;
+  try { response = await fetcher('https://api.mercadopago.com' + path, {
+    method: body === undefined ? 'GET' : 'PUT',
+    headers: { Authorization: 'Bearer ' + accessToken, 'Content-Type': 'application/json' },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    signal: AbortSignal.timeout(12000),
+  }); } catch { throw new PaymentRecoveryError('PROVIDER_READ_UNAVAILABLE'); }
+  if (!response.ok) throw new PaymentRecoveryError('PROVIDER_HTTP_' + response.status);
+  try { return await response.json(); } catch { throw new PaymentRecoveryError('PROVIDER_READ_INVALID'); }
+}
+
+export async function readUnpaidMercadoPagoPreference(order: any, preferenceId: string, accessToken: string, fetcher: typeof fetch = fetch) {
+  const path = '/checkout/preferences/' + encodeURIComponent(preferenceId);
+  const [preference, payments, merchantOrders] = await Promise.all([
+    mpRequest(path, accessToken, fetcher),
+    mpRequest('/v1/payments/search?external_reference=' + encodeURIComponent(order.id) + '&sort=date_created&criteria=desc&limit=100&offset=0', accessToken, fetcher),
+    mpRequest('/merchant_orders/search?preference_id=' + encodeURIComponent(preferenceId) + '&limit=100&offset=0', accessToken, fetcher),
+  ]);
   if (preference.id !== preferenceId) throw new PaymentRecoveryError('PREFERENCE_REFERENCE_MISMATCH');
   validatePreference(preference, order);
-  const payments = await get(`/v1/payments/search?external_reference=${encodeURIComponent(order.id)}&sort=date_created&criteria=desc&limit=100&offset=0`);
-  // Require the complete, empty search. A payment of ANY status needs the confirmation path, never a new checkout.
-  if (!Array.isArray(payments.results) || !Number.isInteger(payments.paging?.total) || payments.paging.total < 0) throw new PaymentRecoveryError('PROVIDER_READ_INVALID');
-  if (payments.paging.total !== 0 || payments.results.length !== 0) throw new PaymentRecoveryError('PAYMENT_EXISTS');
-  const merchantOrders = await get(`/merchant_orders/search?preference_id=${encodeURIComponent(preferenceId)}&limit=100&offset=0`);
+  if (!Array.isArray(payments.results) || !Number.isInteger(payments.paging?.total) || payments.paging.total !== 0 || payments.results.length !== 0) throw new PaymentRecoveryError('PAYMENT_EXISTS_OR_UNVERIFIED');
   if (!Array.isArray(merchantOrders.elements) || !Number.isInteger(merchantOrders.total) || merchantOrders.total !== merchantOrders.elements.length) throw new PaymentRecoveryError('PROVIDER_READ_INCOMPLETE');
   for (const merchant of merchantOrders.elements) {
     if (merchant.preference_id !== preferenceId || merchant.external_reference !== order.id || !Array.isArray(merchant.payments)
       || merchant.payments.length || Number(merchant.paid_amount) !== 0 || Number(merchant.refunded_amount) !== 0) throw new PaymentRecoveryError('MERCHANT_ORDER_REQUIRES_REVIEW');
   }
+  return preference;
+}
+
+export function isExpiredMpPreference(preference: any, now = Date.now()) {
+  return preference.expires === true && Number.isFinite(Date.parse(preference.expiration_date_to)) && Date.parse(preference.expiration_date_to) <= now;
+}
+
+/** Reopen the same provider session. Never create another preference on a recovery request. */
+export async function reconcileMercadoPagoPreference(order: any, preferenceId: string, accessToken: string, fetcher: typeof fetch = fetch) {
+  const preference = await readUnpaidMercadoPagoPreference(order, preferenceId, accessToken, fetcher);
   const now = Date.now();
   if (preference.expires === true && (!preference.expiration_date_to || !Number.isFinite(Date.parse(preference.expiration_date_to))
     || Date.parse(preference.expiration_date_to) <= now
     || (preference.expiration_date_from && Date.parse(preference.expiration_date_from) > now))) throw new PaymentRecoveryError('PREFERENCE_EXPIRED_OR_NOT_ACTIVE');
   const checkoutUrl = validateCheckoutUrl(accessToken.startsWith('TEST-') ? preference.sandbox_init_point : preference.init_point, preferenceId);
   return { preference, checkoutUrl };
+}
+
+/** Explicit switch only. Verify before and after expiry, never cancel/refund a payment.
+ * A provider read failure or any observed payment fails closed. */
+export async function expireUnpaidMercadoPagoPreference(order: any, preferenceId: string, accessToken: string, fetcher: typeof fetch = fetch) {
+  const before = await readUnpaidMercadoPagoPreference(order, preferenceId, accessToken, fetcher);
+  if (!isExpiredMpPreference(before)) {
+    const expiry = new Date(Date.now() - 5000).toISOString();
+    const from = before.expiration_date_from && Date.parse(before.expiration_date_from) < Date.parse(expiry)
+      ? before.expiration_date_from : new Date(Date.now() - 60000).toISOString();
+    const updated = await mpRequest('/checkout/preferences/' + encodeURIComponent(preferenceId), accessToken, fetcher, {
+      expires: true, expiration_date_from: from, expiration_date_to: expiry,
+    });
+    if (updated.id !== preferenceId || !isExpiredMpPreference(updated)) throw new PaymentRecoveryError('PREFERENCE_EXPIRY_NOT_CONFIRMED');
+  }
+  const after = await readUnpaidMercadoPagoPreference(order, preferenceId, accessToken, fetcher);
+  if (!isExpiredMpPreference(after)) throw new PaymentRecoveryError('PREFERENCE_EXPIRY_NOT_CONFIRMED');
+  return after.expiration_date_to as string;
 }
 
 async function rpc(client: any, name: string, args: any) {
@@ -69,6 +102,8 @@ export async function startMercadoPagoPreference(client: any, order: any, payloa
   let checkoutUrl: string;
   if (claim.mode === 'existing') {
     ({ preference, checkoutUrl } = await reconcileMercadoPagoPreference(order, claim.preference_id, accessToken, fetcher));
+    // Existing preference is already persisted; do not downgrade a concurrent paid/closed order.
+    return { checkout_url: checkoutUrl, preference_id: preference.id, recovered: true };
   } else if (claim.mode === 'create') {
     if (!claim.expires_at || !Number.isFinite(Date.parse(claim.expires_at)) || Date.parse(claim.expires_at) <= Date.now()) throw new PaymentRecoveryError('RESERVATION_EXPIRED');
     // The claim persists BEFORE the one POST. Never release it after a timeout or uncertain response.

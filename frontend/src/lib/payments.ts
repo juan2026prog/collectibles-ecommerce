@@ -295,3 +295,16 @@ export function isRealPaidOrder(order: any): boolean {
   
   return true;
 }
+
+/** Provider-side recovery is distinct from creating a payment. No new preference
+ * is created here; closure is only acknowledged after verified provider expiry. */
+export async function recoverMercadoPagoCheckout(orderId: string, action: 'resume'|'close', amount: number, currency: string) {
+  const response = await fetch(CREATE_PAYMENT_URL, {
+    method:'POST', headers:await getAuthHeaders(), signal:AbortSignal.timeout(60000),
+    body:JSON.stringify({provider:'mercadopago',order_id:orderId,order_token:sessionStorage.getItem('order_token_'+orderId) || undefined,recovery_action:action,expected_amount:amount,expected_currency:currency}),
+  });
+  const data = await response.json();
+  if (!response.ok || data.error) throw Object.assign(new Error(data.error || 'No pudimos verificar el pago anterior.'),{code:data.code});
+  if (action==='close' ? data.closed!==true : typeof data.checkout_url!=='string') throw new Error('Respuesta de recuperación inválida.');
+  return data as {closed?:boolean;checkout_url?:string};
+}

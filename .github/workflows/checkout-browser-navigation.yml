@@ -5,6 +5,10 @@ on:
       - 'frontend/src/pages/Checkout.tsx'
       - 'frontend/src/pages/CheckoutSuccess.tsx'
       - 'frontend/src/lib/checkout-navigation.ts'
+      - 'frontend/src/lib/payments.ts'
+      - 'frontend/src/tests/mp_checkout_provider_recovery.test.ts'
+      - 'supabase/functions/create-payment/**'
+      - 'supabase/functions/_shared/mercadopago-recovery.ts'
       - 'frontend/src/tests/checkout_navigation.test.ts'
       - 'frontend/src/tests/e2e/checkout_browser_navigation.spec.ts'
       - '.github/workflows/checkout-browser-navigation.yml'
@@ -28,7 +32,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run typecheck
-      - run: npx vitest run src/tests/checkout_navigation.test.ts
+      - run: npx vitest run src/tests/checkout_navigation.test.ts src/tests/mp_checkout_provider_recovery.test.ts
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test src/tests/e2e/checkout_browser_navigation.spec.ts --workers=1
       - uses: actions/upload-artifact@v4
