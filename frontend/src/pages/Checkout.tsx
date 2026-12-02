@@ -678,7 +678,7 @@ export default function Checkout() {
   }>>({});
   const [globalProviders, setGlobalProviders] = useState<Record<string, boolean>>({ dac: true, ues: false, soydelivery: false });
   const [subordersShipping, setSubordersShipping] = useState<Record<string, {
-    method: 'delivery' | 'pickup' | 'dac_home' | 'dac_agency' | 'ues' | 'correo_uruguayo' | 'manual' | 'international_courier_direct';
+    method: 'delivery' | 'soydelivery' | 'pickup' | 'dac_home' | 'dac_agency' | 'ues' | 'correo_uruguayo' | 'manual' | 'international_courier_direct';
     selectedAgency?: any | null;
   }>>({});
 
@@ -1151,7 +1151,7 @@ export default function Checkout() {
             } else if (settings.manual?.active) {
               defaultMethod = 'manual';
             } else if ((v as any)?.has_soydelivery_byoc) {
-              defaultMethod = 'delivery';
+              defaultMethod = 'soydelivery';
             }
           }
 
@@ -1434,7 +1434,7 @@ export default function Checkout() {
             const cost = isGroupFreeShipping ? 0 : 180;
             costsByVendor[storeKey] = cost;
             totalCost += cost;
-          } else if (method === 'delivery' && hasSD) {
+          } else if ((method === 'delivery' || method === 'soydelivery') && hasSD) {
             const cost = isGroupFreeShipping ? 0 : calculateShipping(resolvedCityForShipping, form.department, groupTotal, freeShippingThreshold);
             costsByVendor[storeKey] = cost;
             totalCost += cost;
