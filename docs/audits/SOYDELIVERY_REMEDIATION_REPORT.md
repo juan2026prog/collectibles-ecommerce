@@ -45,6 +45,6 @@
 
 ## 3. Parámetros Comerciales Conservados (Sin Modificación)
 - **Tarifas SoyDelivery:** Cercana `$169 UYU`, Media `$200 UYU`, Lejana `$290 UYU`, Respaldo `$350 UYU` (solo para zonas con cobertura confirmada).
-- **Umbral de envío gratuito global:** `$4.000 UYU` por suborden (`groupSubtotal >= freeShippingThreshold || isVendorFreeShipping`).
+- **Umbral de envío gratuito global:** Sin valor `$4.000` obligatorio ni respaldo automático; se lee estrictamente `free_shipping_enabled !== 'false'` y `free_shipping_threshold > 0` desde [AdminSettings.tsx](file:///c:/Projects/Collectibles2026/frontend/src/pages/admin/AdminSettings.tsx) (`site_settings` / `public_site_config`), preservando las reglas independientes de cada vendedor. Si el beneficio está desactivado o sin monto `> 0`, no se aplica envío gratuito global.
 - **Horario de corte por defecto:** `15:00` (`America/Montevideo`), días operativos Lunes a Viernes.
 - **DAC y Operadores Internacionales:** Sin alteraciones comerciales ni funcionales.

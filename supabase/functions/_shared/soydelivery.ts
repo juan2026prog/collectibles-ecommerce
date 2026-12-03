@@ -104,7 +104,7 @@ export function calculateSoyDeliveryRate(
   city: string,
   department: string,
   subtotal: number,
-  freeShippingThreshold = 4000,
+  freeShippingThreshold = 0,
   zonePrices?: { near?: number; medium?: number; far?: number; fallback?: number }
 ): { cost: number; zone: "near" | "medium" | "far" | "covered_fallback"; freeShippingApplied: boolean } {
   const normDept = normalizeLocationString(department);
@@ -135,7 +135,7 @@ export function calculateSoyDeliveryRate(
     price = farPrice;
   }
 
-  if (subtotal >= freeShippingThreshold) {
+  if (freeShippingThreshold > 0 && subtotal >= freeShippingThreshold) {
     return { cost: 0, zone, freeShippingApplied: true };
   }
 

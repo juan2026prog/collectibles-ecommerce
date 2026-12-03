@@ -45,7 +45,7 @@ export function calculateShipping(
   city: string,
   department: string,
   total: number,
-  freeShippingThreshold = 4000,
+  freeShippingThreshold = 0,
   zonePrices?: { near?: number; medium?: number; far?: number; fallback?: number }
 ): number {
   if (!city || !department) return zonePrices?.fallback ?? 350; // default unknown
@@ -86,8 +86,8 @@ export function calculateShipping(
     price = zonePrices?.medium ?? 200;
   }
 
-  // Free shipping logic
-  if (total >= freeShippingThreshold) {
+  // Free shipping logic (only when a positive threshold > 0 is configured/enabled)
+  if (freeShippingThreshold > 0 && total >= freeShippingThreshold) {
     return 0;
   }
 

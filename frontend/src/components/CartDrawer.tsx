@@ -34,7 +34,10 @@ export default function CartDrawer() {
   const formatDrawerPrice = (amount: number, sourceCurrency: 'UYU' | 'USD') =>
     formatProductPrice({ amount, sourceCurrency });
   const { settings } = useSiteSettings();
-  const freeShippingThreshold = Number(settings['free_shipping_threshold'] || 4000);
+  const rawFreeThreshold = Number(settings['free_shipping_threshold'] || 0);
+  const freeShippingThreshold = settings['free_shipping_enabled'] !== 'false' && Number.isFinite(rawFreeThreshold) && rawFreeThreshold > 0
+    ? rawFreeThreshold
+    : 0;
 
   // States for Note
   const [noteText, setNoteText] = useState(() => localStorage.getItem('cart_note') || '');
@@ -257,7 +260,7 @@ export default function CartDrawer() {
               </div>
 
               {/* Free Shipping Promo Banner */}
-              {!cartNative.hasUSD && (() => {
+              {!cartNative.hasUSD && freeShippingThreshold > 0 && (() => {
                 return (
                   <div className="border border-dashed border-blue-500/50 bg-blue-950/10 rounded-2xl p-4 space-y-3">
                     <div className="flex items-start gap-2.5">

@@ -1108,6 +1108,7 @@ function sanitizePayloadForLogging(data: any) {
       .from('site_settings')
       .select('key, value')
       .in('key', [
+        'free_shipping_enabled',
         'free_shipping_threshold',
         'shipping_soydelivery_enabled',
         'shipping_soydelivery_price_near',
@@ -1116,7 +1117,12 @@ function sanitizePayloadForLogging(data: any) {
       ]);
 
     const settingsMap = Object.fromEntries((settingsList || []).map(s => [s.key, s.value]));
-    const freeShippingThreshold = settingsMap['free_shipping_threshold'] ? Number(settingsMap['free_shipping_threshold']) : 4000;
+    const rawFreeThreshold = Number(settingsMap['free_shipping_threshold'] || 0);
+    const isGlobalFreeShippingEnabled =
+      settingsMap['free_shipping_enabled'] !== 'false' &&
+      Number.isFinite(rawFreeThreshold) &&
+      rawFreeThreshold > 0;
+    const freeShippingThreshold = isGlobalFreeShippingEnabled ? rawFreeThreshold : 0;
     const isSoyDeliveryEnabledGlobally = settingsMap['shipping_soydelivery_enabled'] !== 'false';
     const sdZonePrices = {
       near: settingsMap['shipping_soydelivery_price_near'] ? Number(settingsMap['shipping_soydelivery_price_near']) : undefined,
@@ -1386,7 +1392,8 @@ function sanitizePayloadForLogging(data: any) {
       const vendorFreeShippingActive = shippingSettings?.free_shipping?.active === true;
       const vendorMinAmount = Number(shippingSettings?.free_shipping?.min_amount || 0);
       const isVendorFreeShipping = vendorFreeShippingActive && vendorMinAmount > 0 && groupSubtotal >= vendorMinAmount;
-      const isGroupFreeShipping = (groupSubtotal >= freeShippingThreshold) || isVendorFreeShipping;
+      const isGlobalFreeShipping = freeShippingThreshold > 0 && groupSubtotal >= freeShippingThreshold;
+      const isGroupFreeShipping = isGlobalFreeShipping || isVendorFreeShipping;
 
       if (selectedMethod === "pickup") {
         shippingProvider = "pickup";

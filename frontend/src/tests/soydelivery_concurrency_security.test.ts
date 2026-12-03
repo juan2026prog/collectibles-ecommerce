@@ -355,4 +355,16 @@ describe('Fase D — SoyDelivery Real Backend Engine, Concurrency & Security Sui
     expect(after.canDeliverToday).toBe(false);
     expect(after.deliveryDateIso).toBe('2026-12-03');
   });
+
+  it('7. Free Shipping Clarification: respects admin enabled/disabled & threshold with NO $4000 fallback when disabled', () => {
+    // When disabled (threshold=0), reaching $4000 or $10000 must NOT grant free shipping
+    expect(calculateSoyDeliveryRate('Cordón', 'Montevideo', 4000, 0).cost).toBe(169);
+    expect(calculateSoyDeliveryRate('Cordón', 'Montevideo', 10000, 0).cost).toBe(169);
+    expect(calculateSoyDeliveryRate('Cordón', 'Montevideo', 10000, 0).freeShippingApplied).toBe(false);
+
+    // When admin configures custom threshold (e.g., $2500), applies at $2500
+    expect(calculateSoyDeliveryRate('Cordón', 'Montevideo', 2499, 2500).cost).toBe(169);
+    expect(calculateSoyDeliveryRate('Cordón', 'Montevideo', 2500, 2500).cost).toBe(0);
+    expect(calculateSoyDeliveryRate('Cordón', 'Montevideo', 2500, 2500).freeShippingApplied).toBe(true);
+  });
 });

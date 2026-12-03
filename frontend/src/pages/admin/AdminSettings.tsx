@@ -1134,6 +1134,23 @@ export default function AdminSettings() {
             </div>
           ))}
 
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 pt-1">
+            <label className="sm:w-60 text-sm font-bold text-gray-700 flex-shrink-0">Envío Gratuito Global Activo</label>
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 h-4 w-4"
+                checked={settings['free_shipping_enabled'] !== 'false' && Number(settings['free_shipping_threshold'] || 0) > 0}
+                onChange={e => saveSetting('free_shipping_enabled', e.target.checked ? 'true' : 'false')}
+              />
+              <span className="text-xs text-gray-600">
+                {settings['free_shipping_enabled'] !== 'false' && Number(settings['free_shipping_threshold'] || 0) > 0
+                  ? `Activo desde $${Number(settings['free_shipping_threshold']).toLocaleString('es-UY')}`
+                  : 'Desactivado (no se aplica umbral de respaldo)'}
+              </span>
+            </label>
+          </div>
+
           {/* Módulo Internacional Quick Access */}
           <div className="pt-4 border-t border-gray-200">
             <div className="bg-gradient-to-r from-emerald-50 to-indigo-50 border border-indigo-100 rounded-xl p-4 flex items-center justify-between gap-4">

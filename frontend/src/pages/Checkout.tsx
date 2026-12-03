@@ -134,7 +134,13 @@ interface BankPromo {
 export default function Checkout() {
   const { items, total, addItem, updateQuantity, removeItem } = useCartContext();
   const { settings, loaded: settingsLoaded } = useSiteSettings();
-  const freeShippingThreshold = Number(settings['free_shipping_threshold'] || 4000);
+  const rawFreeThreshold = Number(settings['free_shipping_threshold'] || 0);
+  const freeShippingThreshold =
+    settings['free_shipping_enabled'] !== 'false' &&
+    Number.isFinite(rawFreeThreshold) &&
+    rawFreeThreshold > 0
+      ? rawFreeThreshold
+      : 0;
   const { selectedCurrency, setSelectedCurrency, convertUSDToARS, convertARSToUSD, getFxRateUsdToArs } = useCurrency();
   const { user } = useAuth();
   const [internationalShippingRate, setInternationalShippingRate] = useState<number>(0);
@@ -748,7 +754,8 @@ export default function Checkout() {
     const vendorFreeShippingActive = !!s.free_shipping?.active;
     const vendorMinAmount = Number(s.free_shipping?.min_amount || 0);
     const isVendorFreeShipping = vendorFreeShippingActive && vendorMinAmount > 0 && groupTotal >= vendorMinAmount;
-    const isFreeForThisGroup = (groupTotal >= freeShippingThreshold) || isVendorFreeShipping;
+    const isGlobalFreeShipping = freeShippingThreshold > 0 && groupTotal >= freeShippingThreshold;
+    const isFreeForThisGroup = isGlobalFreeShipping || isVendorFreeShipping;
 
     // 1. Pickup
     const pickupActive = isPlatform ? true : !!s.pickup?.active;
@@ -1420,7 +1427,8 @@ export default function Checkout() {
           const vendorFreeShippingActive = !!v?.shipping_settings?.free_shipping?.active;
           const vendorMinAmount = Number(v?.shipping_settings?.free_shipping?.min_amount || 0);
           const isVendorFreeShipping = vendorFreeShippingActive && vendorMinAmount > 0 && groupTotal >= vendorMinAmount;
-          const isGroupFreeShipping = (groupTotal >= freeShippingThreshold) || isVendorFreeShipping;
+          const isGlobalFreeShipping = freeShippingThreshold > 0 && groupTotal >= freeShippingThreshold;
+          const isGroupFreeShipping = isGlobalFreeShipping || isVendorFreeShipping;
 
           const sdSellerActive = isPlatformGroup
             ? (settings['shipping_soydelivery_enabled'] !== 'false')
