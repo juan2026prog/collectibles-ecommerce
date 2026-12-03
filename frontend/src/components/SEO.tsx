@@ -113,7 +113,11 @@ export function SEO({
 
   const schemas: any[] = [];
   if (type === 'website') {
-    schemas.push(organizationSchema, webSiteSchema, storeSchema);
+    const hasStaticGraph = typeof document !== 'undefined'
+      && Boolean(document.querySelector('script[type="application/ld+json"]:not([data-rh])'));
+    if (!hasStaticGraph) {
+      schemas.push(organizationSchema, webSiteSchema, storeSchema);
+    }
   }
 
   if (schema) {
