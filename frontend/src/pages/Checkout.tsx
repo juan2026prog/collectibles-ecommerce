@@ -9,7 +9,7 @@ import { useSiteSettings } from '../hooks/useSiteSettings';
 import { analytics } from '../lib/analytics';
 import AddressAutocomplete from '../components/AddressAutocomplete';
 import { createCheckoutOrder, getPublicPaymentProviders, startCheckoutPayment, recoverMercadoPagoCheckout, abandonUnpaidCheckoutSession, type PublicPaymentProvider } from '../lib/payments';
-import { URUGUAY_LOCATIONS, DEPARTAMENTOS, calculateShipping, isLocationInSoyDeliveryZone, isSoyDeliveryAvailableForVendor, resolveCollectiblesNationalCarrier } from '../utils/uruguayLocations';
+import { URUGUAY_LOCATIONS, DEPARTAMENTOS, calculateShipping, isLocationInSoyDeliveryZone, isSoyDeliveryAvailableForVendor, resolveCollectiblesNationalCarrier, parseEnabledSoyDeliveryZones } from '../utils/uruguayLocations';
 import { getProductImage, resolveImage } from '../lib/imageUtils';
 import { usePromotions, evaluateItemDiscount, evaluateItemDiscountDetailed } from '../hooks/usePromotions';
 import { getProductPaymentRestrictions } from '../hooks/useData';
@@ -796,11 +796,12 @@ export default function Checkout() {
     const dacActive = isPlatform ? true : !!s.dac?.active;
     const dacGlobalActive = !!globalProviders['dac'];
 
+    const enabledSdZones = parseEnabledSoyDeliveryZones(settings['shipping_soydelivery_zones']);
     const sdCov = (sdActive && sdGlobalActive)
       ? isSoyDeliveryAvailableForVendor(
           defaultAddr,
           { department: form.department, city: resolvedCityForShipping },
-          { globalEnabled: settings['shipping_soydelivery_enabled'] !== 'false' }
+          { globalEnabled: settings['shipping_soydelivery_enabled'] !== 'false', enabledZones: enabledSdZones }
         )
       : { available: false, reason: 'El vendedor no tiene configurada una cuenta activa de SoyDelivery / Flex.' };
 
@@ -1153,8 +1154,9 @@ export default function Checkout() {
       let changed = false;
 
       const resolvedCity = form.department === 'Montevideo' ? (form.barrio || form.city) : form.city;
+      const enabledSdZones = parseEnabledSoyDeliveryZones(settings['shipping_soydelivery_zones']);
       const sdPlatformEnabled = settings['shipping_soydelivery_enabled'] !== 'false' && !!globalProviders['soydelivery'];
-      const sdPlatformCov = sdPlatformEnabled && isLocationInSoyDeliveryZone(form.department, resolvedCity);
+      const sdPlatformCov = sdPlatformEnabled && isLocationInSoyDeliveryZone(form.department, resolvedCity, enabledSdZones);
 
       uniqueStoreKeys.forEach(storeKey => {
         const isCollectiblesGroup = storeKey === 'collectibles' || storeKey === 'platform';

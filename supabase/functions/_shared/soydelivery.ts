@@ -85,20 +85,68 @@ const COVERED_MONTEVIDEO = new Set(
   [...FLEX_NEAR, ...FLEX_MEDIUM].filter((loc) => !COVERED_CANELONES.has(loc))
 );
 
+export type SoyDeliveryZoneId = "near" | "medium" | "far";
+
+const ALL_SD_ZONES: SoyDeliveryZoneId[] = ["near", "medium", "far"];
+
+export function parseEnabledSoyDeliveryZones(raw?: string | null): SoyDeliveryZoneId[] {
+  if (raw === undefined || raw === null || raw.trim() === "") return ALL_SD_ZONES;
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((z): z is SoyDeliveryZoneId => z === "near" || z === "medium" || z === "far");
+    }
+  } catch {
+    return raw
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter((z): z is SoyDeliveryZoneId => z === "near" || z === "medium" || z === "far");
+  }
+  return ALL_SD_ZONES;
+}
+
+const SD_CITY_ALIASES: Record<string, string> = {
+  "jardines del hipodromo": "jardines hipodromo",
+  "villa biaritzz": "villa biarritz",
+};
+
+function canonicalizeSdCity(city: string): string {
+  const norm = normalizeLocationString(city);
+  return SD_CITY_ALIASES[norm] || norm;
+}
+
 /**
  * SD-006: Unified geographic coverage check (normalized, accent-insensitive).
- * Never treats an entire department as covered; validates enabled localities only.
+ * Never treats an entire department as covered; validates enabled localities and Admin zones.
  */
-export function isLocationInSoyDeliveryZone(department?: string | null, city?: string | null): boolean {
-  if (!department || !city) return false;
+export function getSoyDeliveryZoneForLocation(department?: string | null, city?: string | null): SoyDeliveryZoneId | null {
+  if (!department || !city) return null;
   const normDept = normalizeLocationString(department);
-  const normCity = normalizeLocationString(city);
+  const normCity = canonicalizeSdCity(city);
 
-  if (normDept === "montevideo") return COVERED_MONTEVIDEO.has(normCity);
-  if (normDept === "san jose") return normCity === "ciudad del plata";
-  if (normDept === "canelones") return COVERED_CANELONES.has(normCity);
+  if (normDept === "montevideo") {
+    if (!COVERED_MONTEVIDEO.has(normCity)) return null;
+    if (FLEX_NEAR.has(normCity)) return "near";
+    return "medium";
+  }
+  if (normDept === "san jose") return normCity === "ciudad del plata" ? "far" : null;
+  if (normDept === "canelones") {
+    if (!COVERED_CANELONES.has(normCity)) return null;
+    if (FLEX_MEDIUM.has(normCity)) return "medium";
+    return "far";
+  }
+  return null;
+}
 
-  return false;
+export function isLocationInSoyDeliveryZone(
+  department?: string | null,
+  city?: string | null,
+  enabledZones?: SoyDeliveryZoneId[]
+): boolean {
+  const zone = getSoyDeliveryZoneForLocation(department, city);
+  if (!zone) return false;
+  if (!enabledZones) return true;
+  return enabledZones.includes(zone);
 }
 
 /**

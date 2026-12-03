@@ -441,6 +441,21 @@ Intentos Cola: ${qItem?.attempts || 0}
         if (map['shipping_soydelivery_enabled'] === 'false') setFlexActive(false);
         if (map['shipping_soydelivery_cutoff_time']) setWeekdayCutoff(map['shipping_soydelivery_cutoff_time']);
         if (map['shipping_dac_cutoff_time']) setDacCutoff(map['shipping_dac_cutoff_time']);
+        if (map['shipping_soydelivery_zones']) {
+          try {
+            const parsedZones = JSON.parse(map['shipping_soydelivery_zones']);
+            if (Array.isArray(parsedZones)) {
+              setSelectedZones(parsedZones.filter((z: unknown) => z === 'near' || z === 'medium' || z === 'far'));
+            }
+          } catch {
+            setSelectedZones(
+              map['shipping_soydelivery_zones']
+                .split(',')
+                .map((z: string) => z.trim())
+                .filter((z: string) => z === 'near' || z === 'medium' || z === 'far')
+            );
+          }
+        }
         setZonesData(prev => ({
           near: { ...prev.near, price: map['shipping_soydelivery_price_near'] ? Number(map['shipping_soydelivery_price_near']) : prev.near.price },
           medium: { ...prev.medium, price: map['shipping_soydelivery_price_medium'] ? Number(map['shipping_soydelivery_price_medium']) : prev.medium.price },
@@ -745,6 +760,7 @@ Intentos Cola: ${qItem?.attempts || 0}
         'shipping_soydelivery_price_near',
         'shipping_soydelivery_price_medium',
         'shipping_soydelivery_price_far',
+        'shipping_soydelivery_zones',
         'shipping_dac_cutoff_time'
       ];
       
@@ -753,6 +769,7 @@ Intentos Cola: ${qItem?.attempts || 0}
       settings['shipping_soydelivery_price_near'] = String(zonesData.near.price);
       settings['shipping_soydelivery_price_medium'] = String(zonesData.medium.price);
       settings['shipping_soydelivery_price_far'] = String(zonesData.far.price);
+      settings['shipping_soydelivery_zones'] = JSON.stringify(selectedZones);
       settings['shipping_dac_cutoff_time'] = dacCutoff;
 
       const SECRET_KEYS = new Set([

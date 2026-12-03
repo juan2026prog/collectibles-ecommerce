@@ -10,6 +10,7 @@ import {
   isLocationInSoyDeliveryZone as isSoyDeliveryCovered,
   calculateSoyDeliveryRate,
   resolveSoyDeliveryCredentials,
+  parseEnabledSoyDeliveryZones,
 } from "../_shared/soydelivery.ts";
 
 const itemSchema = z.object({
@@ -1114,6 +1115,7 @@ function sanitizePayloadForLogging(data: any) {
         'shipping_soydelivery_price_near',
         'shipping_soydelivery_price_medium',
         'shipping_soydelivery_price_far',
+        'shipping_soydelivery_zones',
       ]);
 
     const settingsMap = Object.fromEntries((settingsList || []).map(s => [s.key, s.value]));
@@ -1124,6 +1126,7 @@ function sanitizePayloadForLogging(data: any) {
       rawFreeThreshold > 0;
     const freeShippingThreshold = isGlobalFreeShippingEnabled ? rawFreeThreshold : 0;
     const isSoyDeliveryEnabledGlobally = settingsMap['shipping_soydelivery_enabled'] !== 'false';
+    const enabledSoyDeliveryZones = parseEnabledSoyDeliveryZones(settingsMap['shipping_soydelivery_zones']);
     const sdZonePrices = {
       near: settingsMap['shipping_soydelivery_price_near'] ? Number(settingsMap['shipping_soydelivery_price_near']) : undefined,
       medium: settingsMap['shipping_soydelivery_price_medium'] ? Number(settingsMap['shipping_soydelivery_price_medium']) : undefined,
@@ -1314,8 +1317,8 @@ function sanitizePayloadForLogging(data: any) {
       }
 
       // Check coverage & eligibility (SD-002, SD-005, SD-006)
-      const isClientCovered = isSoyDeliveryCovered(payload.shipping_address.department, shippingCity);
-      const isVendorCovered = vendorAddress ? isSoyDeliveryCovered(vendorAddress.department, vendorAddress.city) : false;
+      const isClientCovered = isSoyDeliveryCovered(payload.shipping_address.department, shippingCity, enabledSoyDeliveryZones);
+      const isVendorCovered = vendorAddress ? isSoyDeliveryCovered(vendorAddress.department, vendorAddress.city, enabledSoyDeliveryZones) : false;
 
       let hasSoyDeliverySellerEligibility = false;
       if (vendorId === null) {
@@ -2150,6 +2153,26 @@ function sanitizePayloadForLogging(data: any) {
         status: 200,
         headers: { ...getCorsHeaders(req), "Content-Type": "application/json" },
       });
+    }
+
+    // Persist resolved carrier/routing metadata on order_suborders when RPC omits logistics v2 columns
+    if (orderResult?.order_id && subordersList.length > 0) {
+      for (const sub of subordersList) {
+        let q = supabase
+          .from("order_suborders")
+          .update({
+            shipping_provider: sub.shipping_provider,
+            shipping_mode: sub.shipping_mode,
+            pickup_type: sub.pickup_type,
+            agency_id: sub.agency_id,
+            agency_name: sub.agency_name,
+            dispatch_address_id: sub.dispatch_address_id,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("parent_order_id", orderResult.order_id);
+        q = sub.vendor_id === null ? q.is("vendor_id", null) : q.eq("vendor_id", sub.vendor_id);
+        await q;
+      }
     }
 
     // Link international capital reservation if provided

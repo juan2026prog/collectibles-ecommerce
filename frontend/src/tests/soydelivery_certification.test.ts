@@ -4,6 +4,7 @@ import {
   isLocationInSoyDeliveryZone,
   isSoyDeliveryAvailableForVendor,
   normalizeLocationString,
+  parseEnabledSoyDeliveryZones,
   resolveCollectiblesNationalCarrier,
 } from '../utils/uruguayLocations';
 import { getNextDispatchDate } from '../lib/dispatchCalculator';
@@ -136,12 +137,25 @@ describe('SoyDelivery Integral Certification Suite (SD-001 to SD-013)', () => {
   describe('Enrutamiento Flex Nacional — Cobertura por Localidad y Fallback Automático a DAC', () => {
     it('does NOT treat entire departments as covered (rejects unlisted localities even inside Montevideo)', () => {
       expect(isLocationInSoyDeliveryZone('Montevideo', 'Pocitos')).toBe(true);
+      expect(isLocationInSoyDeliveryZone('Montevideo', 'Jardines del Hipódromo')).toBe(true);
       expect(isLocationInSoyDeliveryZone('Montevideo', 'Localidad Inexistente')).toBe(false);
       expect(isLocationInSoyDeliveryZone('Montevideo', '')).toBe(false);
       expect(isLocationInSoyDeliveryZone('Canelones', 'Ciudad de la Costa')).toBe(true);
       expect(isLocationInSoyDeliveryZone('Canelones', 'Atlántida')).toBe(false);
       expect(isLocationInSoyDeliveryZone('San José', 'Ciudad del Plata')).toBe(true);
       expect(isLocationInSoyDeliveryZone('San José', 'Libertad')).toBe(false);
+    });
+
+    it('enforces AdminLogistics enabledZones for SoyDelivery coverage', () => {
+      const onlyNear = parseEnabledSoyDeliveryZones('["near"]');
+      expect(isLocationInSoyDeliveryZone('Montevideo', 'Pocitos', onlyNear)).toBe(true);
+      expect(isLocationInSoyDeliveryZone('Montevideo', 'Cerro', onlyNear)).toBe(false);
+      expect(isLocationInSoyDeliveryZone('Canelones', 'Las Piedras', onlyNear)).toBe(false);
+
+      const nearAndMed = parseEnabledSoyDeliveryZones('["near","medium"]');
+      expect(isLocationInSoyDeliveryZone('Canelones', 'Ciudad de la Costa', nearAndMed)).toBe(true);
+      expect(isLocationInSoyDeliveryZone('Canelones', 'Las Piedras', nearAndMed)).toBe(false);
+      expect(isLocationInSoyDeliveryZone('San José', 'Ciudad del Plata', nearAndMed)).toBe(false);
     });
 
     it('assigns SoyDelivery exclusively (suppressing DAC) for Collectibles own products inside coverage', () => {
