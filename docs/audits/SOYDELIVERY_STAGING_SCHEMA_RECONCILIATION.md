@@ -13,7 +13,9 @@ En la Fase III se detectó que Staging (`csnudufkpfzveoonjumy`) había sido prov
 
 Las 4 migraciones históricas originales (`20260707020000_dac_integration.sql`, `20261112000000_shipping_providers_dynamic.sql`, `20261130000000_shipping_v2_evolution.sql`, `20261130000002_shipping_v2_2_closure.sql`) **NO** se ejecutaron literalmente porque contenían riesgos de seguridad y destructividad (`DROP TABLE CASCADE` sobre `delivery_providers`, vistas/permisos amplios, políticas abiertas en `shipment_events` y bucket público para etiquetas).
 
-En su lugar, se aplicó una **reconciliación incremental, no destructiva y endurecida** exclusivamente sobre `csnudufkpfzveoonjumy` mediante la migración `staging_logistics_reconciliation_hardened` (`{"success":true}`).
+En su lugar, se aplicó una **reconciliación incremental, no destructiva y endurecida** exclusivamente sobre `csnudufkpfzveoonjumy` y versionada en el repositorio:
+- [20261203134022_staging_logistics_reconciliation_hardened.sql](file:///c:/Projects/Collectibles2026/supabase/migrations/20261203134022_staging_logistics_reconciliation_hardened.sql) (`{"success":true}`)
+- [20261203140729_staging_vendor_suborder_rls_fix.sql](file:///c:/Projects/Collectibles2026/supabase/migrations/20261203140729_staging_vendor_suborder_rls_fix.sql) (`{"success":true}`, agrega política `SELECT` `"Vendors view own suborders"` en `order_suborders` para que la resolución RLS de `shipments` y `shipment_events` funcione correctamente para vendedores autenticados).
 
 ---
 
@@ -36,24 +38,28 @@ Adicionalmente, en [shipping-adapter.ts](file:///c:/Projects/Collectibles2026/su
 
 ---
 
-## 3. Plan de Rollback Documentado (Solo Staging `csnudufkpfzveoonjumy`)
+## 3. Plan de Rollback No Destructivo (Solo Staging `csnudufkpfzveoonjumy`)
 
-En caso de requerir revertir los objetos creados por la reconciliación en Staging:
+El rollback ordinario **NO** utiliza `DROP TABLE ... CASCADE`, priorizando la preservación de datos históricos de pedidos, subórdenes, envíos y trazabilidad:
 
+1. **Desactivación inmediata del operador (reversible sin pérdida de datos):**
 ```sql
--- Rollback incremental para Staging (csnudufkpfzveoonjumy)
--- Nota: ejecutar solo si se desea eliminar la capa logística reconciliada en Staging.
-DROP FUNCTION IF EXISTS public.lock_shipping_queue_items(integer);
-DROP TABLE IF EXISTS public.shipment_events CASCADE;
-DROP TABLE IF EXISTS public.shipping_queue CASCADE;
-DROP TABLE IF EXISTS public.shipments CASCADE;
-DROP TABLE IF EXISTS public.order_execution_jobs CASCADE;
-DROP TABLE IF EXISTS public.vendor_shipping_connections CASCADE;
-DROP TABLE IF EXISTS public.vendor_dispatch_addresses CASCADE;
-DROP TABLE IF EXISTS public.shipping_monitor CASCADE;
-DROP TABLE IF EXISTS public.dac_sessions CASCADE;
-DROP TABLE IF EXISTS public.dac_offices CASCADE;
+-- Desactivar SoyDelivery en configuración y tabla de operadores sin destruir tablas ni historial
+UPDATE public.site_settings
+SET value = 'false', updated_at = now()
+WHERE key = 'shipping_soydelivery_enabled';
+
+UPDATE public.shipping_providers
+SET is_active = false, status = 'inactive', updated_at = now()
+WHERE code = 'soydelivery';
 ```
+2. **Reversión de funciones / permisos de cola:**
+   - Redesplegar el commit previo de las Edge Functions (`create-order`, `shipping-worker`, `soydelivery-sync`) en Staging.
+   - Si se requiere detener el procesamiento de cola manteniendo la tabla intacta:
+```sql
+REVOKE EXECUTE ON FUNCTION public.lock_shipping_queue_items(integer) FROM PUBLIC, anon, authenticated, service_role;
+```
+3. **Preservación de datos históricos:** `shipments`, `shipment_events`, `order_suborders`, `order_execution_jobs` y `shipping_queue` permanecen intactas para auditoría, reconciliación y trazabilidad de órdenes históricas.
 
 ---
 
@@ -61,8 +67,8 @@ DROP TABLE IF EXISTS public.dac_offices CASCADE;
 
 Ejecución controlada contra `https://csnudufkpfzveoonjumy.supabase.co` (`19/19` verificaciones en `true`):
 
-- **Aislamiento y Secretos:** `public_config_no_secrets = true`, `rls_vendor_connections_isolated = true`, `rls_shipping_queue_isolated = true`, `rls_shipment_events_isolated = true`.
-- **Envío Gratuito Administrativo:** `free_shipping_disabled_charges_169 = true`, `free_shipping_enabled_threshold_500_charges_0 = true`, y restauración verificada (`RESTORED_SITE_SETTINGS: [{"key":"free_shipping_enabled","value":"false"}]`).
+- **Aislamiento y Secretos (Anon + Multi-Usuario Autenticado):** `public_config_no_secrets = true`, `rls_vendor_connections_isolated = true`, `rls_shipping_queue_isolated = true`, `rls_shipment_events_isolated = true`. Con JWT reales de 2 compradores (`buyerA`/`buyerB`) y 2 vendedores (`vendorA`/`vendorB`): `rls_vendorA_only_sees_own_connections = true`, `rls_vendorB_only_sees_own_connections = true`, `rls_buyer_sees_zero_vendor_connections = true`, `rls_buyerA_sees_only_own_events = true`, `rls_buyerB_sees_only_own_events = true`, `rls_vendorA_sees_only_own_events = true`, `rls_vendorB_sees_only_own_events = true`, `rls_authenticated_non_admin_blocked_from_queue = true`.
+- **Envío Gratuito y Restauración Completa de `site_settings`:** `free_shipping_disabled_charges_169 = true`, `free_shipping_enabled_threshold_500_charges_0 = true`, y restauración verificada de **todos** los parámetros modificados (`shipping_soydelivery_price_near = "169"`, `shipping_soydelivery_cutoff_time = "15:00"`, `free_shipping_enabled = "false"`, eliminación de `free_shipping_threshold = "500"`).
 - **Pago Obligatorio y Seguridad Auth:** `soydelivery_sync_unauth_401 = true`, `unpaid_order_blocked = true` (HTTP `409 PAYMENT_NOT_CONFIRMED` con JWT de admin).
 - **Concurrencia Real e Idempotencia:** `concurrent_workers_http_200 = true` (2 invocaciones paralelas a `shipping-worker` con `FOR UPDATE SKIP LOCKED`), `simulated_tracking_assigned = true` (`SIM-SD-...`), `queue_completed = true`, `create_order_idempotent = true`.
 - **Timeout Ambiguo y Reconciliación Manual:** `ambiguous_timeout_marks_manual_reconciliation = true` (`[SIMULATE_TIMEOUT]` marcó `shipments.shipping_status = 'manual_reconciliation_required'` y `shipping_queue.status = 'failed'`).
