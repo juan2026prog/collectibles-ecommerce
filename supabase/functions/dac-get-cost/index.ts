@@ -87,7 +87,10 @@ serve(async (req) => {
         });
       }
 
-      const { username, password_encrypted, api_url, settings = {} } = provider;
+      const settings = provider.settings || {};
+      const username = provider.username || settings.username || "";
+      const password_encrypted = provider.password_encrypted || settings.password_encrypted || settings.password || "";
+      const api_url = provider.api_url || settings.api_url || "";
       if (!username || !password_encrypted || !api_url) {
         throw new Error("Credenciales de DAC incompletas en shipping_providers.");
       }
@@ -201,6 +204,36 @@ serve(async (req) => {
     }
 
     console.log("[DAC Get Cost] Resolved destination office:", selectedOffice);
+
+    // Fail-closed Staging-only simulation (never active in production)
+    let runtimeHostname = "";
+    try {
+      runtimeHostname = new URL(supabaseUrl).hostname.toLowerCase();
+    } catch {
+      runtimeHostname = "";
+    }
+    const isStagingSim =
+      runtimeHostname === "csnudufkpfzveoonjumy.supabase.co" &&
+      runtimeHostname !== "cobtsgkwcftvexaarwmo.supabase.co" &&
+      Deno.env.get("ENVIRONMENT") === "staging" &&
+      Deno.env.get("SOYDELIVERY_SIMULATION_MODE") === "true" &&
+      username === "staging_sim_dac";
+
+    if (isStagingSim) {
+      const simCost = mode === "agency" ? 210 : 260;
+      return new Response(JSON.stringify({
+        success: true,
+        cost: simCost,
+        simulated: true,
+        mode,
+        office: selectedOffice,
+        account_mode,
+        pricing_source,
+      }), {
+        status: 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
 
     // 3. Resolve active session
     let { data: activeSession } = await supabase

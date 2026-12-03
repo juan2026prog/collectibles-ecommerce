@@ -1,0 +1,628 @@
+// supabase/functions/_shared/soydelivery.ts
+// Centralized SoyDelivery Domain Engine: Credentials (SD-005), Coverage & Rates (SD-006/SD-008),
+// Scheduling (SD-007), Origin/Recipient Validation (SD-010), Package Specs (SD-011).
+
+import { decryptData } from "./crypto.ts";
+
+export interface SoyDeliveryCredentials {
+  apiKey: string;
+  apiId: string;
+  negocioId: string;
+  negocioClave: string;
+  isSandbox: boolean;
+  environment: "uat" | "production";
+  mode: "platform" | "byoc";
+}
+
+export interface CredentialResolutionResult {
+  ok: boolean;
+  credentials?: SoyDeliveryCredentials;
+  mode: "platform" | "byoc";
+  status: "active" | "missing" | "suspended" | "incomplete" | "invalid";
+  error?: string;
+}
+
+export interface SoyDeliveryOriginAddress {
+  address: string;
+  city: string;
+  department: string;
+  phone: string;
+}
+
+export interface SoyDeliveryPackageSpecs {
+  totalWeightKg: number;
+  bultos: number;
+  tipoProducto: 1 | 2 | 3; // 1=CHICO, 2=MEDIANO, 3=GRANDE
+  tipoVehiculo: "MOTO" | "CAMIONETA";
+  servicio: "Express";
+}
+
+export interface SoyDeliveryScheduleResult {
+  deliveryDateIso: string; // YYYY-MM-DD
+  canDeliverToday: boolean;
+  cutoffPassed: boolean;
+  cutoffTime: string;
+  estimatedLabel: string;
+  reason: "within_cutoff" | "cutoff_passed" | "non_operating_day" | "holiday";
+}
+
+export function normalizeLocationString(str: string): string {
+  return String(str || "")
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+}
+
+const FLEX_NEAR = new Set([
+  "buceo","carrasco","carrasco norte","flor de maronas","las canteras","malvin","malvin norte","maronas","playa verde","pocitos nuevo","puerto buceo","punta gorda","union",
+  "aguada","barrio sur","centro","ciudad vieja","cordon","goes","jacinto vera","la blanqueada","la comercial","la figurita","larranaga","palermo","parque batlle","parque rodo","pocitos","punta carretas","reducto","tres cruces","villa biaritzz","villa biarritz","villa dolores","villa munoz",
+  "aires puros","arroyo seco","atahualpa","bella vista","belvedere","bolivar","brazo oriental","capurro","casavalle","castro","cerrito","ituzaingo","jardines hipodromo","la teja","las acacias","lavalleja","marconi","paso de las duranas","paso molino","penarol","piedras blancas","prado","sayago","villa espanola"
+]);
+
+const FLEX_MEDIUM = new Set([
+  "casabo","cerro","la paloma","nuevo paris","pajas blancas","paso de la arena","punta espinillo","santiago vazquez","tres ombues","victoria","villa del cerro",
+  "abayuba","colon","conciliacion","cuchilla pereira","lezica","melilla",
+  "manga","toledo chico","villa garcia",
+  "banados de carrasco","bella italia","chacarita","punta rieles",
+  "ciudad de la costa","colinas de carrasco","el pinar","lagomar","lomas de solymar","parque carrasco","paso de carrasco","shangrila","solymar"
+]);
+
+const FLEX_FAR = new Set([
+  "la paz","las piedras","progreso",
+  "barros blancos","joaquin suarez","pando","toledo",
+  "ciudad de canelones","canelones"
+]);
+
+const COVERED_CANELONES = new Set([
+  "ciudad de la costa", "colinas de carrasco", "el pinar", "lagomar", "lomas de solymar",
+  "parque carrasco", "paso de carrasco", "shangrila", "solymar",
+  "la paz", "las piedras", "progreso", "barros blancos", "joaquin suarez", "pando", "toledo",
+  "ciudad de canelones", "canelones"
+]);
+
+const COVERED_MONTEVIDEO = new Set(
+  [...FLEX_NEAR, ...FLEX_MEDIUM].filter((loc) => !COVERED_CANELONES.has(loc))
+);
+
+export type SoyDeliveryZoneId = "near" | "medium" | "far";
+
+const ALL_SD_ZONES: SoyDeliveryZoneId[] = ["near", "medium", "far"];
+
+export function parseEnabledSoyDeliveryZones(raw?: string | null): SoyDeliveryZoneId[] {
+  if (raw === undefined || raw === null || raw.trim() === "") return ALL_SD_ZONES;
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((z): z is SoyDeliveryZoneId => z === "near" || z === "medium" || z === "far");
+    }
+  } catch {
+    return raw
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter((z): z is SoyDeliveryZoneId => z === "near" || z === "medium" || z === "far");
+  }
+  return ALL_SD_ZONES;
+}
+
+const SD_CITY_ALIASES: Record<string, string> = {
+  "jardines del hipodromo": "jardines hipodromo",
+  "villa biaritzz": "villa biarritz",
+};
+
+function canonicalizeSdCity(city: string): string {
+  const norm = normalizeLocationString(city);
+  return SD_CITY_ALIASES[norm] || norm;
+}
+
+/**
+ * SD-006: Unified geographic coverage check (normalized, accent-insensitive).
+ * Never treats an entire department as covered; validates enabled localities and Admin zones.
+ */
+export function getSoyDeliveryZoneForLocation(department?: string | null, city?: string | null): SoyDeliveryZoneId | null {
+  if (!department || !city) return null;
+  const normDept = normalizeLocationString(department);
+  const normCity = canonicalizeSdCity(city);
+
+  if (normDept === "montevideo") {
+    if (!COVERED_MONTEVIDEO.has(normCity)) return null;
+    if (FLEX_NEAR.has(normCity)) return "near";
+    return "medium";
+  }
+  if (normDept === "san jose") return normCity === "ciudad del plata" ? "far" : null;
+  if (normDept === "canelones") {
+    if (!COVERED_CANELONES.has(normCity)) return null;
+    if (FLEX_MEDIUM.has(normCity)) return "medium";
+    return "far";
+  }
+  return null;
+}
+
+export function isLocationInSoyDeliveryZone(
+  department?: string | null,
+  city?: string | null,
+  enabledZones?: SoyDeliveryZoneId[]
+): boolean {
+  const zone = getSoyDeliveryZoneForLocation(department, city);
+  if (!zone) return false;
+  if (!enabledZones) return true;
+  return enabledZones.includes(zone);
+}
+
+/**
+ * SD-008: Centralized rate calculation with zone normalization.
+ * Never returns a generic fallback to accept uncovered destinations; caller must check coverage first.
+ */
+export function calculateSoyDeliveryRate(
+  city: string,
+  department: string,
+  subtotal: number,
+  freeShippingThreshold = 0,
+  zonePrices?: { near?: number; medium?: number; far?: number; fallback?: number }
+): { cost: number; zone: "near" | "medium" | "far" | "covered_fallback"; freeShippingApplied: boolean } {
+  const normDept = normalizeLocationString(department);
+  const normCity = normalizeLocationString(city);
+
+  const nearPrice = zonePrices?.near ?? 169;
+  const mediumPrice = zonePrices?.medium ?? 200;
+  const farPrice = zonePrices?.far ?? 290;
+  const fallbackPrice = zonePrices?.fallback ?? 350;
+
+  let zone: "near" | "medium" | "far" | "covered_fallback" = "covered_fallback";
+  let price = fallbackPrice;
+
+  if (FLEX_NEAR.has(normCity)) {
+    zone = "near";
+    price = nearPrice;
+  } else if (FLEX_MEDIUM.has(normCity)) {
+    zone = "medium";
+    price = mediumPrice;
+  } else if (FLEX_FAR.has(normCity)) {
+    zone = "far";
+    price = farPrice;
+  } else if (normDept === "montevideo") {
+    zone = "medium";
+    price = mediumPrice;
+  } else if (normDept === "san jose" && normCity === "ciudad del plata") {
+    zone = "far";
+    price = farPrice;
+  }
+
+  if (freeShippingThreshold > 0 && subtotal >= freeShippingThreshold) {
+    return { cost: 0, zone, freeShippingApplied: true };
+  }
+
+  return { cost: price, zone, freeShippingApplied: false };
+}
+
+/**
+ * SD-007: Logistics scheduling in America/Montevideo timezone.
+ * Aligns buyer delivery promise with the actual Fecha_entrega requested from SoyDelivery.
+ */
+export function computeSoyDeliverySchedule(options: {
+  now?: Date;
+  cutoffTime?: string; // HH:mm, default 15:00
+  operatingWeekdays?: number[]; // 0=Sun..6=Sat, default [1,2,3,4,5]
+  holidays?: string[]; // YYYY-MM-DD
+} = {}): SoyDeliveryScheduleResult {
+  const now = options.now ?? new Date();
+  const cutoffTime = options.cutoffTime || "15:00";
+  const operatingWeekdays = options.operatingWeekdays && options.operatingWeekdays.length > 0
+    ? options.operatingWeekdays
+    : [1, 2, 3, 4, 5]; // Mon-Fri by default (no unverified weekend promise)
+  const holidays = new Set(options.holidays || []);
+
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Montevideo",
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "numeric",
+    hour12: false,
+  });
+
+  const parts: Record<string, number> = {};
+  for (const p of formatter.formatToParts(now)) {
+    if (p.type !== "literal") parts[p.type] = parseInt(p.value, 10);
+  }
+  const hour = parts.hour === 24 ? 0 : parts.hour;
+  const minute = parts.minute;
+  const year = parts.year;
+  const monthIdx = parts.month - 1;
+  const day = parts.day;
+
+  const todayUtc = new Date(Date.UTC(year, monthIdx, day, 12, 0, 0));
+  const todayIso = `${year}-${String(monthIdx + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  const todayWeekday = todayUtc.getUTCDay();
+
+  const [cutHStr, cutMStr] = cutoffTime.split(":");
+  const cutH = parseInt(cutHStr || "15", 10);
+  const cutM = parseInt(cutMStr || "0", 10);
+  const cutoffPassed = hour > cutH || (hour === cutH && minute >= cutM);
+
+  const isTodayOperating = operatingWeekdays.includes(todayWeekday);
+  const isTodayHoliday = holidays.has(todayIso);
+  const canDeliverToday = isTodayOperating && !isTodayHoliday && !cutoffPassed;
+
+  let offset = canDeliverToday ? 0 : 1;
+  let targetIso = todayIso;
+  let targetWeekday = todayWeekday;
+
+  for (let i = 0; i < 30; i++) {
+    const candidate = new Date(Date.UTC(year, monthIdx, day + offset, 12, 0, 0));
+    const cIso = `${candidate.getUTCFullYear()}-${String(candidate.getUTCMonth() + 1).padStart(2, "0")}-${String(candidate.getUTCDate()).padStart(2, "0")}`;
+    const cDay = candidate.getUTCDay();
+    if (operatingWeekdays.includes(cDay) && !holidays.has(cIso)) {
+      targetIso = cIso;
+      targetWeekday = cDay;
+      break;
+    }
+    offset++;
+  }
+
+  const weekdayNames = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
+  let reason: SoyDeliveryScheduleResult["reason"] = "within_cutoff";
+  let estimatedLabel = "";
+
+  if (canDeliverToday) {
+    reason = "within_cutoff";
+    estimatedLabel = `Recibilo hoy comprando antes de las ${cutoffTime}`;
+  } else if (isTodayHoliday) {
+    reason = "holiday";
+    estimatedLabel = `Entrega estimada el ${weekdayNames[targetWeekday]} por SoyDelivery`;
+  } else if (!isTodayOperating) {
+    reason = "non_operating_day";
+    estimatedLabel = `Entrega estimada el ${weekdayNames[targetWeekday]} por SoyDelivery`;
+  } else {
+    reason = "cutoff_passed";
+    estimatedLabel = offset === 1
+      ? "Entrega estimada mañana hábil por SoyDelivery"
+      : `Entrega estimada el ${weekdayNames[targetWeekday]} por SoyDelivery`;
+  }
+
+  return {
+    deliveryDateIso: targetIso,
+    canDeliverToday,
+    cutoffPassed,
+    cutoffTime,
+    estimatedLabel,
+    reason,
+  };
+}
+
+/**
+ * SD-005: Centralized credential resolver for SoyDelivery.
+ * Strictly separates Modalidad A (Collectibles platform) and Modalidad B (Vendor BYOC).
+ * Never falls back from an external vendor to Collectibles' own account.
+ */
+export async function resolveSoyDeliveryCredentials(
+  supabaseClient: any,
+  vendorId: string | null | undefined,
+  serviceRoleKey: string
+): Promise<CredentialResolutionResult> {
+  // Modalidad B: External Vendor (Strict BYOC)
+  if (vendorId) {
+    const { data: vConn, error: connErr } = await supabaseClient
+      .from("vendor_shipping_connections")
+      .select("id, connection_status, enabled, environment, credentials_encrypted")
+      .eq("vendor_id", vendorId)
+      .eq("provider", "soydelivery")
+      .maybeSingle();
+
+    if (connErr) {
+      return {
+        ok: false,
+        mode: "byoc",
+        status: "invalid",
+        error: `Error consultando conexión SoyDelivery del vendedor: ${connErr.message}`,
+      };
+    }
+
+    if (vConn) {
+      if (!vConn.enabled || vConn.connection_status !== "connected") {
+        return {
+          ok: false,
+          mode: "byoc",
+          status: "suspended",
+          error: `Conexión SoyDelivery del vendedor inactiva o suspendida (estado: ${vConn.connection_status}).`,
+        };
+      }
+      if (!vConn.credentials_encrypted) {
+        return {
+          ok: false,
+          mode: "byoc",
+          status: "incomplete",
+          error: "El vendedor no tiene credenciales cifradas configuradas para SoyDelivery.",
+        };
+      }
+
+      try {
+        const secret = Deno.env.get("SHIPPING_ENCRYPTION_KEY") || serviceRoleKey.substring(0, 32);
+        const decryptedJson = await decryptData(vConn.credentials_encrypted, secret);
+        const parsed = JSON.parse(decryptedJson);
+
+        const apiKey = String(parsed.apiKey || "").trim();
+        const apiId = String(parsed.clientId || parsed.negocioId || parsed.apiId || "").trim();
+        const negocioId = String(parsed.negocioId || parsed.clientId || apiId).trim();
+        const negocioClave = String(parsed.secret || parsed.negocioClave || "").trim();
+
+        if (!apiKey || !apiId || !negocioClave) {
+          return {
+            ok: false,
+            mode: "byoc",
+            status: "incomplete",
+            error: "Credenciales BYOC de SoyDelivery incompletas (requiere ApiId, ApiKey y NegocioClave).",
+          };
+        }
+
+        const isSandbox = vConn.environment === "uat" || vConn.environment === "testing";
+        return {
+          ok: true,
+          mode: "byoc",
+          status: "active",
+          credentials: {
+            apiKey,
+            apiId,
+            negocioId,
+            negocioClave,
+            isSandbox,
+            environment: isSandbox ? "uat" : "production",
+            mode: "byoc",
+          },
+        };
+      } catch (err: any) {
+        return {
+          ok: false,
+          mode: "byoc",
+          status: "invalid",
+          error: `Error al descifrar credenciales BYOC de SoyDelivery: ${err.message}`,
+        };
+      }
+    }
+
+    return {
+      ok: false,
+      mode: "byoc",
+      status: "missing",
+      error: "El vendedor no tiene configurada una cuenta propia (BYOC) de SoyDelivery.",
+    };
+  }
+
+  // Modalidad A: Collectibles Platform Account
+  const { data: globalProv } = await supabaseClient
+    .from("shipping_providers")
+    .select("*")
+    .eq("code", "soydelivery")
+    .maybeSingle();
+
+  const { data: siteSettingsRows } = await supabaseClient
+    .from("site_settings")
+    .select("key, value")
+    .in("key", [
+      "shipping_soydelivery_enabled",
+      "shipping_soydelivery_api_key",
+      "shipping_soydelivery_api_id",
+      "shipping_soydelivery_negocio_id",
+      "shipping_soydelivery_negocio_clave",
+      "shipping_soydelivery_sandbox",
+    ]);
+
+  const sMap: Record<string, string> = {};
+  (siteSettingsRows || []).forEach((r: any) => {
+    sMap[r.key] = r.value;
+  });
+
+  if (sMap["shipping_soydelivery_enabled"] === "false") {
+    return {
+      ok: false,
+      mode: "platform",
+      status: "suspended",
+      error: "SoyDelivery está desactivado globalmente desde administración.",
+    };
+  }
+
+  if (globalProv && (!globalProv.is_active || globalProv.status !== "active")) {
+    return {
+      ok: false,
+      mode: "platform",
+      status: "suspended",
+      error: `Proveedor global SoyDelivery inactivo (estado: ${globalProv.status}).`,
+    };
+  }
+
+  const provSettings = globalProv?.settings || {};
+  const apiKey = String(
+    sMap["shipping_soydelivery_api_key"] || provSettings.apiKey || provSettings.shipping_soydelivery_api_key || ""
+  ).trim();
+  const apiId = String(
+    sMap["shipping_soydelivery_api_id"] || provSettings.clientId || provSettings.shipping_soydelivery_api_id || ""
+  ).trim();
+  const negocioId = String(
+    sMap["shipping_soydelivery_negocio_id"] || provSettings.negocioId || provSettings.shipping_soydelivery_negocio_id || apiId
+  ).trim();
+  const negocioClave = String(
+    sMap["shipping_soydelivery_negocio_clave"] || provSettings.secret || provSettings.negocioClave || provSettings.shipping_soydelivery_negocio_clave || ""
+  ).trim();
+
+  if (!apiKey || !apiId || !negocioClave) {
+    return {
+      ok: false,
+      mode: "platform",
+      status: "incomplete",
+      error: "Credenciales de SoyDelivery de la plataforma incompletas.",
+    };
+  }
+
+  const isSandbox = sMap["shipping_soydelivery_sandbox"] === "true" || globalProv?.environment === "uat";
+  return {
+    ok: true,
+    mode: "platform",
+    status: "active",
+    credentials: {
+      apiKey,
+      apiId,
+      negocioId,
+      negocioClave,
+      isSandbox,
+      environment: isSandbox ? "uat" : "production",
+      mode: "platform",
+    },
+  };
+}
+
+/**
+ * SD-010: Resolve real dispatch origin address without fake cross-vendor fallbacks.
+ */
+export async function resolveSoyDeliveryOrigin(
+  supabaseClient: any,
+  vendorId: string | null | undefined,
+  dispatchAddressId?: string | null
+): Promise<{ ok: boolean; origin?: SoyDeliveryOriginAddress; error?: string }> {
+  if (vendorId) {
+    let addr: any = null;
+    if (dispatchAddressId) {
+      const { data } = await supabaseClient
+        .from("vendor_dispatch_addresses")
+        .select("address, city, department, phone")
+        .eq("id", dispatchAddressId)
+        .eq("vendor_id", vendorId)
+        .maybeSingle();
+      addr = data;
+    }
+
+    if (!addr) {
+      const { data } = await supabaseClient
+        .from("vendor_dispatch_addresses")
+        .select("address, city, department, phone")
+        .eq("vendor_id", vendorId)
+        .order("is_default", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      addr = data;
+    }
+
+    if (!addr || !addr.address || !addr.city || !addr.department) {
+      return {
+        ok: false,
+        error: "El vendedor no tiene configurada una dirección de despacho válida para SoyDelivery.",
+      };
+    }
+
+    return {
+      ok: true,
+      origin: {
+        address: String(addr.address).trim(),
+        city: String(addr.city).trim(),
+        department: String(addr.department).trim(),
+        phone: String(addr.phone || "").trim(),
+      },
+    };
+  }
+
+  // Collectibles Platform Warehouse
+  const { data: siteRows } = await supabaseClient
+    .from("site_settings")
+    .select("key, value")
+    .in("key", ["store_address", "store_city", "store_department", "store_phone"]);
+  const map: Record<string, string> = {};
+  (siteRows || []).forEach((r: any) => {
+    map[r.key] = r.value;
+  });
+
+  return {
+    ok: true,
+    origin: {
+      address: (map["store_address"] || "Vázquez 1418").trim(),
+      city: (map["store_city"] || "Montevideo").trim(),
+      department: (map["store_department"] || "Montevideo").trim(),
+      phone: (map["store_phone"] || "").trim(),
+    },
+  };
+}
+
+/**
+ * SD-010: Strict recipient validation before SoyDelivery dispatch.
+ */
+export function validateSoyDeliveryRecipient(
+  shippingAddress: any,
+  recipientInfo?: { name?: string; phone?: string }
+): { valid: boolean; error?: string } {
+  if (!shippingAddress || typeof shippingAddress !== "object") {
+    return { valid: false, error: "Falta dirección de destino." };
+  }
+  const street = String(shippingAddress.street || "").trim();
+  if (street.length < 3) {
+    return { valid: false, error: "La calle de destino es obligatoria." };
+  }
+  const department = String(shippingAddress.department || "").trim();
+  const city = String(
+    department.toLowerCase() === "montevideo"
+      ? (shippingAddress.barrio || shippingAddress.city || "")
+      : (shippingAddress.city || "")
+  ).trim();
+  if (!department || !city) {
+    return { valid: false, error: "Departamento y localidad/barrio de destino son obligatorios." };
+  }
+  if (!isLocationInSoyDeliveryZone(department, city)) {
+    return { valid: false, error: `Destino fuera de cobertura de SoyDelivery: ${city}, ${department}.` };
+  }
+
+  const name = String(
+    recipientInfo?.name || `${shippingAddress.first_name || ""} ${shippingAddress.last_name || ""}`.trim()
+  ).trim();
+  if (name.length < 2) {
+    return { valid: false, error: "El nombre del destinatario es obligatorio." };
+  }
+
+  const phone = String(recipientInfo?.phone || shippingAddress.phone || "").replace(/\D/g, "");
+  if (phone.length < 7) {
+    return { valid: false, error: "El teléfono del destinatario debe tener al menos 7 dígitos." };
+  }
+
+  return { valid: true };
+}
+
+/**
+ * SD-011: Compute package specs (weight, bultos, Tipo_Producto, Tipo_Vehiculo_Nombre) from items.
+ */
+export function computeSoyDeliveryPackageSpecs(
+  items: Array<{ quantity?: number; weight_kg?: number; weight?: number }> = [],
+  fallbackWeightKg?: number,
+  fallbackQty?: number
+): SoyDeliveryPackageSpecs {
+  let totalWeight = 0;
+  let totalUnits = 0;
+
+  for (const it of items) {
+    const qty = Math.max(1, Number(it.quantity) || 1);
+    const unitWeight = Number(it.weight_kg ?? it.weight) || 0.5;
+    totalUnits += qty;
+    totalWeight += unitWeight * qty;
+  }
+
+  if (items.length === 0) {
+    totalWeight = Number(fallbackWeightKg) > 0 ? Number(fallbackWeightKg) : 1.0;
+    totalUnits = Math.max(1, Math.round(Number(fallbackQty) || 1));
+  }
+
+  const roundedWeight = Number(totalWeight.toFixed(2));
+  const bultos = Math.max(1, Math.min(10, Math.ceil(totalUnits / 3)));
+
+  let tipoProducto: 1 | 2 | 3 = 1; // CHICO
+  if (roundedWeight > 15) {
+    tipoProducto = 3; // GRANDE
+  } else if (roundedWeight > 5) {
+    tipoProducto = 2; // MEDIANO
+  }
+
+  const tipoVehiculo: "MOTO" | "CAMIONETA" = roundedWeight > 10 || tipoProducto === 3 ? "CAMIONETA" : "MOTO";
+
+  return {
+    totalWeightKg: roundedWeight,
+    bultos,
+    tipoProducto,
+    tipoVehiculo,
+    servicio: "Express",
+  };
+}

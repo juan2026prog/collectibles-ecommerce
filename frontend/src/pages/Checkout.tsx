@@ -9,7 +9,7 @@ import { useSiteSettings } from '../hooks/useSiteSettings';
 import { analytics } from '../lib/analytics';
 import AddressAutocomplete from '../components/AddressAutocomplete';
 import { createCheckoutOrder, getPublicPaymentProviders, startCheckoutPayment, recoverMercadoPagoCheckout, abandonUnpaidCheckoutSession, type PublicPaymentProvider } from '../lib/payments';
-import { URUGUAY_LOCATIONS, DEPARTAMENTOS, calculateShipping, isLocationInSoyDeliveryZone, isSoyDeliveryAvailableForVendor } from '../utils/uruguayLocations';
+import { URUGUAY_LOCATIONS, DEPARTAMENTOS, calculateShipping, isLocationInSoyDeliveryZone, isSoyDeliveryAvailableForVendor, resolveCollectiblesNationalCarrier, parseEnabledSoyDeliveryZones } from '../utils/uruguayLocations';
 import { getProductImage, resolveImage } from '../lib/imageUtils';
 import { usePromotions, evaluateItemDiscount, evaluateItemDiscountDetailed } from '../hooks/usePromotions';
 import { getProductPaymentRestrictions } from '../hooks/useData';
@@ -134,7 +134,13 @@ interface BankPromo {
 export default function Checkout() {
   const { items, total, addItem, updateQuantity, removeItem } = useCartContext();
   const { settings, loaded: settingsLoaded } = useSiteSettings();
-  const freeShippingThreshold = Number(settings['free_shipping_threshold'] || 4000);
+  const rawFreeThreshold = Number(settings['free_shipping_threshold'] || 0);
+  const freeShippingThreshold =
+    settings['free_shipping_enabled'] !== 'false' &&
+    Number.isFinite(rawFreeThreshold) &&
+    rawFreeThreshold > 0
+      ? rawFreeThreshold
+      : 0;
   const { selectedCurrency, setSelectedCurrency, convertUSDToARS, convertARSToUSD, getFxRateUsdToArs } = useCurrency();
   const { user } = useAuth();
   const [internationalShippingRate, setInternationalShippingRate] = useState<number>(0);
@@ -678,7 +684,7 @@ export default function Checkout() {
   }>>({});
   const [globalProviders, setGlobalProviders] = useState<Record<string, boolean>>({ dac: true, ues: false, soydelivery: false });
   const [subordersShipping, setSubordersShipping] = useState<Record<string, {
-    method: 'delivery' | 'pickup' | 'dac_home' | 'dac_agency' | 'ues' | 'correo_uruguayo' | 'manual' | 'international_courier_direct';
+    method: 'delivery' | 'soydelivery' | 'pickup' | 'dac_home' | 'dac_agency' | 'ues' | 'correo_uruguayo' | 'manual' | 'international_courier_direct';
     selectedAgency?: any | null;
   }>>({});
 
@@ -748,7 +754,8 @@ export default function Checkout() {
     const vendorFreeShippingActive = !!s.free_shipping?.active;
     const vendorMinAmount = Number(s.free_shipping?.min_amount || 0);
     const isVendorFreeShipping = vendorFreeShippingActive && vendorMinAmount > 0 && groupTotal >= vendorMinAmount;
-    const isFreeForThisGroup = (total >= freeShippingThreshold) || isVendorFreeShipping;
+    const isGlobalFreeShipping = freeShippingThreshold > 0 && groupTotal >= freeShippingThreshold;
+    const isFreeForThisGroup = isGlobalFreeShipping || isVendorFreeShipping;
 
     // 1. Pickup
     const pickupActive = isPlatform ? true : !!s.pickup?.active;
@@ -781,28 +788,49 @@ export default function Checkout() {
       });
     }
 
-    // 2. SoyDelivery (Strict BYOC per vendor)
-    const sdActive = isPlatform ? false : !!(v as any)?.has_soydelivery_byoc;
+    // 2. SoyDelivery (Modalidad A: Collectibles Flex | Modalidad B: Strict Vendor BYOC)
+    const sdActive = isPlatform
+      ? (settings['shipping_soydelivery_enabled'] !== 'false')
+      : !!(v as any)?.has_soydelivery_byoc;
     const sdGlobalActive = !!globalProviders['soydelivery'];
+    const dacActive = isPlatform ? true : !!s.dac?.active;
+    const dacGlobalActive = !!globalProviders['dac'];
+
+    const enabledSdZones = parseEnabledSoyDeliveryZones(settings['shipping_soydelivery_zones']);
+    const sdCov = (sdActive && sdGlobalActive)
+      ? isSoyDeliveryAvailableForVendor(
+          defaultAddr,
+          { department: form.department, city: resolvedCityForShipping },
+          { globalEnabled: settings['shipping_soydelivery_enabled'] !== 'false', enabledZones: enabledSdZones }
+        )
+      : { available: false, reason: 'El vendedor no tiene configurada una cuenta activa de SoyDelivery / Flex.' };
+
+    const nationalRouting = resolveCollectiblesNationalCarrier({
+      isPlatform,
+      isSoyDeliveryEnabled: sdActive && sdGlobalActive,
+      isSoyDeliveryCovered: sdCov.available,
+      isDacEnabled: dacActive && dacGlobalActive,
+    });
+
     if (sdActive && sdGlobalActive) {
-      const cov = isSoyDeliveryAvailableForVendor(
-        defaultAddr,
-        { department: form.department, city: resolvedCityForShipping }
-      );
-      if (!isMontevideo || !cov.available) {
+      if (!sdCov.available) {
         options.push({
           id: 'soydelivery',
           name: 'Soy Delivery / Flex',
           available: false,
-          reason: 'SoyDelivery no disponible para esta dirección.',
-          show: true
+          reason: sdCov.reason || 'SoyDelivery no disponible para esta dirección.',
+          show: !isPlatform, // For Collectibles own products, fall back cleanly to DAC when outside SoyDelivery coverage
         });
       } else {
         options.push({
           id: 'soydelivery',
           name: 'Soy Delivery',
           available: true,
-          cost: isFreeForThisGroup ? 0 : calculateShipping(resolvedCityForShipping, form.department, groupTotal, freeShippingThreshold),
+          cost: isFreeForThisGroup ? 0 : calculateShipping(resolvedCityForShipping, form.department, groupTotal, freeShippingThreshold, {
+            near: settings['shipping_soydelivery_price_near'] ? Number(settings['shipping_soydelivery_price_near']) : undefined,
+            medium: settings['shipping_soydelivery_price_medium'] ? Number(settings['shipping_soydelivery_price_medium']) : undefined,
+            far: settings['shipping_soydelivery_price_far'] ? Number(settings['shipping_soydelivery_price_far']) : undefined,
+          }),
           show: true
         });
       }
@@ -816,10 +844,8 @@ export default function Checkout() {
       });
     }
 
-    // 3. DAC
-    const dacActive = isPlatform ? true : !!s.dac?.active;
-    const dacGlobalActive = !!globalProviders['dac'];
-    if (dacActive && dacGlobalActive) {
+    // 3. DAC (suppressed for Collectibles own products when Flex/SoyDelivery handles the address)
+    if (dacActive && dacGlobalActive && !nationalRouting.suppressDacInCheckout) {
       const isDacCalculable = form.department && (isMontevideo ? form.barrio !== '' : !!form.city);
       
       // DAC Home option
@@ -1022,7 +1048,7 @@ export default function Checkout() {
             promotions_opt_in: false,
             default_address: {
               department: 'Montevideo',
-              city: 'Montevideo',
+              city: 'Cordón',
               address: 'Vázquez 1418'
             }
           };
@@ -1067,17 +1093,17 @@ export default function Checkout() {
             dispatchAddress = defaultAddr;
           }
 
-          // 3. Fetch SoyDelivery BYOC connection safely
+          // 3. Fetch SoyDelivery BYOC connection status safely (never select credentials_encrypted on frontend)
           let hasSoyDeliveryConnection = false;
           if (vendorId && vendorId !== 'null' && vendorId !== 'undefined' && vendorId !== 'platform') {
             const { data: sdConn } = await supabase
               .from('vendor_shipping_connections')
-              .select('connection_status, enabled, credentials_encrypted')
+              .select('connection_status, enabled')
               .eq('vendor_id', vendorId)
               .eq('provider', 'soydelivery')
               .maybeSingle();
             
-            if (sdConn && sdConn.connection_status === 'connected' && sdConn.enabled && sdConn.credentials_encrypted) {
+            if (sdConn && sdConn.connection_status === 'connected' && sdConn.enabled) {
               hasSoyDeliveryConnection = true;
             }
           }
@@ -1127,31 +1153,36 @@ export default function Checkout() {
       const updated = { ...prev };
       let changed = false;
 
+      const resolvedCity = form.department === 'Montevideo' ? (form.barrio || form.city) : form.city;
+      const enabledSdZones = parseEnabledSoyDeliveryZones(settings['shipping_soydelivery_zones']);
+      const sdPlatformEnabled = settings['shipping_soydelivery_enabled'] !== 'false' && !!globalProviders['soydelivery'];
+      const sdPlatformCov = sdPlatformEnabled && isLocationInSoyDeliveryZone(form.department, resolvedCity, enabledSdZones);
+
       uniqueStoreKeys.forEach(storeKey => {
+        const isCollectiblesGroup = storeKey === 'collectibles' || storeKey === 'platform';
+
         if (!updated[storeKey]) {
           const v = vendorsData[storeKey];
-          const isCollectiblesGroup = storeKey === 'collectibles' || storeKey === 'platform';
-          
           let defaultMethod: any = 'dac_home';
-          
+
           if (storeKey === 'international') {
             defaultMethod = 'international_courier_direct';
           } else if (isCollectiblesGroup) {
-            defaultMethod = form.department === 'Montevideo' ? 'pickup' : 'dac_home';
+            defaultMethod = sdPlatformCov ? 'soydelivery' : 'dac_home';
           } else {
-            const settings = v?.shipping_settings || {};
-            if (settings.pickup?.active) {
+            const vendorSettings = v?.shipping_settings || {};
+            if (vendorSettings.pickup?.active) {
               defaultMethod = 'pickup';
-            } else if (settings.dac?.active) {
+            } else if (vendorSettings.dac?.active) {
               defaultMethod = 'dac_home';
-            } else if (settings.ues?.active) {
+            } else if (vendorSettings.ues?.active) {
               defaultMethod = 'ues';
-            } else if (settings.correo_uruguayo?.active) {
+            } else if (vendorSettings.correo_uruguayo?.active) {
               defaultMethod = 'correo_uruguayo';
-            } else if (settings.manual?.active) {
+            } else if (vendorSettings.manual?.active) {
               defaultMethod = 'manual';
             } else if ((v as any)?.has_soydelivery_byoc) {
-              defaultMethod = 'delivery';
+              defaultMethod = 'soydelivery';
             }
           }
 
@@ -1160,12 +1191,20 @@ export default function Checkout() {
             selectedAgency: null
           };
           changed = true;
+        } else if (isCollectiblesGroup && updated[storeKey].method !== 'pickup') {
+          if (sdPlatformCov && updated[storeKey].method !== 'soydelivery') {
+            updated[storeKey] = { method: 'soydelivery', selectedAgency: null };
+            changed = true;
+          } else if (!sdPlatformCov && (updated[storeKey].method === 'soydelivery' || updated[storeKey].method === 'delivery')) {
+            updated[storeKey] = { method: 'dac_home', selectedAgency: updated[storeKey].selectedAgency || null };
+            changed = true;
+          }
         }
       });
 
       return changed ? updated : prev;
     });
-  }, [vendorsData, uniqueStoreKeys, form.department]);
+  }, [vendorsData, uniqueStoreKeys, form.department, form.barrio, form.city, settings, globalProviders]);
 
   // Destination type based on shipping form in Uruguay
   let destinationType = 'no_local_delivery';
@@ -1372,7 +1411,6 @@ export default function Checkout() {
       }
     }
 
-    const isFreeShipping = total >= freeShippingThreshold;
     let active = true;
     const controller = new AbortController();
 
@@ -1410,14 +1448,21 @@ export default function Checkout() {
 
           const method = sel.method;
           const v = vendorsData[storeKey];
+          const isPlatformGroup = storeKey === 'collectibles' || storeKey === 'platform';
           const vendorFreeShippingActive = !!v?.shipping_settings?.free_shipping?.active;
           const vendorMinAmount = Number(v?.shipping_settings?.free_shipping?.min_amount || 0);
           const isVendorFreeShipping = vendorFreeShippingActive && vendorMinAmount > 0 && groupTotal >= vendorMinAmount;
-          const isGroupFreeShipping = isFreeShipping || isVendorFreeShipping;
+          const isGlobalFreeShipping = freeShippingThreshold > 0 && groupTotal >= freeShippingThreshold;
+          const isGroupFreeShipping = isGlobalFreeShipping || isVendorFreeShipping;
 
-          const hasSD = isMontevideo && v && (v as any).has_soydelivery_byoc && globalProviders['soydelivery'] && isSoyDeliveryAvailableForVendor(
+          const sdSellerActive = isPlatformGroup
+            ? (settings['shipping_soydelivery_enabled'] !== 'false')
+            : !!(v && (v as any).has_soydelivery_byoc);
+
+          const hasSD = v && sdSellerActive && globalProviders['soydelivery'] && isSoyDeliveryAvailableForVendor(
             v.default_address, 
-            { department: form.department, city: resolvedCityForShipping }
+            { department: form.department, city: resolvedCityForShipping },
+            { globalEnabled: settings['shipping_soydelivery_enabled'] !== 'false' }
           ).available;
 
           if (method === 'pickup') {
@@ -1434,8 +1479,12 @@ export default function Checkout() {
             const cost = isGroupFreeShipping ? 0 : 180;
             costsByVendor[storeKey] = cost;
             totalCost += cost;
-          } else if (method === 'delivery' && hasSD) {
-            const cost = isGroupFreeShipping ? 0 : calculateShipping(resolvedCityForShipping, form.department, groupTotal, freeShippingThreshold);
+          } else if ((method === 'delivery' || method === 'soydelivery') && hasSD) {
+            const cost = isGroupFreeShipping ? 0 : calculateShipping(resolvedCityForShipping, form.department, groupTotal, freeShippingThreshold, {
+              near: settings['shipping_soydelivery_price_near'] ? Number(settings['shipping_soydelivery_price_near']) : undefined,
+              medium: settings['shipping_soydelivery_price_medium'] ? Number(settings['shipping_soydelivery_price_medium']) : undefined,
+              far: settings['shipping_soydelivery_price_far'] ? Number(settings['shipping_soydelivery_price_far']) : undefined,
+            });
             costsByVendor[storeKey] = cost;
             totalCost += cost;
           } else if (method === 'dac_home' || method === 'dac_agency') {
@@ -1492,7 +1541,7 @@ export default function Checkout() {
 
         if (!active) return;
         setVendorShippingCosts(costsByVendor);
-        setDacShippingCost(isFreeShipping ? 0 : totalCost);
+        setDacShippingCost(totalCost);
         setDetectedKOficina(lastKOficina);
         setDacCalculationStatus('success');
 
@@ -1621,52 +1670,51 @@ export default function Checkout() {
       };
     }
 
-    const isMontevideo = department === 'Montevideo';
     const { hour: curHour, minute: curMin, dayOfWeek } = getUruguayDateTime();
 
-    const hasAnySD = items.some(item => {
-      const storeKey = getStoreKey(item);
-      const v = vendorsData[storeKey];
-      return isMontevideo && v && isSoyDeliveryAvailableForVendor(
-        v.default_address, 
-        { department, city }
-      ).available;
-    });
+    const selectedMethods = uniqueStoreKeys.map(k => subordersShipping[k]?.method).filter(Boolean);
+    const hasSelectedSD = selectedMethods.some(m => m === 'soydelivery' || m === 'delivery');
+    const hasSelectedDac = selectedMethods.some(m => m === 'dac_home' || m === 'dac_agency');
 
-    const allVendorsCoveredBySD = items.every(item => {
+    const hasAnySD = hasSelectedSD && items.some(item => {
       const storeKey = getStoreKey(item);
+      const isPlatformGroup = storeKey === 'collectibles' || storeKey === 'platform';
       const v = vendorsData[storeKey];
-      return isMontevideo && v && isSoyDeliveryAvailableForVendor(
+      const sdSellerActive = isPlatformGroup
+        ? (settings['shipping_soydelivery_enabled'] !== 'false')
+        : !!(v && (v as any).has_soydelivery_byoc);
+      return v && sdSellerActive && globalProviders['soydelivery'] && isSoyDeliveryAvailableForVendor(
         v.default_address, 
-        { department, city }
+        { department, city },
+        { globalEnabled: settings['shipping_soydelivery_enabled'] !== 'false' }
       ).available;
     });
 
     if (hasAnySD) {
-      const providerLabel = allVendorsCoveredBySD ? 'Soy Delivery' : 'Soy Delivery / DAC';
+      const providerLabel = hasSelectedDac ? 'Soy Delivery / DAC' : 'Soy Delivery';
       const cutoffTime = settings['shipping_soydelivery_cutoff_time'] || '15:00';
       const cutoff = parseTimeStr(cutoffTime);
       const isBefore = curHour < cutoff.hour || (curHour === cutoff.hour && curMin < cutoff.minute);
 
       let message = '';
-      if (dayOfWeek >= 1 && dayOfWeek <= 6) {
+      if (dayOfWeek >= 1 && dayOfWeek <= 5) {
         if (isBefore) {
           message = `Recibilo hoy mismo comprando antes de las ${cutoffTime}`;
         } else {
-          message = 'Recibilo mañana mismo en tu domicilio';
+          message = 'Entrega estimada el próximo día hábil por Soy Delivery';
         }
       } else {
-        message = 'Recibilo mañana lunes en tu domicilio';
+        message = 'Entrega estimada el próximo día hábil (lunes) por Soy Delivery';
       }
 
-      if (!allVendorsCoveredBySD) {
-        message += ' (algunos artículos se despacharán por DAC)';
+      if (hasSelectedDac) {
+        message += ' (paquetes DAC se despachan según plazo DAC)';
       }
 
       return {
         providerName: providerLabel,
         message,
-        assignedProvider: 'soy_delivery'
+        assignedProvider: 'soydelivery'
       };
     } else {
       // DAC

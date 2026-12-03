@@ -40,9 +40,10 @@ export function getCartDrawerNativeTotals(
   const hasUYU = items.some(item => item.currency !== 'USD' && item.is_international !== true);
   const hasUSD = items.some(item => item.currency === 'USD' || item.is_international === true);
   const threshold = Number.isFinite(freeShippingThresholdUYU) && freeShippingThresholdUYU > 0
-    ? freeShippingThresholdUYU : 4000;
+    ? freeShippingThresholdUYU : 0;
+  const isFreeShippingActive = threshold > 0;
   const shippingUYU = hasUYU && !hasUSD
-    ? (netUYU >= threshold ? 0 : localShippingEstimateUYU)
+    ? (isFreeShippingActive && netUYU >= threshold ? 0 : localShippingEstimateUYU)
     : null;
 
   return {
@@ -55,7 +56,7 @@ export function getCartDrawerNativeTotals(
     discountUSD,
     shippingUYU,
     estimatedGrandTotalUYU: shippingUYU === null ? null : netUYU + shippingUYU,
-    freeShippingRemainingUYU: Math.max(0, threshold - netUYU),
-    freeShippingProgress: Math.min(100, netUYU / threshold * 100),
+    freeShippingRemainingUYU: isFreeShippingActive ? Math.max(0, threshold - netUYU) : 0,
+    freeShippingProgress: isFreeShippingActive ? Math.min(100, netUYU / threshold * 100) : 0,
   };
 }

@@ -6,6 +6,12 @@ import { verifyOptionalAuth } from "../_shared/auth.ts";
 import { getCorsHeaders, handleOptions } from "../_shared/cors.ts";
 import { syncProductsToCloudflareD1 } from "../_shared/cloudflareCatalogSync.ts";
 import { getGuestTokenSecret, generateOrderAccessToken } from "../_shared/order-token.ts";
+import {
+  isLocationInSoyDeliveryZone as isSoyDeliveryCovered,
+  calculateSoyDeliveryRate,
+  resolveSoyDeliveryCredentials,
+  parseEnabledSoyDeliveryZones,
+} from "../_shared/soydelivery.ts";
 
 const itemSchema = z.object({
   product_id: z.string().uuid().optional(),
@@ -27,7 +33,7 @@ const checkoutSchema = z.object({
   affiliate_code: z.string().trim().min(1).optional(),
   payment_method: z.enum(["dlocalgo", "mercadopago", "paypal", "handy"]),
   currency: z.string().default("UYU"),
-  shipping_method: z.enum(["delivery", "pickup", "dac", "dac_home", "dac_agency", "ues", "correo_uruguayo", "manual", "international_courier_direct"]).default("delivery"),
+  shipping_method: z.enum(["delivery", "soydelivery", "pickup", "dac", "dac_home", "dac_agency", "ues", "correo_uruguayo", "manual", "international_courier_direct"]).default("delivery"),
   shipping_address: z.object({
     first_name: z.string().trim().min(1),
     last_name: z.string().trim().min(1),
@@ -61,7 +67,7 @@ const checkoutSchema = z.object({
   whatsapp_opt_in: z.boolean().optional().default(false),
   logistics_consent: z.boolean().optional().default(false),
   suborders_shipping: z.record(z.object({
-    shipping_method: z.enum(["delivery", "pickup", "dac", "dac_home", "dac_agency", "ues", "correo_uruguayo", "manual", "international_courier_direct"]),
+    shipping_method: z.enum(["delivery", "soydelivery", "pickup", "dac", "dac_home", "dac_agency", "ues", "correo_uruguayo", "manual", "international_courier_direct"]),
     dac_office_id: z.string().uuid().nullable().optional(),
     dac_k_oficina_destino: z.number().int().nullable().optional(),
     dac_office_name: z.string().nullable().optional(),
@@ -343,7 +349,7 @@ Deno.serve(async (req) => {
     }
 
     if (
-      (payload.shipping_method === "delivery" || payload.shipping_method === "dac" || payload.shipping_method === "dac_home") &&
+      (payload.shipping_method === "delivery" || payload.shipping_method === "soydelivery" || payload.shipping_method === "dac" || payload.shipping_method === "dac_home") &&
       (!payload.shipping_address.street || !payload.shipping_address.city || !payload.shipping_address.department)
     ) {
       throw new Error("Completa la direccion de envio antes de continuar.");
@@ -1098,15 +1104,34 @@ function sanitizePayloadForLogging(data: any) {
       ? (payload.shipping_address.barrio || "")
       : (payload.shipping_address.city || "");
 
-    // Fetch free shipping threshold and global SoyDelivery setting from DB
+    // Fetch free shipping threshold and global SoyDelivery settings from DB
     const { data: settingsList } = await supabase
       .from('site_settings')
       .select('key, value')
-      .in('key', ['free_shipping_threshold', 'shipping_soydelivery_enabled']);
+      .in('key', [
+        'free_shipping_enabled',
+        'free_shipping_threshold',
+        'shipping_soydelivery_enabled',
+        'shipping_soydelivery_price_near',
+        'shipping_soydelivery_price_medium',
+        'shipping_soydelivery_price_far',
+        'shipping_soydelivery_zones',
+      ]);
 
     const settingsMap = Object.fromEntries((settingsList || []).map(s => [s.key, s.value]));
-    const freeShippingThreshold = settingsMap['free_shipping_threshold'] ? Number(settingsMap['free_shipping_threshold']) : 4000;
+    const rawFreeThreshold = Number(settingsMap['free_shipping_threshold'] || 0);
+    const isGlobalFreeShippingEnabled =
+      settingsMap['free_shipping_enabled'] !== 'false' &&
+      Number.isFinite(rawFreeThreshold) &&
+      rawFreeThreshold > 0;
+    const freeShippingThreshold = isGlobalFreeShippingEnabled ? rawFreeThreshold : 0;
     const isSoyDeliveryEnabledGlobally = settingsMap['shipping_soydelivery_enabled'] !== 'false';
+    const enabledSoyDeliveryZones = parseEnabledSoyDeliveryZones(settingsMap['shipping_soydelivery_zones']);
+    const sdZonePrices = {
+      near: settingsMap['shipping_soydelivery_price_near'] ? Number(settingsMap['shipping_soydelivery_price_near']) : undefined,
+      medium: settingsMap['shipping_soydelivery_price_medium'] ? Number(settingsMap['shipping_soydelivery_price_medium']) : undefined,
+      far: settingsMap['shipping_soydelivery_price_far'] ? Number(settingsMap['shipping_soydelivery_price_far']) : undefined,
+    };
 
     // Fetch global active status of shipping providers
     const { data: globalProvidersList } = await supabase
@@ -1233,7 +1258,7 @@ function sanitizePayloadForLogging(data: any) {
       } else if (vendorId === null) {
         vendorAddress = {
           department: "Montevideo",
-          city: "Montevideo",
+          city: "Cordón",
           address: "Vázquez 1418"
         };
       } else {
@@ -1291,14 +1316,36 @@ function sanitizePayloadForLogging(data: any) {
         }
       }
 
-      // Check coverage
-      const isClientMontevideo = payload.shipping_address.department === "Montevideo";
-      const isClientCovered = isClientMontevideo && isLocationInSoyDeliveryZone(payload.shipping_address.department, shippingCity);
-      const isVendorCovered = vendorAddress ? isLocationInSoyDeliveryZone(vendorAddress.department, vendorAddress.city) : false;
-      const isSoyDeliveryAvailable = isSoyDeliveryEnabledGlobally && 
-        isClientCovered && 
-        isVendorCovered && 
-        (vendorId === null || shippingSettings.soydelivery?.active === true);
+      // Check coverage & eligibility (SD-002, SD-005, SD-006)
+      const isClientCovered = isSoyDeliveryCovered(payload.shipping_address.department, shippingCity, enabledSoyDeliveryZones);
+      const isVendorCovered = vendorAddress ? isSoyDeliveryCovered(vendorAddress.department, vendorAddress.city, enabledSoyDeliveryZones) : false;
+
+      let hasSoyDeliverySellerEligibility = false;
+      if (vendorId === null) {
+        const platformCreds = await resolveSoyDeliveryCredentials(supabase, null, supabaseServiceKey);
+        hasSoyDeliverySellerEligibility = platformCreds.ok;
+      } else {
+        const { data: sdConn } = await supabase
+          .from('vendor_shipping_connections')
+          .select('id, connection_status, enabled, credentials_encrypted')
+          .eq('vendor_id', vendorId)
+          .eq('provider', 'soydelivery')
+          .maybeSingle();
+        hasSoyDeliverySellerEligibility = !!(
+          sdConn &&
+          sdConn.connection_status === 'connected' &&
+          sdConn.enabled &&
+          sdConn.credentials_encrypted
+        );
+      }
+
+      const isSoyDeliveryGlobalProviderActive = globalProvidersMap['soydelivery'] !== false;
+      const isSoyDeliveryAvailable =
+        isSoyDeliveryEnabledGlobally &&
+        isSoyDeliveryGlobalProviderActive &&
+        isClientCovered &&
+        isVendorCovered &&
+        hasSoyDeliverySellerEligibility;
 
       // Resolve shipping selection for this suborder
       const suborderKey = groupKey || 'collectibles';
@@ -1324,6 +1371,10 @@ function sanitizePayloadForLogging(data: any) {
         if (vendorId !== null && shippingSettings.dac?.active !== true) {
           throw new Error(`El método de envío 'dac' no está disponible para el vendedor ${vendorName}.`);
         }
+      } else if (selectedMethod === "soydelivery") {
+        if (!isSoyDeliveryAvailable) {
+          throw new Error(`SoyDelivery no está disponible para la dirección seleccionada o el vendedor ${vendorName}. Selecciona otro método de envío.`);
+        }
       } else if (selectedMethod === "ues") {
         if (vendorId !== null && shippingSettings.ues?.active !== true) {
           throw new Error(`El método de envío 'ues' no está disponible para el vendedor ${vendorName}.`);
@@ -1344,21 +1395,36 @@ function sanitizePayloadForLogging(data: any) {
       const vendorFreeShippingActive = shippingSettings?.free_shipping?.active === true;
       const vendorMinAmount = Number(shippingSettings?.free_shipping?.min_amount || 0);
       const isVendorFreeShipping = vendorFreeShippingActive && vendorMinAmount > 0 && groupSubtotal >= vendorMinAmount;
-      const isGroupFreeShipping = (groupSubtotal >= freeShippingThreshold) || isVendorFreeShipping;
+      const isGlobalFreeShipping = freeShippingThreshold > 0 && groupSubtotal >= freeShippingThreshold;
+      const isGroupFreeShipping = isGlobalFreeShipping || isVendorFreeShipping;
 
       if (selectedMethod === "pickup") {
         shippingProvider = "pickup";
         groupShippingCost = 0;
-      } else if ((selectedMethod === "delivery" || selectedMethod === "dac" || selectedMethod === "dac_home" || selectedMethod === "dac_agency") && isSoyDeliveryAvailable && selectedMethod === "delivery") {
+      } else if (
+        selectedMethod === "soydelivery" ||
+        (selectedMethod === "delivery" && isSoyDeliveryAvailable) ||
+        (vendorId === null && isSoyDeliveryAvailable && (selectedMethod === "dac_home" || selectedMethod === "dac"))
+      ) {
+        if (selectedMethod === "soydelivery" && !isSoyDeliveryAvailable) {
+          throw new Error(`SoyDelivery no está disponible para la dirección seleccionada o el vendedor ${vendorName}. Selecciona otro método de envío.`);
+        }
         shippingProvider = "soydelivery";
-        groupShippingCost = isGroupFreeShipping ? 0 : calculateShipping(shippingCity, "Montevideo", groupSubtotal, freeShippingThreshold);
+        const sdRate = calculateSoyDeliveryRate(
+          shippingCity,
+          payload.shipping_address.department || "Montevideo",
+          groupSubtotal,
+          freeShippingThreshold,
+          sdZonePrices
+        );
+        groupShippingCost = isGroupFreeShipping ? 0 : sdRate.cost;
       } else {
         const isDacActive = shippingSettings.dac?.active && globalProvidersMap['dac'] === true;
         const isUesActive = shippingSettings.ues?.active && globalProvidersMap['ues'] === true;
         const isCorreoActive = shippingSettings.correo_uruguayo?.active === true;
         const isManualActive = shippingSettings.manual?.active === true;
 
-        if (selectedMethod === "dac_home" || selectedMethod === "dac_agency" || selectedMethod === "dac") {
+        if (selectedMethod === "dac_home" || selectedMethod === "dac_agency" || selectedMethod === "dac" || (vendorId === null && selectedMethod === "delivery")) {
           if (vendorId !== null && !isDacActive) {
             throw new Error(`DAC no está disponible para el vendedor ${vendorName}.`);
           }
@@ -1396,7 +1462,11 @@ function sanitizePayloadForLogging(data: any) {
             
             groupShippingCost = dacCostResult.cost;
           }
-        } else if (selectedMethod === "ues") {
+        } else if (selectedMethod === "soydelivery") {
+        if (!isSoyDeliveryAvailable) {
+          throw new Error(`SoyDelivery no está disponible para la dirección seleccionada o el vendedor ${vendorName}. Selecciona otro método de envío.`);
+        }
+      } else if (selectedMethod === "ues") {
           if (vendorId !== null && !isUesActive) {
             throw new Error(`UES no está disponible para el vendedor ${vendorName}.`);
           }
@@ -2083,6 +2153,26 @@ function sanitizePayloadForLogging(data: any) {
         status: 200,
         headers: { ...getCorsHeaders(req), "Content-Type": "application/json" },
       });
+    }
+
+    // Persist resolved carrier/routing metadata on order_suborders when RPC omits logistics v2 columns
+    if (orderResult?.order_id && subordersList.length > 0) {
+      for (const sub of subordersList) {
+        let q = supabase
+          .from("order_suborders")
+          .update({
+            shipping_provider: sub.shipping_provider,
+            shipping_mode: sub.shipping_mode,
+            pickup_type: sub.pickup_type,
+            agency_id: sub.agency_id,
+            agency_name: sub.agency_name,
+            dispatch_address_id: sub.dispatch_address_id,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("parent_order_id", orderResult.order_id);
+        q = sub.vendor_id === null ? q.is("vendor_id", null) : q.eq("vendor_id", sub.vendor_id);
+        await q;
+      }
     }
 
     // Link international capital reservation if provided

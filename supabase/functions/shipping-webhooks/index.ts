@@ -47,8 +47,16 @@ serve(async (req) => {
       throw new Error(`Shipment not found for tracking: ${tracking_code} / shipment_id: ${shipment_id}`);
     }
 
-    // Check webhook secret if configured
+    // Check webhook secret (fail closed if ENFORCE_SHIPPING_WEBHOOK_SECRET=true or if secret is configured)
     const courierSecret = Deno.env.get("COURIER_WEBHOOK_SECRET") || Deno.env.get("SHIPPING_WEBHOOK_SECRET");
+    const enforceSecret = Deno.env.get("ENFORCE_SHIPPING_WEBHOOK_SECRET") === "true";
+    if (enforceSecret && !courierSecret) {
+      console.error("[Shipping Webhook] Missing required webhook secret configuration.");
+      return new Response(JSON.stringify({ success: false, error: "Webhook secret not configured" }), {
+        status: 503,
+        headers: { ...corsHeaders, "Content-Type": "application/json" }
+      });
+    }
     if (courierSecret) {
       const headerSecret = req.headers.get("x-shipping-secret") || req.headers.get("x-webhook-secret") || req.headers.get("Authorization")?.replace("Bearer ", "") || "";
       const urlSecret = new URL(req.url).searchParams.get("secret") || "";
@@ -82,6 +90,14 @@ serve(async (req) => {
     if (terminalStates.includes(shipment.shipping_status) && !terminalStates.includes(mappedStatus)) {
       console.warn(`[Shipping Webhook] Ignoring regressive state transition from ${shipment.shipping_status} to ${mappedStatus} for shipment ${shipment.id}`);
       return new Response(JSON.stringify({ success: true, message: "Ignored regressive transition" }), {
+        status: 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" }
+      });
+    }
+
+    // Replay / idempotency guard: ignore duplicate webhook for identical status
+    if (shipment.shipping_status === mappedStatus) {
+      return new Response(JSON.stringify({ success: true, message: "Duplicate event ignored (idempotent)" }), {
         status: 200,
         headers: { ...corsHeaders, "Content-Type": "application/json" }
       });
