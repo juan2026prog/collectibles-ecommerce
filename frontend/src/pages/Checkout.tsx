@@ -1165,15 +1165,17 @@ export default function Checkout() {
           const v = vendorsData[storeKey];
           let defaultMethod: any = 'dac_home';
 
+          const pickupConfigured = !!(v?.shipping_settings?.pickup?.address?.trim() || v?.default_address?.address?.trim());
+          const canDefaultToPickup = form.country === 'Uruguay' && pickupConfigured && (isCollectiblesGroup || !!v?.shipping_settings?.pickup?.active);
           if (storeKey === 'international') {
             defaultMethod = 'international_courier_direct';
+          } else if (canDefaultToPickup) {
+            defaultMethod = 'pickup';
           } else if (isCollectiblesGroup) {
             defaultMethod = sdPlatformCov ? 'soydelivery' : 'dac_home';
           } else {
             const vendorSettings = v?.shipping_settings || {};
-            if (vendorSettings.pickup?.active) {
-              defaultMethod = 'pickup';
-            } else if (vendorSettings.dac?.active) {
+            if (vendorSettings.dac?.active) {
               defaultMethod = 'dac_home';
             } else if (vendorSettings.ues?.active) {
               defaultMethod = 'ues';
