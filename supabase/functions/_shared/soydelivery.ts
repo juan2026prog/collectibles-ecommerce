@@ -81,15 +81,20 @@ const COVERED_CANELONES = new Set([
   "ciudad de canelones", "canelones"
 ]);
 
+const COVERED_MONTEVIDEO = new Set(
+  [...FLEX_NEAR, ...FLEX_MEDIUM].filter((loc) => !COVERED_CANELONES.has(loc))
+);
+
 /**
- * SD-006: Unified geographic coverage check (normalized, accent-insensitive)
+ * SD-006: Unified geographic coverage check (normalized, accent-insensitive).
+ * Never treats an entire department as covered; validates enabled localities only.
  */
 export function isLocationInSoyDeliveryZone(department?: string | null, city?: string | null): boolean {
   if (!department || !city) return false;
   const normDept = normalizeLocationString(department);
   const normCity = normalizeLocationString(city);
 
-  if (normDept === "montevideo") return normCity.length > 0;
+  if (normDept === "montevideo") return COVERED_MONTEVIDEO.has(normCity);
   if (normDept === "san jose") return normCity === "ciudad del plata";
   if (normDept === "canelones") return COVERED_CANELONES.has(normCity);
 

@@ -4,6 +4,7 @@ import {
   isLocationInSoyDeliveryZone,
   isSoyDeliveryAvailableForVendor,
   normalizeLocationString,
+  resolveCollectiblesNationalCarrier,
 } from '../utils/uruguayLocations';
 import { getNextDispatchDate } from '../lib/dispatchCalculator';
 import { INITIAL_DEFAULT_MARKETS } from '../lib/marketEngine/marketEngine';
@@ -129,6 +130,70 @@ describe('SoyDelivery Integral Certification Suite (SD-001 to SD-013)', () => {
         expect(m?.market_status).not.toBe('LIVE');
         expect(m?.checkout_enabled).toBe(false);
       }
+    });
+  });
+
+  describe('Enrutamiento Flex Nacional — Cobertura por Localidad y Fallback Automático a DAC', () => {
+    it('does NOT treat entire departments as covered (rejects unlisted localities even inside Montevideo)', () => {
+      expect(isLocationInSoyDeliveryZone('Montevideo', 'Pocitos')).toBe(true);
+      expect(isLocationInSoyDeliveryZone('Montevideo', 'Localidad Inexistente')).toBe(false);
+      expect(isLocationInSoyDeliveryZone('Montevideo', '')).toBe(false);
+      expect(isLocationInSoyDeliveryZone('Canelones', 'Ciudad de la Costa')).toBe(true);
+      expect(isLocationInSoyDeliveryZone('Canelones', 'Atlántida')).toBe(false);
+      expect(isLocationInSoyDeliveryZone('San José', 'Ciudad del Plata')).toBe(true);
+      expect(isLocationInSoyDeliveryZone('San José', 'Libertad')).toBe(false);
+    });
+
+    it('assigns SoyDelivery exclusively (suppressing DAC) for Collectibles own products inside coverage', () => {
+      const route = resolveCollectiblesNationalCarrier({
+        isPlatform: true,
+        isSoyDeliveryEnabled: true,
+        isSoyDeliveryCovered: true,
+        isDacEnabled: true,
+      });
+      expect(route.provider).toBe('soydelivery');
+      expect(route.suppressDacInCheckout).toBe(true);
+    });
+
+    it('falls back to DAC automatically when outside SoyDelivery coverage or when SoyDelivery is disabled', () => {
+      const outOfCoverage = resolveCollectiblesNationalCarrier({
+        isPlatform: true,
+        isSoyDeliveryEnabled: true,
+        isSoyDeliveryCovered: false,
+        isDacEnabled: true,
+      });
+      expect(outOfCoverage.provider).toBe('dac');
+      expect(outOfCoverage.suppressDacInCheckout).toBe(false);
+
+      const disabledSD = resolveCollectiblesNationalCarrier({
+        isPlatform: true,
+        isSoyDeliveryEnabled: false,
+        isSoyDeliveryCovered: true,
+        isDacEnabled: true,
+      });
+      expect(disabledSD.provider).toBe('dac');
+      expect(disabledSD.suppressDacInCheckout).toBe(false);
+    });
+
+    it('keeps pickup independent and preserves third-party BYOC vendor routing', () => {
+      const pickupInside = resolveCollectiblesNationalCarrier({
+        isPlatform: true,
+        isSoyDeliveryEnabled: true,
+        isSoyDeliveryCovered: true,
+        isDacEnabled: true,
+        requestedMethod: 'pickup',
+      });
+      expect(pickupInside.provider).toBe('pickup');
+
+      const byocVendor = resolveCollectiblesNationalCarrier({
+        isPlatform: false,
+        isSoyDeliveryEnabled: true,
+        isSoyDeliveryCovered: true,
+        isDacEnabled: true,
+        requestedMethod: 'dac_home',
+      });
+      expect(byocVendor.provider).toBe('dac');
+      expect(byocVendor.suppressDacInCheckout).toBe(false);
     });
   });
 });

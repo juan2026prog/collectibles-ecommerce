@@ -9,7 +9,7 @@ import { useSiteSettings } from '../hooks/useSiteSettings';
 import { analytics } from '../lib/analytics';
 import AddressAutocomplete from '../components/AddressAutocomplete';
 import { createCheckoutOrder, getPublicPaymentProviders, startCheckoutPayment, recoverMercadoPagoCheckout, abandonUnpaidCheckoutSession, type PublicPaymentProvider } from '../lib/payments';
-import { URUGUAY_LOCATIONS, DEPARTAMENTOS, calculateShipping, isLocationInSoyDeliveryZone, isSoyDeliveryAvailableForVendor } from '../utils/uruguayLocations';
+import { URUGUAY_LOCATIONS, DEPARTAMENTOS, calculateShipping, isLocationInSoyDeliveryZone, isSoyDeliveryAvailableForVendor, resolveCollectiblesNationalCarrier } from '../utils/uruguayLocations';
 import { getProductImage, resolveImage } from '../lib/imageUtils';
 import { usePromotions, evaluateItemDiscount, evaluateItemDiscountDetailed } from '../hooks/usePromotions';
 import { getProductPaymentRestrictions } from '../hooks/useData';
@@ -788,24 +788,37 @@ export default function Checkout() {
       });
     }
 
-    // 2. SoyDelivery (Modalidad A: Collectibles Platform | Modalidad B: Strict Vendor BYOC)
+    // 2. SoyDelivery (Modalidad A: Collectibles Flex | Modalidad B: Strict Vendor BYOC)
     const sdActive = isPlatform
       ? (settings['shipping_soydelivery_enabled'] !== 'false')
       : !!(v as any)?.has_soydelivery_byoc;
     const sdGlobalActive = !!globalProviders['soydelivery'];
+    const dacActive = isPlatform ? true : !!s.dac?.active;
+    const dacGlobalActive = !!globalProviders['dac'];
+
+    const sdCov = (sdActive && sdGlobalActive)
+      ? isSoyDeliveryAvailableForVendor(
+          defaultAddr,
+          { department: form.department, city: resolvedCityForShipping },
+          { globalEnabled: settings['shipping_soydelivery_enabled'] !== 'false' }
+        )
+      : { available: false, reason: 'El vendedor no tiene configurada una cuenta activa de SoyDelivery / Flex.' };
+
+    const nationalRouting = resolveCollectiblesNationalCarrier({
+      isPlatform,
+      isSoyDeliveryEnabled: sdActive && sdGlobalActive,
+      isSoyDeliveryCovered: sdCov.available,
+      isDacEnabled: dacActive && dacGlobalActive,
+    });
+
     if (sdActive && sdGlobalActive) {
-      const cov = isSoyDeliveryAvailableForVendor(
-        defaultAddr,
-        { department: form.department, city: resolvedCityForShipping },
-        { globalEnabled: settings['shipping_soydelivery_enabled'] !== 'false' }
-      );
-      if (!cov.available) {
+      if (!sdCov.available) {
         options.push({
           id: 'soydelivery',
           name: 'Soy Delivery / Flex',
           available: false,
-          reason: cov.reason || 'SoyDelivery no disponible para esta dirección.',
-          show: true
+          reason: sdCov.reason || 'SoyDelivery no disponible para esta dirección.',
+          show: !isPlatform, // For Collectibles own products, fall back cleanly to DAC when outside SoyDelivery coverage
         });
       } else {
         options.push({
@@ -830,10 +843,8 @@ export default function Checkout() {
       });
     }
 
-    // 3. DAC
-    const dacActive = isPlatform ? true : !!s.dac?.active;
-    const dacGlobalActive = !!globalProviders['dac'];
-    if (dacActive && dacGlobalActive) {
+    // 3. DAC (suppressed for Collectibles own products when Flex/SoyDelivery handles the address)
+    if (dacActive && dacGlobalActive && !nationalRouting.suppressDacInCheckout) {
       const isDacCalculable = form.department && (isMontevideo ? form.barrio !== '' : !!form.city);
       
       // DAC Home option
@@ -1036,7 +1047,7 @@ export default function Checkout() {
             promotions_opt_in: false,
             default_address: {
               department: 'Montevideo',
-              city: 'Montevideo',
+              city: 'Cordón',
               address: 'Vázquez 1418'
             }
           };
@@ -1141,28 +1152,32 @@ export default function Checkout() {
       const updated = { ...prev };
       let changed = false;
 
+      const resolvedCity = form.department === 'Montevideo' ? (form.barrio || form.city) : form.city;
+      const sdPlatformEnabled = settings['shipping_soydelivery_enabled'] !== 'false' && !!globalProviders['soydelivery'];
+      const sdPlatformCov = sdPlatformEnabled && isLocationInSoyDeliveryZone(form.department, resolvedCity);
+
       uniqueStoreKeys.forEach(storeKey => {
+        const isCollectiblesGroup = storeKey === 'collectibles' || storeKey === 'platform';
+
         if (!updated[storeKey]) {
           const v = vendorsData[storeKey];
-          const isCollectiblesGroup = storeKey === 'collectibles' || storeKey === 'platform';
-          
           let defaultMethod: any = 'dac_home';
-          
+
           if (storeKey === 'international') {
             defaultMethod = 'international_courier_direct';
           } else if (isCollectiblesGroup) {
-            defaultMethod = form.department === 'Montevideo' ? 'pickup' : 'dac_home';
+            defaultMethod = sdPlatformCov ? 'soydelivery' : 'dac_home';
           } else {
-            const settings = v?.shipping_settings || {};
-            if (settings.pickup?.active) {
+            const vendorSettings = v?.shipping_settings || {};
+            if (vendorSettings.pickup?.active) {
               defaultMethod = 'pickup';
-            } else if (settings.dac?.active) {
+            } else if (vendorSettings.dac?.active) {
               defaultMethod = 'dac_home';
-            } else if (settings.ues?.active) {
+            } else if (vendorSettings.ues?.active) {
               defaultMethod = 'ues';
-            } else if (settings.correo_uruguayo?.active) {
+            } else if (vendorSettings.correo_uruguayo?.active) {
               defaultMethod = 'correo_uruguayo';
-            } else if (settings.manual?.active) {
+            } else if (vendorSettings.manual?.active) {
               defaultMethod = 'manual';
             } else if ((v as any)?.has_soydelivery_byoc) {
               defaultMethod = 'soydelivery';
@@ -1174,12 +1189,20 @@ export default function Checkout() {
             selectedAgency: null
           };
           changed = true;
+        } else if (isCollectiblesGroup && updated[storeKey].method !== 'pickup') {
+          if (sdPlatformCov && updated[storeKey].method !== 'soydelivery') {
+            updated[storeKey] = { method: 'soydelivery', selectedAgency: null };
+            changed = true;
+          } else if (!sdPlatformCov && (updated[storeKey].method === 'soydelivery' || updated[storeKey].method === 'delivery')) {
+            updated[storeKey] = { method: 'dac_home', selectedAgency: updated[storeKey].selectedAgency || null };
+            changed = true;
+          }
         }
       });
 
       return changed ? updated : prev;
     });
-  }, [vendorsData, uniqueStoreKeys, form.department]);
+  }, [vendorsData, uniqueStoreKeys, form.department, form.barrio, form.city, settings, globalProviders]);
 
   // Destination type based on shipping form in Uruguay
   let destinationType = 'no_local_delivery';

@@ -103,40 +103,69 @@ export function normalizeLocationString(str: string): string {
 }
 
 /**
- * TODO: Migrate this geographic coverage checker to use a database table (e.g. `shipping_zones`)
- * configured by the Administrator, rather than hardcoding constants.
- * 
- * Checks if a given Uruguayan department and city are covered by the SoyDelivery/Flex delivery zone.
- * Covered areas:
- * - Montevideo (all cities/neighborhoods)
- * - San José (Ciudad del Plata only)
- * - Canelones (specific metropolitan cities)
+ * Checks if a given Uruguayan department and locality/barrio are covered by SoyDelivery/Flex.
+ * Never treats an entire department as a blanket coverage zone; validates enabled localities only.
  */
+const COVERED_MONTEVIDEO = new Set(
+  (URUGUAY_LOCATIONS["Montevideo"] || []).map(loc => normalizeLocationString(loc))
+);
+
+const COVERED_CANELONES = new Set([
+  'ciudad de la costa', 'colinas de carrasco', 'el pinar', 'lagomar', 'lomas de solymar',
+  'parque carrasco', 'paso de carrasco', 'shangrila', 'solymar',
+  'la paz', 'las piedras', 'progreso', 'barros blancos', 'joaquin suarez', 'pando', 'toledo',
+  'ciudad de canelones', 'canelones'
+]);
+
 export function isLocationInSoyDeliveryZone(department?: string | null, city?: string | null): boolean {
   if (!department || !city) return false;
-  
+
   const normDept = normalizeLocationString(department);
   const normCity = normalizeLocationString(city);
-  
+
   if (normDept === 'montevideo') {
-    return true;
+    return COVERED_MONTEVIDEO.has(normCity);
   }
-  
+
   if (normDept === 'san jose') {
     return normCity === 'ciudad del plata';
   }
-  
+
   if (normDept === 'canelones') {
-    const coveredCanelones = [
-      'ciudad de la costa', 'colinas de carrasco', 'el pinar', 'lagomar', 'lomas de solymar',
-      'parque carrasco', 'paso de carrasco', 'shangrila', 'solymar',
-      'la paz', 'las piedras', 'progreso', 'barros blancos', 'joaquin suarez', 'pando', 'toledo',
-      'ciudad de canelones', 'canelones'
-    ];
-    return coveredCanelones.includes(normCity);
+    return COVERED_CANELONES.has(normCity);
   }
-  
+
   return false;
+}
+
+export interface NationalRoutingInput {
+  isPlatform: boolean;
+  isSoyDeliveryEnabled: boolean;
+  isSoyDeliveryCovered: boolean;
+  isDacEnabled: boolean;
+  requestedMethod?: string;
+}
+
+export function resolveCollectiblesNationalCarrier(input: NationalRoutingInput): {
+  provider: 'pickup' | 'soydelivery' | 'dac' | 'none';
+  suppressDacInCheckout: boolean;
+} {
+  if (input.requestedMethod === 'pickup') {
+    return { provider: 'pickup', suppressDacInCheckout: input.isPlatform && input.isSoyDeliveryEnabled && input.isSoyDeliveryCovered };
+  }
+  if (input.isPlatform) {
+    if (input.isSoyDeliveryEnabled && input.isSoyDeliveryCovered) {
+      return { provider: 'soydelivery', suppressDacInCheckout: true };
+    }
+    if (input.isDacEnabled) {
+      return { provider: 'dac', suppressDacInCheckout: false };
+    }
+    return { provider: 'none', suppressDacInCheckout: false };
+  }
+  return {
+    provider: input.requestedMethod === 'soydelivery' && input.isSoyDeliveryEnabled && input.isSoyDeliveryCovered ? 'soydelivery' : (input.isDacEnabled ? 'dac' : 'none'),
+    suppressDacInCheckout: false,
+  };
 }
 
 export interface LocationAddress {

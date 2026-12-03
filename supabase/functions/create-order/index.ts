@@ -1255,7 +1255,7 @@ function sanitizePayloadForLogging(data: any) {
       } else if (vendorId === null) {
         vendorAddress = {
           department: "Montevideo",
-          city: "Montevideo",
+          city: "Cordón",
           address: "Vázquez 1418"
         };
       } else {
@@ -1398,7 +1398,11 @@ function sanitizePayloadForLogging(data: any) {
       if (selectedMethod === "pickup") {
         shippingProvider = "pickup";
         groupShippingCost = 0;
-      } else if (selectedMethod === "soydelivery" || (selectedMethod === "delivery" && isSoyDeliveryAvailable)) {
+      } else if (
+        selectedMethod === "soydelivery" ||
+        (selectedMethod === "delivery" && isSoyDeliveryAvailable) ||
+        (vendorId === null && isSoyDeliveryAvailable && (selectedMethod === "dac_home" || selectedMethod === "dac"))
+      ) {
         if (selectedMethod === "soydelivery" && !isSoyDeliveryAvailable) {
           throw new Error(`SoyDelivery no está disponible para la dirección seleccionada o el vendedor ${vendorName}. Selecciona otro método de envío.`);
         }
@@ -1417,7 +1421,7 @@ function sanitizePayloadForLogging(data: any) {
         const isCorreoActive = shippingSettings.correo_uruguayo?.active === true;
         const isManualActive = shippingSettings.manual?.active === true;
 
-        if (selectedMethod === "dac_home" || selectedMethod === "dac_agency" || selectedMethod === "dac") {
+        if (selectedMethod === "dac_home" || selectedMethod === "dac_agency" || selectedMethod === "dac" || (vendorId === null && selectedMethod === "delivery")) {
           if (vendorId !== null && !isDacActive) {
             throw new Error(`DAC no está disponible para el vendedor ${vendorName}.`);
           }
