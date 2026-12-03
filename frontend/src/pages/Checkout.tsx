@@ -805,7 +805,11 @@ export default function Checkout() {
           id: 'soydelivery',
           name: 'Soy Delivery',
           available: true,
-          cost: isFreeForThisGroup ? 0 : calculateShipping(resolvedCityForShipping, form.department, groupTotal, freeShippingThreshold),
+          cost: isFreeForThisGroup ? 0 : calculateShipping(resolvedCityForShipping, form.department, groupTotal, freeShippingThreshold, {
+            near: settings['shipping_soydelivery_price_near'] ? Number(settings['shipping_soydelivery_price_near']) : undefined,
+            medium: settings['shipping_soydelivery_price_medium'] ? Number(settings['shipping_soydelivery_price_medium']) : undefined,
+            far: settings['shipping_soydelivery_price_far'] ? Number(settings['shipping_soydelivery_price_far']) : undefined,
+          }),
           show: true
         });
       }
@@ -1443,7 +1447,11 @@ export default function Checkout() {
             costsByVendor[storeKey] = cost;
             totalCost += cost;
           } else if ((method === 'delivery' || method === 'soydelivery') && hasSD) {
-            const cost = isGroupFreeShipping ? 0 : calculateShipping(resolvedCityForShipping, form.department, groupTotal, freeShippingThreshold);
+            const cost = isGroupFreeShipping ? 0 : calculateShipping(resolvedCityForShipping, form.department, groupTotal, freeShippingThreshold, {
+              near: settings['shipping_soydelivery_price_near'] ? Number(settings['shipping_soydelivery_price_near']) : undefined,
+              medium: settings['shipping_soydelivery_price_medium'] ? Number(settings['shipping_soydelivery_price_medium']) : undefined,
+              far: settings['shipping_soydelivery_price_far'] ? Number(settings['shipping_soydelivery_price_far']) : undefined,
+            });
             costsByVendor[storeKey] = cost;
             totalCost += cost;
           } else if (method === 'dac_home' || method === 'dac_agency') {

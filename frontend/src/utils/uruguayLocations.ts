@@ -41,8 +41,14 @@ export const URUGUAY_LOCATIONS: Record<string, string[]> = {
 
 export const DEPARTAMENTOS = Object.keys(URUGUAY_LOCATIONS).sort();
 
-export function calculateShipping(city: string, department: string, total: number, freeShippingThreshold = 4000): number {
-  if (!city || !department) return 350; // default unknown
+export function calculateShipping(
+  city: string,
+  department: string,
+  total: number,
+  freeShippingThreshold = 4000,
+  zonePrices?: { near?: number; medium?: number; far?: number; fallback?: number }
+): number {
+  if (!city || !department) return zonePrices?.fallback ?? 350; // default unknown
 
   const normDept = normalizeLocationString(department);
   const normCity = normalizeLocationString(city);
@@ -67,17 +73,17 @@ export function calculateShipping(city: string, department: string, total: numbe
     'ciudad de canelones','canelones','ciudad del plata'
   ];
 
-  let price = 350; // base (interior)
+  let price = zonePrices?.fallback ?? 350; // base (interior)
 
   if (flexNear.includes(normCity)) {
-    price = 169;
+    price = zonePrices?.near ?? 169;
   } else if (flexMedium.includes(normCity)) {
-    price = 200;
+    price = zonePrices?.medium ?? 200;
   } else if (flexFar.includes(normCity)) {
-    price = 290;
+    price = zonePrices?.far ?? 290;
   } else if (normDept === 'montevideo') {
     // If it's in Montevideo but somehow not in the list, fallback to medium
-    price = 200;
+    price = zonePrices?.medium ?? 200;
   }
 
   // Free shipping logic

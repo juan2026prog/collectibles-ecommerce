@@ -1103,15 +1103,26 @@ function sanitizePayloadForLogging(data: any) {
       ? (payload.shipping_address.barrio || "")
       : (payload.shipping_address.city || "");
 
-    // Fetch free shipping threshold and global SoyDelivery setting from DB
+    // Fetch free shipping threshold and global SoyDelivery settings from DB
     const { data: settingsList } = await supabase
       .from('site_settings')
       .select('key, value')
-      .in('key', ['free_shipping_threshold', 'shipping_soydelivery_enabled']);
+      .in('key', [
+        'free_shipping_threshold',
+        'shipping_soydelivery_enabled',
+        'shipping_soydelivery_price_near',
+        'shipping_soydelivery_price_medium',
+        'shipping_soydelivery_price_far',
+      ]);
 
     const settingsMap = Object.fromEntries((settingsList || []).map(s => [s.key, s.value]));
     const freeShippingThreshold = settingsMap['free_shipping_threshold'] ? Number(settingsMap['free_shipping_threshold']) : 4000;
     const isSoyDeliveryEnabledGlobally = settingsMap['shipping_soydelivery_enabled'] !== 'false';
+    const sdZonePrices = {
+      near: settingsMap['shipping_soydelivery_price_near'] ? Number(settingsMap['shipping_soydelivery_price_near']) : undefined,
+      medium: settingsMap['shipping_soydelivery_price_medium'] ? Number(settingsMap['shipping_soydelivery_price_medium']) : undefined,
+      far: settingsMap['shipping_soydelivery_price_far'] ? Number(settingsMap['shipping_soydelivery_price_far']) : undefined,
+    };
 
     // Fetch global active status of shipping providers
     const { data: globalProvidersList } = await supabase
@@ -1389,7 +1400,8 @@ function sanitizePayloadForLogging(data: any) {
           shippingCity,
           payload.shipping_address.department || "Montevideo",
           groupSubtotal,
-          freeShippingThreshold
+          freeShippingThreshold,
+          sdZonePrices
         );
         groupShippingCost = isGroupFreeShipping ? 0 : sdRate.cost;
       } else {

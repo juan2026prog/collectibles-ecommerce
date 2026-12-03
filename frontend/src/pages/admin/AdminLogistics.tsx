@@ -441,6 +441,11 @@ Intentos Cola: ${qItem?.attempts || 0}
         if (map['shipping_soydelivery_enabled'] === 'false') setFlexActive(false);
         if (map['shipping_soydelivery_cutoff_time']) setWeekdayCutoff(map['shipping_soydelivery_cutoff_time']);
         if (map['shipping_dac_cutoff_time']) setDacCutoff(map['shipping_dac_cutoff_time']);
+        setZonesData(prev => ({
+          near: { ...prev.near, price: map['shipping_soydelivery_price_near'] ? Number(map['shipping_soydelivery_price_near']) : prev.near.price },
+          medium: { ...prev.medium, price: map['shipping_soydelivery_price_medium'] ? Number(map['shipping_soydelivery_price_medium']) : prev.medium.price },
+          far: { ...prev.far, price: map['shipping_soydelivery_price_far'] ? Number(map['shipping_soydelivery_price_far']) : prev.far.price },
+        }));
       }
 
       // Load DAC settings
@@ -737,11 +742,17 @@ Intentos Cola: ${qItem?.attempts || 0}
         'shipping_soydelivery_negocio_clave',
         'shipping_soydelivery_sandbox',
         'shipping_soydelivery_cutoff_time',
+        'shipping_soydelivery_price_near',
+        'shipping_soydelivery_price_medium',
+        'shipping_soydelivery_price_far',
         'shipping_dac_cutoff_time'
       ];
       
       settings['shipping_soydelivery_enabled'] = flexActive ? 'true' : 'false';
       settings['shipping_soydelivery_cutoff_time'] = weekdayCutoff;
+      settings['shipping_soydelivery_price_near'] = String(zonesData.near.price);
+      settings['shipping_soydelivery_price_medium'] = String(zonesData.medium.price);
+      settings['shipping_soydelivery_price_far'] = String(zonesData.far.price);
       settings['shipping_dac_cutoff_time'] = dacCutoff;
 
       const SECRET_KEYS = new Set([
