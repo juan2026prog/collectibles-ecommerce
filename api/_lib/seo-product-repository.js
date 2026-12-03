@@ -6,6 +6,9 @@ export const isUuid = value => typeof value === 'string'
 const PRODUCT_FIELDS = 'id,title,slug,description,short_description,base_price,compare_at_price,is_active,status,category_id,brand_id,condition,seo_title,seo_description,meta_title,meta_description,metadata,ml_item_id';
 const CORE_PRODUCT_FIELDS = 'id,title,slug,description,short_description,base_price,compare_at_price,is_active,status,category_id,brand_id,condition,metadata';
 
+const isMissingColumnError = err => err?.code === '42703' || err?.code === 'PGRST204';
+const isMissingRelationOrColumnError = err => isMissingColumnError(err) || err?.code === '42P01' || err?.code === 'PGRST205';
+
 function assertRead(result, stage) {
   if (result?.error) throw Object.assign(new Error('Database request failed'), { code: result.error.code, stage });
   return result;
@@ -28,7 +31,7 @@ export function createSeoProductRepository(client, staticMappings = {}) {
     try {
       return await read(buildProductQuery(PRODUCT_FIELDS, field, value), 3500, stage);
     } catch (err) {
-      if (err?.code === '42703') {
+      if (isMissingColumnError(err)) {
         if (field === 'ml_item_id') return { data: null };
         return await read(buildProductQuery(CORE_PRODUCT_FIELDS, field, value), 3500, stage);
       }
@@ -80,7 +83,7 @@ export function createSeoProductRepository(client, staticMappings = {}) {
             if (visible(data)) return found(data, true);
           }
         } catch (err) {
-          if (err?.code !== '42P01' && err?.code !== '42703') throw err;
+          if (!isMissingRelationOrColumnError(err)) throw err;
         }
         const match = slug.match(/MLU\s*[-_]?\s*\d+/i);
         if (match) {

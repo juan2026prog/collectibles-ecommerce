@@ -162,6 +162,24 @@ describe('Product source correctness under incidents', () => {
     expect(absent.code).toBe(404); expect(absent.body).toContain('noindex');
     expect(missing.calls.some(call => call.table === 'product_images')).toBe(false);
   });
+  it('returns 404 (not 503) when PostgREST reports missing product_slug_redirects (PGRST205) and falls back on PGRST204 columns', async () => {
+    const missingRedirects = fakeClient(call => call.table === 'product_slug_redirects'
+      ? { data: null, error: { code: 'PGRST205', message: "Could not find the table 'public.product_slug_redirects' in the schema cache" } }
+      : { data: null });
+    const absent = response();
+    await createSeoPrerenderHandler(() => missingRedirects)(req({ type: 'producto', slug: 'qui-gon-jinn-star-wars-the-phantom-menace-figuarts-2573' }), absent);
+    expect(absent.code).toBe(404); expect(absent.body).toContain('noindex');
+
+    const missingCols = fakeClient(call => {
+      if (call.table === 'products' && call.fields.includes('seo_title')) {
+        return { data: null, error: { code: 'PGRST204', message: "Could not find the 'seo_title' column" } };
+      }
+      return fixture(call);
+    });
+    const ok = response();
+    await createSeoPrerenderHandler(() => missingCols)(req({ type: 'producto', slug: 'figura-real' }), ok);
+    expect(ok.code).toBe(200); expect(ok.body).toContain('"price": 2333');
+  });
   it('never renders a draft returned by an incorrectly permissive upstream fixture', async () => {
     const client = fakeClient(call => ({ data: principal(call) ? product({ status: 'draft' }) : null })), res = response();
     await createSeoPrerenderHandler(() => client)(req({ type: 'producto', slug: 'figura-real' }), res);
