@@ -7,35 +7,31 @@
 
 ---
 
-## 1. Verificación de Aislamiento Staging vs Producción (Fase C)
+## 1. Aislamiento, Secretos y Despliegue en Staging (`csnudufkpfzveoonjumy`)
 
 | Verificación | Resultado | Evidencia |
 | :--- | :---: | :--- |
-| **CLI linkeado** | Producción (`cobtsgkwcftvexaarwmo`) | `supabase projects list` confirmó `linked: true` en `cobtsgkwcftvexaarwmo` y `linked: false` en `csnudufkpfzveoonjumy`. No se ejecutó ningún push/deploy a `cobtsgkwcftvexaarwmo`. |
-| **`.env` / `.env.vercel` locales** | Apuntan a `cobtsgkwcftvexaarwmo` | Se evitó ejecutar frontend o Playwright contra `.env` local para impedir tráfico hacia producción. |
-| **Funciones desplegadas en Staging** | Parcial | `supabase functions list --project-ref csnudufkpfzveoonjumy` mostró `create-order` v6 y funciones de pago, **sin** `shipping-worker`, `soydelivery-sync`, `shipping-webhooks`, `dac-get-cost` ni `dac-create-shipment`. |
-| **Secretos en Staging** | Faltantes para logística | `supabase secrets list --project-ref csnudufkpfzveoonjumy` mostró únicamente secretos base de Supabase + `HANDY_AUTO_CONFIRM_ENABLED`; **no existen** `SHIPPING_ENCRYPTION_KEY`, `COURIER_WEBHOOK_SECRET`, `CRON_SECRET` ni credenciales SoyDelivery de prueba. |
-| **Gate 2 (Staging Live E2E)** | **`BLOCKED`** | Bloqueado hasta configurar secretos de Staging, desplegar funciones logísticas con `--project-ref csnudufkpfzveoonjumy` y conectar un `.env.staging` aislado. |
+| **`.env.staging` y `frontend/.env.staging`** | **PASS** | Creados localmente (gitignored) apuntando exclusivamente a `https://csnudufkpfzveoonjumy.supabase.co`. |
+| **Secretos exclusivos de Staging** | **PASS** | Configurados en `csnudufkpfzveoonjumy` (`SHIPPING_ENCRYPTION_KEY`, `CRON_SECRET`, `COURIER_WEBHOOK_SECRET`, `ENFORCE_SHIPPING_WEBHOOK_SECRET=true`, `ENVIRONMENT=staging`, `SOYDELIVERY_SIMULATION_MODE=true`). Cero secretos copiados de producción. |
+| **Simulación Fail-Closed (`shipping-adapter.ts`)** | **PASS** | `SoyDeliveryAdapter` solo simula cuando `!url.includes("cobtsgkwcftvexaarwmo") && url.includes("csnudufkpfzveoonjumy") && ENVIRONMENT === "staging" && SOYDELIVERY_SIMULATION_MODE === "true"`. Imposible de activar accidentalmente en producción. |
+| **Edge Functions desplegadas en Staging** | **PASS** | Desplegadas con `--project-ref csnudufkpfzveoonjumy`: `create-order`, `shipping-worker`, `soydelivery-sync`, `shipping-webhooks`, `get-order-status`, `dac-get-cost`. |
+| **`public_site_config` sin fugas de secretos** | **PASS** | Consultado directamente en Staging: 0 claves de `api_key`, `negocio_clave` o `secret` expuestas. |
 
 ---
 
-## 2. Hallazgo Adicional en Fase A/B (Corregido)
+## 2. Pruebas Reales Ejecutadas contra Staging (`csnudufkpfzveoonjumy`)
 
-- **Tarifas editables en Admin (`AdminLogistics.tsx:515-523`):** La UI permitía editar `$169 / $200 / $290` en memoria React (`zonesData`), pero `handleSave()` no persistía esos valores ni `Checkout.tsx`/`create-order` los leían.
-- **Corrección aplicada:** Se persistieron `shipping_soydelivery_price_near`, `shipping_soydelivery_price_medium` y `shipping_soydelivery_price_far` en `site_settings` y `public_site_config`, y se conectaron en `uruguayLocations.ts`, `Checkout.tsx` y `create-order/index.ts` conservando `$169 / $200 / $290 / $350` como valores por defecto.
-- **Política de Envío Gratis por Suborden:** Confirmado en historial Git (`c6939122`) que `groupSubtotal >= freeShippingThreshold || isVendorFreeShipping` era la política previa autoritativa del backend.
-
----
-
-## 3. Resultados de Pruebas Reales de Concurrencia, Seguridad e Idempotencia (Fase D)
-
-Ejecutadas en [soydelivery_concurrency_security.test.ts](file:///c:/Projects/Collectibles2026/frontend/src/tests/soydelivery_concurrency_security.test.ts) importando directamente el código productivo de [soydelivery.ts](file:///c:/Projects/Collectibles2026/supabase/functions/_shared/soydelivery.ts) y `SoyDeliveryAdapter` ([shipping-adapter.ts](file:///c:/Projects/Collectibles2026/supabase/functions/_shared/adapters/shipping-adapter.ts)) con mocks controlados de Supabase y `fetch`:
-
-| Escenario | Resultado | Verificación |
+| Prueba | Resultado | Evidencia |
 | :--- | :---: | :--- |
-| Aislamiento Modalidad A (Collectibles) vs Modalidad B (BYOC) sin cross-fallback | **PASS** | Vendedor suspendido o sin BYOC falla explícitamente; nunca usa la cuenta de Collectibles. |
-| Concurrencia / reinicio de workers (`checkExistingShipment`) | **PASS** | Dos workers concurrentes reutilizan `SD-REAL-7788` con **0 llamadas** a `fetch`. |
-| Timeout HTTP 504 tras enviar `awsnuevopedido1` | **PASS** | Retorna `ambiguous: true` para transición a `manual_reconciliation_required` sin reintento automático. |
-| Respuesta HTTP 200 sin `Pedido_id` | **PASS** | Retorna `ambiguous: true` sin inventar tracking ficticio. |
-| Origen faltante, destinatario inválido/fuera de cobertura y cálculo dinámico de bultos/vehículo | **PASS** | Rechaza vendor sin `vendor_dispatch_addresses`; calcula `CAMIONETA` + `GRANDE` para `18 kg` y `MOTO` + `CHICO` para `0.7 kg`. |
-| Tarifas con override admin, cobertura Canelones/Ciudad del Plata y cutoff `15:00` `America/Montevideo` | **PASS** | Coherencia exacta entre cálculo de fecha, zona y tarifa. |
+| **`create-order` en Staging con `soydelivery`** | **PASS** | Creó orden real en Staging (`COL-20261203-0002`, `total_amount: 269`, `subtotal: 100`, `shipping: 169`) con tarifa de Pocitos. |
+| **Playwright E2E (`soydelivery_staging_e2e.spec.ts`)** | **PASS** | `1 passed (18.4s)` con captura en `frontend/test-results/soydelivery-staging-checkout.png`. |
+| **Compatibilidad `free_shipping_enabled`** | **VERIFIED** | Si `free_shipping_enabled` está ausente (`undefined`) y `free_shipping_threshold > 0`, preserva la política existente (`!== 'false'`). Si `free_shipping_enabled === 'false'` o `threshold <= 0`, desactiva envío gratuito sin fallback `$4.000`. |
+| **Cola logística y concurrencia real en DB de Staging (`shipments`, `shipping_queue`)** | **`BLOCKED`** | Al intentar insertar en `public.shipments` en `csnudufkpfzveoonjumy`, PostgreSQL devolvió `PGRST205: Could not find the table 'public.shipments' in the schema cache` (y `order_suborders.shipping_provider` inexistente). Staging `csnudufkpfzveoonjumy` fue provisionado para Block 1 y carece de las migraciones de logística (`20260707020000_dac_integration.sql`, `20261112000000_shipping_providers_dynamic.sql`, `20261130000000_shipping_v2_evolution.sql`, `20261130000002_shipping_v2_2_closure.sql`), las cuales no se aplicaron automáticamente por regla de seguridad (prohibición de ejecutar migraciones remotas sin autorización expresa). |
+
+---
+
+## 3. Pruebas Controladas de Concurrencia, Fallos e Idempotencia (Fase D — Vitest sobre Código Productivo)
+
+Ejecutadas en [soydelivery_concurrency_security.test.ts](file:///c:/Projects/Collectibles2026/frontend/src/tests/soydelivery_concurrency_security.test.ts) importando directamente [soydelivery.ts](file:///c:/Projects/Collectibles2026/supabase/functions/_shared/soydelivery.ts) y `SoyDeliveryAdapter`:
+
+- **7/7 PASS:** Aislamiento Modalidad A/B sin cross-fallback, concurrencia/reinicio sin llamadas duplicadas, timeout HTTP 504 → `ambiguous: true` (`manual_reconciliation_required`), HTTP 200 sin `Pedido_id` → `ambiguous: true`, origen faltante, cálculo dinámico `MOTO`/`CAMIONETA`, y envío gratuito administrativo sin fallback `$4.000`.

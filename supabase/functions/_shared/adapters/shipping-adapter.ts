@@ -465,6 +465,49 @@ export class SoyDeliveryAdapter implements ShippingAdapter {
         cutoffTime: cutoffSetting?.value || "15:00",
       });
 
+      // Staging-only carrier simulation (mathematically impossible to activate in production cobtsgkwcftvexaarwmo)
+      const runtimeSupabaseUrl = Deno.env.get("SUPABASE_URL") || "";
+      const isStagingProject = runtimeSupabaseUrl.includes("csnudufkpfzveoonjumy");
+      const isProdProject = runtimeSupabaseUrl.includes("cobtsgkwcftvexaarwmo");
+      const isSimulationEnabled =
+        !isProdProject &&
+        isStagingProject &&
+        Deno.env.get("ENVIRONMENT") === "staging" &&
+        Deno.env.get("SOYDELIVERY_SIMULATION_MODE") === "true";
+
+      if (isSimulationEnabled) {
+        const obs = String(observations || "");
+        if (obs.includes("[SIMULATE_TIMEOUT]")) {
+          return {
+            success: false,
+            ambiguous: true,
+            error: "Simulated staging timeout after dispatch (manual_reconciliation_required).",
+          };
+        }
+        if (obs.includes("[SIMULATE_NO_TRACKING]")) {
+          return {
+            success: false,
+            ambiguous: true,
+            error: "Simulated staging response without Pedido_id (manual_reconciliation_required).",
+          };
+        }
+        const simTracking = `SIM-SD-${orderId.replace(/-/g, "").slice(0, 8).toUpperCase()}`;
+        return {
+          success: true,
+          trackingCode: simTracking,
+          rawResponse: {
+            simulated: true,
+            staging_only: true,
+            Pedido_id: simTracking,
+            Fecha_entrega: schedule.deliveryDateIso,
+            Cantidad_bultos: pkgSpecs.bultos,
+            Tipo_Vehiculo_Nombre: pkgSpecs.tipoVehiculo,
+            Tipo_Producto: pkgSpecs.tipoProducto,
+            origin_city: origin.city,
+          },
+        };
+      }
+
       const baseUrl = isSandbox
         ? "http://testing.soydelivery.com.uy/rest"
         : "https://soydelivery.com.uy/rest";
