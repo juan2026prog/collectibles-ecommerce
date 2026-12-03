@@ -13,8 +13,8 @@
 | :--- | :---: | :--- |
 | **`.env.staging` y `frontend/.env.staging`** | **PASS** | Creados localmente (gitignored) apuntando exclusivamente a `https://csnudufkpfzveoonjumy.supabase.co`. |
 | **Secretos exclusivos de Staging** | **PASS** | Configurados en `csnudufkpfzveoonjumy` (`SHIPPING_ENCRYPTION_KEY`, `CRON_SECRET`, `COURIER_WEBHOOK_SECRET`, `ENFORCE_SHIPPING_WEBHOOK_SECRET=true`, `ENVIRONMENT=staging`, `SOYDELIVERY_SIMULATION_MODE=true`). Cero secretos copiados de producción. |
-| **Simulación Fail-Closed (`shipping-adapter.ts`)** | **PASS** | `SoyDeliveryAdapter` solo simula cuando `!url.includes("cobtsgkwcftvexaarwmo") && url.includes("csnudufkpfzveoonjumy") && ENVIRONMENT === "staging" && SOYDELIVERY_SIMULATION_MODE === "true"`. Imposible de activar accidentalmente en producción. |
-| **Edge Functions desplegadas en Staging** | **PASS** | Desplegadas con `--project-ref csnudufkpfzveoonjumy`: `create-order`, `shipping-worker`, `soydelivery-sync`, `shipping-webhooks`, `get-order-status`, `dac-get-cost`. |
+| **Simulación Fail-Closed (`shipping-adapter.ts`)** | **PASS** | `SoyDeliveryAdapter` valida hostname exacto (`new URL(runtimeSupabaseUrl).hostname.toLowerCase() === "csnudufkpfzveoonjumy.supabase.co"` y rechazo explícito de `cobtsgkwcftvexaarwmo.supabase.co`), junto con `ENVIRONMENT === "staging"` y `SOYDELIVERY_SIMULATION_MODE === "true"`. Imposible de activar accidentalmente en producción. |
+| **Edge Functions desplegadas en Staging** | **PASS** | Desplegadas con `--project-ref csnudufkpfzveoonjumy`: `create-order`, `shipping-worker`, `soydelivery-sync`, `shipping-webhooks`, `get-order-status`, `dac-get-cost` (incluyendo re-deploy post-hardening de `shipping-worker` y `soydelivery-sync`). |
 | **`public_site_config` sin fugas de secretos** | **PASS** | Consultado directamente en Staging: 0 claves de `api_key`, `negocio_clave` o `secret` expuestas. |
 
 ---
@@ -23,10 +23,10 @@
 
 | Prueba | Resultado | Evidencia |
 | :--- | :---: | :--- |
-| **`create-order` en Staging con `soydelivery`** | **PASS** | Creó orden real en Staging (`COL-20261203-0002`, `total_amount: 269`, `subtotal: 100`, `shipping: 169`) con tarifa de Pocitos. |
-| **Playwright E2E (`soydelivery_staging_e2e.spec.ts`)** | **PASS** | `1 passed (18.4s)` con captura en `frontend/test-results/soydelivery-staging-checkout.png`. |
-| **Compatibilidad `free_shipping_enabled`** | **VERIFIED** | Si `free_shipping_enabled` está ausente (`undefined`) y `free_shipping_threshold > 0`, preserva la política existente (`!== 'false'`). Si `free_shipping_enabled === 'false'` o `threshold <= 0`, desactiva envío gratuito sin fallback `$4.000`. |
-| **Cola logística y concurrencia real en DB de Staging (`shipments`, `shipping_queue`)** | **`BLOCKED`** | Al intentar insertar en `public.shipments` en `csnudufkpfzveoonjumy`, PostgreSQL devolvió `PGRST205: Could not find the table 'public.shipments' in the schema cache` (y `order_suborders.shipping_provider` inexistente). Staging `csnudufkpfzveoonjumy` fue provisionado para Block 1 y carece de las migraciones de logística (`20260707020000_dac_integration.sql`, `20261112000000_shipping_providers_dynamic.sql`, `20261130000000_shipping_v2_evolution.sql`, `20261130000002_shipping_v2_2_closure.sql`), las cuales no se aplicaron automáticamente por regla de seguridad (prohibición de ejecutar migraciones remotas sin autorización expresa). |
+| **Reconciliación de esquema logístico en Staging** | **PASS** | Migración `staging_logistics_reconciliation_hardened` aplicada exclusivamente en `csnudufkpfzveoonjumy`. Ver detalle y rollback en [SOYDELIVERY_STAGING_SCHEMA_RECONCILIATION.md](file:///c:/Projects/Collectibles2026/docs/audits/SOYDELIVERY_STAGING_SCHEMA_RECONCILIATION.md). |
+| **Circuito logístico completo en Staging (`19/19`)** | **PASS** | `create-order` idempotente, bloqueo `409 PAYMENT_NOT_CONFIRMED` con JWT admin, bloqueo `401` sin auth, trabajadores concurrentes (`FOR UPDATE SKIP LOCKED`) con tracking `SIM-SD-*`, `[SIMULATE_TIMEOUT]` → `manual_reconciliation_required`, webhooks `401` + replay guard, `get-order-status` read-only, aislamiento RLS (`anon` 0 filas en `vendor_shipping_connections`, `shipping_queue`, `shipment_events`), envío gratuito administrativo + restauración verificada (`free_shipping_enabled=false`), y regresión DAC/pickup/AR. |
+| **Playwright E2E (`soydelivery_staging_e2e.spec.ts`)** | **PASS** | `1 passed (21.4s)` conectado a `csnudufkpfzveoonjumy` con captura en `frontend/test-results/soydelivery-staging-checkout.png`. |
+| **Compatibilidad `free_shipping_enabled`** | **VERIFIED** | Si `free_shipping_enabled === 'false'` cobra `$169`; con umbral `500` y habilitado cobra `$0`; tras las pruebas se restauró y verificó `free_shipping_enabled = false` sin umbral `500` residual. |
 
 ---
 

@@ -1,8 +1,8 @@
 # COLLECTIBLES 2026 — SOYDELIVERY CERTIFICATION REPORT
 
-**Fecha:** 2026-12-02  
+**Fecha:** 2026-12-03  
 **Rama:** `fix/soydelivery-checkout-hardening` (PR #67 — Borrador)  
-**Dictamen:** **CONDITIONAL GO** (Gate 1 Código `PASS`; Gate 2/3 Staging y Sandbox Externo `BLOCKED` por ausencia de credenciales de prueba SoyDelivery y restricción de no contratar envíos reales).
+**Dictamen:** **CONDITIONAL GO** (Gate 1 Código `PASS`; Gate 2 Staging `PASS`; Gate 3 Sandbox Externo `BLOCKED` por ausencia de credenciales de prueba SoyDelivery y restricción de no contratar envíos reales; Gate 4 Regresión `PASS` / Autorización `PENDING`).
 
 ---
 
@@ -30,14 +30,16 @@
 
 | Gate | Criterio | Estado | Resultado |
 | :--- | :--- | :---: | :--- |
-| **Gate 1 — Código** | Typecheck, build producción, pruebas unitarias y contratos | **PASS** | `npm run typecheck` OK, `npm run build` OK, **13 archivos / 115 tests Vitest PASS**. |
-| **Gate 2 — Staging** | Despliegue en staging (`csnudufkpfzveoonjumy`), pagos simulados y E2E | **BLOCKED** | Pendiente de despliegue en proyecto Staging y ejecución E2E con Playwright. |
-| **Gate 3 — Integración Externa** | Auth y creación real en sandbox HTTP/HTTPS de SoyDelivery | **BLOCKED** | No se ejecutaron llamadas externas (restricción de auditoría + endpoint UAT HTTP sin credenciales de prueba). |
-| **Gate 4 — Regresión y Autorización** | DAC sin regresiones, internacional intacto, rollback listo | **PASS (Regresión)** / **PENDING (Autorización)** | DAC y circuitos internacionales verificados sin regresiones en tests; requiere aprobación del propietario para deploy. |
+| **Gate 1 — Código** | Typecheck, build producción, pruebas unitarias y contratos | **PASS** | `npm run typecheck` OK, `npm run build` OK (`11.18s`), **15 suites logísticas/checkout / 97 tests Vitest PASS**. |
+| **Gate 2 — Staging** | Despliegue en staging (`csnudufkpfzveoonjumy`), esquema reconciliado, concurrencia DB y E2E | **PASS** | Reconciliación `staging_logistics_reconciliation_hardened` aplicada en `csnudufkpfzveoonjumy`; **19/19** verificaciones de circuito logístico/RLS/timeout/webhooks/DAC en `true`; Playwright E2E `1 passed (21.4s)`. Ver [SOYDELIVERY_STAGING_SCHEMA_RECONCILIATION.md](file:///c:/Projects/Collectibles2026/docs/audits/SOYDELIVERY_STAGING_SCHEMA_RECONCILIATION.md). |
+| **Gate 3 — Integración Externa** | Auth y creación real en sandbox HTTP/HTTPS de SoyDelivery | **BLOCKED** | No se ejecutaron llamadas externas (restricción de auditoría + endpoint UAT HTTP sin credenciales oficiales de prueba). |
+| **Gate 4 — Regresión y Autorización** | DAC sin regresiones, internacional intacto, rollback listo | **PASS (Regresión)** / **PENDING (Autorización)** | DAC (`dac_home`), `pickup` y restricciones internacionales (`AR` bloqueada) verificados sin regresiones en Staging y Vitest; producción intacta esperando autorización del propietario. |
 
 ---
 
 ## 3. Resultados Reales de Pruebas Ejecutadas
 
-- **Vitest (`frontend/`):** `13 passed (13)`, `115 passed (115)` (`soydelivery_certification.test.ts`, `logistics_remediation_regression.test.ts`, `shipping_events_security.test.ts`, `checkout_suborders_integrity.test.ts`, `checkout_native_uyu_summary.test.ts`, `international_storefront_checkout_integration.test.ts`, `skypostal_tracking_normalizer.test.ts`, `skypostal_two_leg_logistics.test.ts`, `mbeLogisticsUtils.test.ts`, `unifiedNotifications.test.ts`, `zinc_v2_unit.test.ts`, `checkout_reorder_lifecycle.test.ts`, `CartContext.test.tsx`).
-- **Build de Producción (`frontend/`):** `npm run build` (`tsc --noEmit -p tsconfig.app.json && vite build`) ejecutado y verificado sin errores.
+- **Vitest (`frontend/`, suites logísticas y checkout):** `15 passed (15)`, `97 passed (97)` (`soydelivery_certification.test.ts`, `soydelivery_concurrency_security.test.ts`, `logistics_remediation_regression.test.ts`, `shipping_events_security.test.ts`, `checkout_suborders_integrity.test.ts`, `checkout_native_uyu_summary.test.ts`, `cart_drawer_native_uyu.test.ts`, `p0_checkout_payment_lifecycle.test.ts`, `skypostal_compliance.test.ts`, `skypostal_foundation.test.ts`, `skypostal_fuel.test.ts`, `skypostal_idempotency_retries.test.ts`, `skypostal_rates.test.ts`, `skypostal_tracking_normalizer.test.ts`, `skypostal_two_leg_logistics.test.ts`).
+- **Build de Producción (`frontend/`):** `npm run build` (`tsc --noEmit -p tsconfig.app.json && vite build`) ejecutado y verificado sin errores (`11.18s`).
+- **Playwright E2E (Staging `csnudufkpfzveoonjumy`):** `soydelivery_staging_e2e.spec.ts` → `1 passed (21.4s)`.
+- **Circuito Real Staging (`csnudufkpfzveoonjumy`):** `19/19` verificaciones en `true` (RLS, pago obligatorio `409`, worker concurrente `FOR UPDATE SKIP LOCKED`, timeout ambiguo → `manual_reconciliation_required`, webhooks + replay guard, `get-order-status`, idempotencia `create-order`, DAC/pickup/internacional y restauración de `site_settings`).

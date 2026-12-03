@@ -465,10 +465,16 @@ export class SoyDeliveryAdapter implements ShippingAdapter {
         cutoffTime: cutoffSetting?.value || "15:00",
       });
 
-      // Staging-only carrier simulation (mathematically impossible to activate in production cobtsgkwcftvexaarwmo)
+      // Staging-only carrier simulation (strict exact hostname check — impossible to activate in production cobtsgkwcftvexaarwmo)
       const runtimeSupabaseUrl = Deno.env.get("SUPABASE_URL") || "";
-      const isStagingProject = runtimeSupabaseUrl.includes("csnudufkpfzveoonjumy");
-      const isProdProject = runtimeSupabaseUrl.includes("cobtsgkwcftvexaarwmo");
+      let runtimeHostname = "";
+      try {
+        runtimeHostname = new URL(runtimeSupabaseUrl).hostname.toLowerCase();
+      } catch {
+        runtimeHostname = "";
+      }
+      const isStagingProject = runtimeHostname === "csnudufkpfzveoonjumy.supabase.co";
+      const isProdProject = runtimeHostname === "cobtsgkwcftvexaarwmo.supabase.co";
       const isSimulationEnabled =
         !isProdProject &&
         isStagingProject &&
