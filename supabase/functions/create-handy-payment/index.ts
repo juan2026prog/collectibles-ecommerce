@@ -19,10 +19,12 @@ function getCustomerName(order: Record<string, any>) {
 }
 
 // Create the admin Supabase client using Service Role Key
-const supabaseAdmin = createClient(
-  Deno.env.get("SUPABASE_URL")!,
-  Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
-);
+const supabaseUrl = (Deno.env.get("SUPABASE_URL") || "").trim();
+const supabaseServiceRoleKey = (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "").trim();
+if (!supabaseUrl || !supabaseServiceRoleKey) {
+  throw new Error("Configuración de Supabase incompleta (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY).");
+}
+const supabaseAdmin = createClient(supabaseUrl, supabaseServiceRoleKey);
 
 Deno.serve(async (req: Request) => {
   // CORS Preflight Request
@@ -306,9 +308,18 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    const callbackUrl = handy.callbackUrl && handy.callbackUrl.startsWith(supabaseUrl)
-      ? handy.callbackUrl
-      : `${supabaseUrl}/functions/v1/handy-webhook`;
+    let callbackUrl = `${supabaseUrl.replace(/\/$/, "")}/functions/v1/handy-webhook`;
+    if (handy.callbackUrl) {
+      try {
+        const expectedOrigin = new URL(supabaseUrl).origin;
+        const parsedCb = new URL(handy.callbackUrl);
+        if (parsedCb.origin === expectedOrigin && parsedCb.pathname.startsWith("/functions/v1/")) {
+          callbackUrl = parsedCb.toString();
+        }
+      } catch {
+        // Keep canonical callbackUrl when configured URL is invalid
+      }
+    }
 
     // Strictly match official Handy Boton de Pago v2.0 specification
     const requestPayload: Record<string, any> = {

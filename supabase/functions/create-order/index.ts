@@ -1973,7 +1973,7 @@ function sanitizePayloadForLogging(data: any) {
         ? `handy_fp_${intentFingerprint}_${Math.floor(Date.now() / 60000)}`
         : `anon_req_${crypto.randomUUID()}`);
 
-    const { data: orderResult, error: rpcError } = await supabase.rpc("create_order_atomic_v2", {
+    const createOrderRpcParams = {
       p_customer_id: user?.id || null,
       p_total_amount: totalAmount,
       p_currency: isArgentinaOrder ? "USD" : (hasUSDOrderItems ? "USD" : (payload.currency || "UYU")),
@@ -2007,14 +2007,55 @@ function sanitizePayloadForLogging(data: any) {
       p_shipping_rule_applied: isArgentinaOrder ? shippingRuleApplied : null,
       p_is_shipping_quote_required: isArgentinaOrder ? isShippingQuoteRequired : false,
       p_checkout_request_key: effectiveCheckoutRequestKey
-    });
+    };
+
+    let { data: orderResult, error: rpcError } = await supabase.rpc("create_order_atomic_v2", createOrderRpcParams);
 
     if (rpcError) {
       console.error("Atomic order creation failed:", rpcError);
       throw new Error(rpcError.message || "No se pudo crear la orden.");
     }
 
-    // Si create_order_atomic_v2 resolvió un replay idempotente dentro de PostgreSQL, retornar orden existente de inmediato
+    // Si create_order_atomic_v2 resolvió un replay idempotente, verificar que la orden no esté cerrada/cancelada sin enlace externo activo.
+    if (orderResult?.idempotent_replay) {
+      const replayStatus = String(orderResult.status || "").toLowerCase();
+      if (["cancelled", "cancelada", "expired"].includes(replayStatus)) {
+        const [{ data: activeExternalPay }, { data: activeExternalAttempt }] = await Promise.all([
+          supabase
+            .from("payments")
+            .select("id")
+            .eq("order_id", orderResult.order_id)
+            .in("status", ["pending", "redirected", "approved", "in_process"])
+            .not("payment_url", "is", null)
+            .limit(1),
+          supabase
+            .from("payment_attempts")
+            .select("id")
+            .eq("order_id", orderResult.order_id)
+            .not("external_preference_id", "is", null)
+            .not("normalized_status", "in", "(cancelled,expired)")
+            .limit(1),
+        ]);
+        const hasActiveExternalSession =
+          (Array.isArray(activeExternalPay) && activeExternalPay.length > 0) ||
+          (Array.isArray(activeExternalAttempt) && activeExternalAttempt.length > 0);
+
+        if (!hasActiveExternalSession) {
+          const freshRetryKey = `${effectiveCheckoutRequestKey}_retry_${crypto.randomUUID().slice(0, 8)}`;
+          console.info("[create-order] Previous replayed order is closed without active external session; creating fresh order with key:", freshRetryKey);
+          const retryRpc = await supabase.rpc("create_order_atomic_v2", {
+            ...createOrderRpcParams,
+            p_checkout_request_key: freshRetryKey,
+          });
+          if (retryRpc.error) {
+            console.error("Atomic order retry creation failed:", retryRpc.error);
+            throw new Error(retryRpc.error.message || "No se pudo crear la orden.");
+          }
+          orderResult = retryRpc.data;
+        }
+      }
+    }
+
     if (orderResult?.idempotent_replay) {
       const guestSecret = await getGuestTokenSecret(supabaseServiceKey);
       const guestOrderToken = await generateOrderAccessToken(orderResult.order_id, guestSecret);
