@@ -870,7 +870,7 @@ export default function Checkout() {
           id: 'dac_home',
           name: 'DAC a domicilio',
           available: true,
-          cost: vendorShippingCosts[storeKey] ?? 180,
+          cost: subordersShipping[storeKey]?.method === 'dac_home' ? vendorShippingCosts[storeKey] : undefined,
           show: true
         });
       }
@@ -900,7 +900,7 @@ export default function Checkout() {
             id: 'dac_agency',
             name: 'Retiro en agencia DAC',
             available: true,
-            cost: vendorShippingCosts[storeKey] ?? 180,
+            cost: subordersShipping[storeKey]?.method === 'dac_agency' ? vendorShippingCosts[storeKey] : undefined,
             show: true
           });
         }
@@ -1585,8 +1585,9 @@ export default function Checkout() {
     form.street,
     selectedAgency?.id,
     selectedAgency?.k_oficina,
-    items.length,
+    items,
     total,
+    form.phone,
     vendorsData,
     recalculateTrigger,
     subordersShipping,
@@ -1903,6 +1904,7 @@ export default function Checkout() {
       const addresses = data.saved_addresses || [];
       setSavedAddresses(addresses);
       const address = addresses.length > 0 ? addresses[0] : (data.shipping_address || {});
+      const legacyBarrio = address.department === 'Montevideo' && address.city !== 'Montevideo' ? address.city : '';
       if (addresses.length > 0) setSelectedAddress(0);
 
       setForm((current) => ({
@@ -1913,9 +1915,9 @@ export default function Checkout() {
         phone: data.phone || current.phone,
         street: address.street || current.street,
         apartment: address.apartment || current.apartment,
-        city: address.city || current.city,
+        city: address.department === 'Montevideo' ? 'Montevideo' : (address.city || current.city),
         department: address.department || current.department,
-        barrio: address.barrio || current.barrio || '',
+        barrio: address.barrio || legacyBarrio || '',
         reference: address.reference || current.reference || '',
         postal_code: address.postal_code || current.postal_code,
         country: address.country || current.country,
@@ -3683,9 +3685,9 @@ export default function Checkout() {
                                     ...current,
                                     street: address.street || '',
                                     apartment: address.apartment || '',
-                                    city: address.city || '',
+                                    city: address.department === 'Montevideo' ? 'Montevideo' : (address.city || ''),
                                     department: address.department || '',
-                                    barrio: address.barrio || '',
+                                    barrio: address.barrio || (address.department === 'Montevideo' && address.city !== 'Montevideo' ? address.city : '') || '',
                                     reference: address.reference || '',
                                     postal_code: address.postal_code || '',
                                     country: address.country || 'Uruguay',
