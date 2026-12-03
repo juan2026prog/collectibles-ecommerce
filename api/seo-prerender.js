@@ -1512,6 +1512,8 @@ export function createSeoPrerenderHandler(clientFactory = createPublicSupabase) 
       };
 
       jsonLdScripts.push(siteSchema, orgSchema, storeSchema);
+      // Replace the shared template's site-wide JSON-LD on the home page.
+      htmlTemplate = htmlTemplate.replace(/<script\b[^>]*\btype=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>/gi, '');
 
       const [{ data: featuredProducts }, { data: topCategories }, { data: topBrands }] = await withTimeout(
         async signal => {
