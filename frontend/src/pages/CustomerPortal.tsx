@@ -679,41 +679,56 @@ export default function CustomerPortal() {
   useEffect(() => {
     if (!user) return;
     async function loadData() {
-      await loadOrders();
-      await loadCustomerRequests();
-
-      // Load profile
-      const { data: profileData } = await supabase
-        .from('profiles').select('first_name, last_name, phone, saved_addresses, shipping_address, is_vendor, collector_nickname, collector_avatar_url').eq('id', user!.id).single();
-      if (profileData) {
-        setFirstName(profileData.first_name || '');
-        setLastName(profileData.last_name || '');
-        setPhone(profileData.phone || '');
-        setCollectorNickname(profileData.collector_nickname || '');
-        setCollectorAvatarUrl(profileData.collector_avatar_url || '');
-        const rawAddresses = Array.isArray(profileData.saved_addresses) && profileData.saved_addresses.length > 0
-          ? profileData.saved_addresses
-          : (profileData.shipping_address && (profileData.shipping_address.street || profileData.shipping_address.department)
-              ? [{ label: 'Casa', ...profileData.shipping_address }]
-              : []);
-        setAddresses(rawAddresses.map((a: any) => normalizeUruguayAddress(a)));
-        setIsVendor(!!profileData.is_vendor);
-      }
-
-      // Load international addresses
-      try {
-        const { data: intlData } = await supabase
-          .from('customer_international_addresses')
-          .select('*')
-          .order('is_default', { ascending: false });
-        if (intlData) {
-          setIntlAddresses(intlData);
+      const loadProfileData = async () => {
+        let { data: profileData, error: profileErr } = await supabase
+          .from('profiles').select('first_name, last_name, phone, saved_addresses, shipping_address, is_vendor, collector_nickname, collector_avatar_url').eq('id', user!.id).single();
+        if (profileErr && (profileErr.message?.includes('shipping_address') || profileErr.code === 'PGRST204' || profileErr.code === '42703')) {
+          const fallback = await supabase
+            .from('profiles').select('first_name, last_name, phone, saved_addresses, is_vendor, collector_nickname, collector_avatar_url').eq('id', user!.id).single();
+          profileData = fallback.data as any;
         }
-      } catch (err) {
-        console.error("Error loading international addresses in loadData:", err);
-      }
+        if (profileData) {
+          setFirstName(profileData.first_name || '');
+          setLastName(profileData.last_name || '');
+          setPhone(profileData.phone || '');
+          setCollectorNickname(profileData.collector_nickname || '');
+          setCollectorAvatarUrl(profileData.collector_avatar_url || '');
+          const rawAddresses = Array.isArray(profileData.saved_addresses) && profileData.saved_addresses.length > 0
+            ? profileData.saved_addresses
+            : (profileData.shipping_address && (profileData.shipping_address.street || profileData.shipping_address.department)
+                ? [{ label: 'Casa', ...profileData.shipping_address }]
+                : []);
+          setAddresses(rawAddresses.map((a: any) => normalizeUruguayAddress(a)));
+          setIsVendor(!!profileData.is_vendor);
+        }
+      };
 
-      setLoading(false);
+      const loadIntl = async () => {
+        try {
+          const { data: intlData } = await supabase
+            .from('customer_international_addresses')
+            .select('*')
+            .order('is_default', { ascending: false });
+          if (intlData) {
+            setIntlAddresses(intlData);
+          }
+        } catch (err) {
+          console.error("Error loading international addresses in loadData:", err);
+        }
+      };
+
+      try {
+        await Promise.allSettled([
+          loadOrders(),
+          loadCustomerRequests(),
+          loadProfileData(),
+          loadIntl(),
+        ]);
+      } catch (err) {
+        console.error("Error loading customer portal data:", err);
+      } finally {
+        setLoading(false);
+      }
     }
     loadData();
   }, [user]);
@@ -771,6 +786,25 @@ export default function CustomerPortal() {
     }
   }
 
+  async function persistProfileAddresses(
+    nextAddresses: SavedAddress[],
+    extraFields: Record<string, any> = {}
+  ) {
+    if (!user) return { error: null };
+    const payloadWithLegacy = {
+      ...extraFields,
+      saved_addresses: nextAddresses,
+      shipping_address: nextAddresses.length > 0 ? nextAddresses[0] : {},
+      updated_at: new Date().toISOString(),
+    };
+    const res = await supabase.from('profiles').update(payloadWithLegacy).eq('id', user.id);
+    if (res.error && (res.error.message?.includes('shipping_address') || res.error.code === 'PGRST204' || res.error.code === '42703')) {
+      const { shipping_address: _omit, ...payloadWithoutLegacy } = payloadWithLegacy;
+      return await supabase.from('profiles').update(payloadWithoutLegacy).eq('id', user.id);
+    }
+    return res;
+  }
+
   async function saveProfile() {
     if (!user) return;
     if (nicknameStatus === 'taken' || nicknameStatus === 'reserved' || nicknameStatus === 'invalid') {
@@ -785,17 +819,13 @@ export default function CustomerPortal() {
     const cleanNick = collectorNickname.trim();
     const normalizedAddresses = addresses.map((a) => normalizeUruguayAddress(a));
 
-    const { error } = await supabase.from('profiles').update({
+    const { error } = await persistProfileAddresses(normalizedAddresses, {
       first_name: firstName,
       last_name: lastName,
       phone,
       collector_nickname: cleanNick || null,
       collector_avatar_url: collectorAvatarUrl.trim() || null,
-      saved_addresses: normalizedAddresses,
-      // Keep shipping_address as the first address for backward compatibility
-      shipping_address: normalizedAddresses.length > 0 ? normalizedAddresses[0] : {},
-      updated_at: new Date().toISOString(),
-    }).eq('id', user.id);
+    });
 
     setSavingProfile(false);
     if (error) {
@@ -827,11 +857,7 @@ export default function CustomerPortal() {
     const reordered = promotePrimaryAddress(addresses, idx).map((a) => normalizeUruguayAddress(a));
     setAddresses(reordered);
 
-    const { error } = await supabase.from('profiles').update({
-      saved_addresses: reordered,
-      shipping_address: reordered.length > 0 ? reordered[0] : {},
-      updated_at: new Date().toISOString(),
-    }).eq('id', user.id);
+    const { error } = await persistProfileAddresses(reordered);
 
     setSavingPrimaryIdx(null);
     if (error) {
@@ -852,11 +878,7 @@ export default function CustomerPortal() {
     setEditingAddr(null);
 
     if (!user) return;
-    const { error } = await supabase.from('profiles').update({
-      saved_addresses: nextAddresses,
-      shipping_address: nextAddresses.length > 0 ? nextAddresses[0] : {},
-      updated_at: new Date().toISOString(),
-    }).eq('id', user.id);
+    const { error } = await persistProfileAddresses(nextAddresses);
 
     if (error) {
       setAddresses(previous);

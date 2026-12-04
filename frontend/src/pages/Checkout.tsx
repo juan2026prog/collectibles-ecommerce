@@ -1943,11 +1943,19 @@ export default function Checkout() {
     if (!user) return;
 
     async function loadProfile() {
-      const { data } = await supabase
+      let { data, error: profileErr } = await supabase
         .from('profiles')
         .select('first_name, last_name, phone, saved_addresses, shipping_address, is_admin')
         .eq('id', user.id)
         .single();
+      if (profileErr && (profileErr.message?.includes('shipping_address') || profileErr.code === 'PGRST204' || profileErr.code === '42703')) {
+        const fallback = await supabase
+          .from('profiles')
+          .select('first_name, last_name, phone, saved_addresses, is_admin')
+          .eq('id', user.id)
+          .single();
+        data = fallback.data as any;
+      }
 
       if (!data) return;
       setIsAdmin(!!data.is_admin);
