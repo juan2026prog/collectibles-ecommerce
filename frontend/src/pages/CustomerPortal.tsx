@@ -1819,6 +1819,7 @@ export default function CustomerPortal() {
                           {idx === 0 && <span className="text-[10px] font-bold uppercase bg-primary-500/15 text-primary-600 px-2 py-0.5 rounded-full">Principal</span>}
                         </div>
                         <div className="flex items-center gap-1">
+                          {idx !== 0 && editingAddr === null && <button type="button" className="text-xs text-primary-500 px-2" onClick={() => setAddresses(prev => [prev[idx], ...prev.filter((_, i) => i !== idx)])}>Hacer principal</button>}
                           <button onClick={() => setEditingAddr(editingAddr === idx ? null : idx)} className="p-1.5 text-slate-500 hover:text-primary-600 hover:bg-primary-500/10  transition-colors">
                             <Edit3 className="w-4 h-4" />
                           </button>
