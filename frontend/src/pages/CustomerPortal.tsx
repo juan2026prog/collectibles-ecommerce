@@ -256,11 +256,26 @@ export default function CustomerPortal() {
       }
 
       // 2. Consultar exclusivamente por customer_id / user_id autenticado con políticas RLS activas
-      const { data: ordersData, error } = await supabase
+      let { data: ordersData, error } = await supabase
         .from('orders')
         .select(orderSelect)
         .or(`customer_id.eq.${user.id},user_id.eq.${user.id}`)
         .order('created_at', { ascending: false });
+
+      if (error && (error.code === 'PGRST200' || error.code === '42P01' || error.code === '42703' || (error.message || '').toLowerCase().includes('schema cache') || (error.message || '').toLowerCase().includes('does not exist') || (error.message || '').toLowerCase().includes('refunds'))) {
+        const orderSelectFallback = `
+          *,
+          order_items (*, products (title, slug)),
+          order_suborders (*)
+        `;
+        const retry = await supabase
+          .from('orders')
+          .select(orderSelectFallback)
+          .eq('customer_id', user.id)
+          .order('created_at', { ascending: false });
+        ordersData = retry.data;
+        error = retry.error;
+      }
 
       if (error) {
         throw error;

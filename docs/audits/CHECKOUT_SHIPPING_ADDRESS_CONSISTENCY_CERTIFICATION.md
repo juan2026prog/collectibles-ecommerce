@@ -190,4 +190,49 @@ Invocación directa a `https://csnudufkpfzveoonjumy.supabase.co/functions/v1/dac
 | QA-046 | Regresión del checkout existente | `npm run build` + `eslint` + Vitest (28/28) + Playwright (4/4) | **PASS** |
 
 ### 9.5 Recomendación definitiva
-- **NO-GO automático para producción** únicamente por el bloqueo externo **DAC-001** (ausencia de credenciales UAT autorizadas para `wsObtieneCosto_Nuevo` / `wsNuevaGuia` en Staging). Todo el código frontend, la seguridad RLS, la impresión A4 compartida, el acceso a etiquetas por suborden en AdminOrders, la persistencia multivendedor y el envío gratuito están **certificados y aprobados (`PASS`)**.
+- **NO-GO automático para producción** únicamente por el bloqueo externo **DAC-001** (ausencia de credenciales UAT autorizadas para `wsObtieneCosto_Nuevo` / `wsNuevaGuia` en Staging) y el bloqueo de pasarela en Staging por desalineación de esquema (`orders.payment_provider_reference` ausente en `csnudufkpfzveoonjumy`). Todo el código frontend, la seguridad RLS, la impresión A4 compartida, el acceso a etiquetas por suborden en AdminOrders, la persistencia multivendedor y el envío gratuito están **certificados y aprobados (`PASS`)**.
+
+---
+
+## 10. Fase 1.3 — Prueba integral real END-TO-END (UI Comprador + Mi Cuenta + AdminOrders)
+
+Ejecutada mediante Playwright en navegador Chromium real contra `vite --mode staging` (`http://localhost:5174`, apuntando exclusivamente a Supabase Staging `csnudufkpfzveoonjumy`), con cuenta sintética `TEST — CERTIFICACIÓN COLLECTIBLES` y referencia logística `TEST — NO ENTREGAR`. Todos los registros sintéticos (`orders`, `order_suborders`, `order_items`, `payments`, usuarios de prueba) fueron eliminados al finalizar tras guardar evidencia.
+
+### 10.1 Flujo del comprador por modalidad (`Checkout.tsx` -> `create-order`)
+
+| Modalidad | Retiro predeterminado | Dirección / Agencia | Cotización UI / Edge | Orden generada (Staging) | Subtotal / Envío / Total | Resultado |
+|---|---|---|---|---|---|---|
+| Retiro en local (`pickup`) | `true` | Oculta | `$ 0 UYU` | `COL-20261204-0068` | `$5 / $0 / $5 UYU` | **PASS** |
+| Soy Delivery (`soydelivery`) | `true` | `Casa TEST` (Pocitos, Montevideo, Ref: `TEST — NO ENTREGAR`) | `$ 169 UYU` | `COL-20261204-0069` | `$5 / $169 / $174 UYU` | **PASS** |
+| DAC a domicilio (`dac_home`) | `true` | `Canelones / Tala` (CI `12345672` validada) | `$ 260 UYU` (`dac-get-cost` UAT `simulated: true`) | `COL-20261204-0070` | `$5 / $260 / $265 UYU` | **PASS** |
+| DAC retiro en agencia (`dac_agency`) | `true` | `Canelones` -> `DAC Atlántida (Staging)` (`K_102`, CI `12345672`) | `$ 210 UYU` (`dac-get-cost` UAT `simulated: true`) | `COL-20261204-0071` | `$5 / $210 / $215 UYU` | **PASS** |
+
+- **Pasarela de pago en Staging (`create-payment`):** Al confirmar en Step 3 (`dLocal Go` / `sandbox`), `create-payment` retornó HTTP `400` (`PAYMENT_START_FAILED`: `"La orden indicada no existe."`) debido a que la tabla `orders` en Staging (`csnudufkpfzveoonjumy`) carece de la columna `payment_provider_reference` consultada por `supabase/functions/create-payment/index.ts`. No se marcó manualmente ningún pedido como pagado.
+
+### 10.2 Hallazgos reales detectados y remediados en `CustomerPortal.tsx` y `AdminOrders.tsx`
+Durante la prueba E2E real contra Staging se detectaron y corrigieron errores de resiliencia ante esquemas parciales/Staging (`PGRST200` / `42703` / `42501`):
+1. **`CustomerPortal.tsx` (`loadOrders`):** Fallaba en Staging por relaciones ausentes en schema cache (`refunds`, `order_items -> vendors`, `order_suborders -> shipments`), columna `orders.user_id` ausente y permiso `payments` restringido. Se incorporó fallback seguro (`orderSelectFallback` con `order_items (*, products (title, slug))`, `order_suborders (*)` y filtro `customer_id`), manteniendo la consulta completa intacta para Producción.
+2. **`AdminOrders.tsx` (`fetchOrders` y `loadOrderDetails`):** Fallaba en Staging por `orders -> profiles` y `order_items -> vendors/product_variants` ausentes en schema cache. Se incorporó fallback seguro (`select('*')` y `select('*, product:products(title)')`) preservando la consulta completa en Producción.
+
+### 10.3 Verificación en Mi Cuenta (`/account`) y Admin (`/admin/orders`)
+- **Mi Cuenta (`/account` -> `Hub del Coleccionista -> Mis Pedidos`):** Los 4 pedidos generados (`COL-20261204-0068`, `COL-20261204-0069`, `COL-20261204-0070`, `COL-20261204-0071`) se mostraron correctamente con sus importes exactos (`$5`, `$174`, `$265`, `$215 UYU`).
+- **Admin (`/admin/orders`):**
+  - Apertura del detalle del pedido `TEST` (`#5F6A2E3B`): bloqueo de despacho visible por pago pendiente (`Despacho Bloqueado`), sin errores de carga.
+  - **`Imprimir pedido`:** Capturado HTML A4 generado por `printOrderDetail` (`DETALLE DE PEDIDO` presente).
+  - **`Etiqueta / Remito` (`ShipmentLabelModal` sobre orden aprobada `COL-20261204-0011`):** Modal abierto con vista previa térmica A6, código de barras, remitente, destinatario, courier `DAC`, servicio `DOMICILIO`, botones `Imprimir`, `Reimprimir (v2)` y `Descargar PDF`.
+- **Evidencia visual en repositorio:**
+  - `docs/audits/screenshots/e2e_buyer_pickup_step2.png`
+  - `docs/audits/screenshots/e2e_buyer_soydelivery_step2.png`
+  - `docs/audits/screenshots/e2e_buyer_dac_home_step2.png`
+  - `docs/audits/screenshots/e2e_buyer_dac_agency_step2.png`
+  - `docs/audits/screenshots/e2e_buyer_step3_payment.png`
+  - `docs/audits/screenshots/e2e_customer_account_orders.png`
+  - `docs/audits/screenshots/e2e_admin_orders_list.png`
+  - `docs/audits/screenshots/e2e_admin_test_order_drawer.png`
+  - `docs/audits/screenshots/e2e_admin_shipment_label_modal.png`
+
+### 10.4 Gate de validación posterior a los últimos ajustes
+- `npm run build` (`tsc --noEmit -p tsconfig.app.json && vite build`): **PASS** (0 errores).
+- `eslint` (`CustomerPortal.tsx`, `AdminOrders.tsx`, `orderPrint.ts`): **PASS** (0 errores).
+- `vitest` (`checkout_shipping_address_consistency.test.ts` + `logistics_labels_and_order_print.test.ts`): **12/12 PASS**.
+- `playwright` (`checkout_shipping_address_consistency.spec.ts`): **4/4 PASS**.

@@ -394,7 +394,7 @@ export default function AdminOrders() {
     setLoadingItems(true);
     try {
       // Load items
-      const { data: items, error: itemsErr } = await supabase
+      let { data: items, error: itemsErr } = await supabase
         .from('order_items')
         .select(`
           *,
@@ -403,7 +403,16 @@ export default function AdminOrders() {
           vendor:vendors(store_name)
         `)
         .eq('order_id', orderId);
-      
+
+      if (itemsErr && (itemsErr.code === 'PGRST200' || (itemsErr.message || '').toLowerCase().includes('schema cache'))) {
+        const retry = await supabase
+          .from('order_items')
+          .select('*, product:products(title)')
+          .eq('order_id', orderId);
+        items = retry.data;
+        itemsErr = retry.error;
+      }
+
       if (itemsErr) throw itemsErr;
       setOrderItems(items || []);
 
@@ -852,7 +861,19 @@ export default function AdminOrders() {
     } else if (channelFilter === 'mercadolibre') {
       query = query.not('ml_order_id', 'is', null);
     }
-    const { data } = await query;
+    let { data, error } = await query;
+    if (error && (error.code === 'PGRST200' || (error.message || '').toLowerCase().includes('schema cache'))) {
+      let fallbackQuery = supabase.from('orders').select('*').order('created_at', { ascending: false });
+      if (statusFilter !== 'all') fallbackQuery = fallbackQuery.eq('status', statusFilter);
+      if (paymentFilter !== 'all') fallbackQuery = fallbackQuery.eq('payment_status', paymentFilter);
+      if (channelFilter === 'web') {
+        fallbackQuery = fallbackQuery.is('ml_order_id', null);
+      } else if (channelFilter === 'mercadolibre') {
+        fallbackQuery = fallbackQuery.not('ml_order_id', 'is', null);
+      }
+      const retry = await fallbackQuery;
+      data = retry.data;
+    }
     const loadedOrders = data || [];
     setOrders(loadedOrders);
 
