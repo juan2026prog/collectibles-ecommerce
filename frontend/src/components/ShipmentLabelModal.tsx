@@ -6,6 +6,38 @@ import {
   Truck, Store, Package, FileText, ChevronRight, Eye 
 } from 'lucide-react';
 
+export function extractShippingLabelsStoragePath(refValue: string | null | undefined): string | null {
+  if (!refValue || typeof refValue !== 'string') return null;
+  const trimmed = refValue.trim();
+  if (!trimmed) return null;
+  if (!/^https?:\/\//i.test(trimmed)) {
+    return trimmed.replace(/^\/+/, '');
+  }
+  const match = trimmed.match(/\/storage\/v1\/object\/(?:sign|public|authenticated)\/shipping-labels\/([^?]+)/i);
+  if (match && match[1]) {
+    try {
+      return decodeURIComponent(match[1]);
+    } catch {
+      return match[1];
+    }
+  }
+  return null;
+}
+
+export async function resolveShippingLabelSignedUrl(refValue: string | null | undefined): Promise<{ url: string | null; storagePath: string | null; error?: string }> {
+  const storagePath = extractShippingLabelsStoragePath(refValue);
+  if (!storagePath) {
+    return { url: refValue || null, storagePath: null };
+  }
+  const { data, error } = await supabase.storage
+    .from('shipping-labels')
+    .createSignedUrl(storagePath, 3600);
+  if (error || !data?.signedUrl) {
+    return { url: null, storagePath, error: error?.message || 'No se pudo generar URL firmada' };
+  }
+  return { url: data.signedUrl, storagePath };
+}
+
 interface ShipmentLabelModalProps {
   suborderId: string;
   onClose: () => void;
@@ -24,6 +56,7 @@ export default function ShipmentLabelModal({ suborderId, onClose, initialTab = '
   const [shipments, setShipments] = useState<any[]>([]);
   const [selectedShipmentIndex, setSelectedShipmentIndex] = useState<number>(0);
   const [shipmentEvents, setShipmentEvents] = useState<any[]>([]);
+  const [storageError, setStorageError] = useState<string | null>(null);
   
   const shipment = shipments[selectedShipmentIndex] || null;
   const setShipment = (val: any) => {
@@ -174,15 +207,29 @@ export default function ShipmentLabelModal({ suborderId, onClose, initialTab = '
       if (shipData && shipData.length > 0) {
         const enrichedShips = await Promise.all(
           shipData.map(async (s: any) => {
-            if (!s.shipping_label_url && s.shipping_label_path) {
-              const { data: signed } = await supabase.storage
-                .from('shipping-labels')
-                .createSignedUrl(s.shipping_label_path, 3600);
-              if (signed?.signedUrl) {
-                return { ...s, shipping_label_url: signed.signedUrl };
+            const next = { ...s };
+            const officialRef = s.shipping_label_path || s.shipping_label_url;
+            if (officialRef) {
+              const resolvedOfficial = await resolveShippingLabelSignedUrl(officialRef);
+              if (resolvedOfficial.url) {
+                next.shipping_label_url = resolvedOfficial.url;
               }
             }
-            return s;
+            if (s.internal_label_url) {
+              const resolvedInternal = await resolveShippingLabelSignedUrl(s.internal_label_url);
+              next.internal_label_storage_path = resolvedInternal.storagePath || s.internal_label_url;
+              if (resolvedInternal.url) {
+                next.internal_label_signed_url = resolvedInternal.url;
+              }
+            }
+            if (s.packing_slip_url) {
+              const resolvedSlip = await resolveShippingLabelSignedUrl(s.packing_slip_url);
+              next.packing_slip_storage_path = resolvedSlip.storagePath || s.packing_slip_url;
+              if (resolvedSlip.url) {
+                next.packing_slip_signed_url = resolvedSlip.url;
+              }
+            }
+            return next;
           })
         );
         setShipments(enrichedShips);
@@ -393,24 +440,34 @@ export default function ShipmentLabelModal({ suborderId, onClose, initialTab = '
 
         if (uploadErr) {
           console.error("Storage upload failed:", uploadErr.message);
+          setStorageError(`No se pudo guardar el PDF en Storage privado: ${uploadErr.message}`);
         } else {
-          const { data: signedData } = await supabase.storage
-            .from('shipping-labels')
-            .createSignedUrl(storagePath, 3600);
-
-          const updateFields: any = {};
+          setStorageError(null);
+          // Persist ONLY the stable Storage object path in DB (never an expiring signed URL)
+          const dbUpdateFields: any = {};
           if (activeTab === 'label') {
-            updateFields.internal_label_url = signedData?.signedUrl || storagePath;
+            dbUpdateFields.internal_label_url = storagePath;
           } else {
-            updateFields.packing_slip_url = signedData?.signedUrl || storagePath;
+            dbUpdateFields.packing_slip_url = storagePath;
           }
 
-          await supabase
+          const { error: dbErr } = await supabase
             .from('shipments')
-            .update(updateFields)
+            .update(dbUpdateFields)
             .eq('id', shipment.id);
 
-          setShipment((prev: any) => ({ ...prev, ...updateFields }));
+          if (dbErr) {
+            console.error("DB update failed:", dbErr.message);
+          }
+
+          const resolved = await resolveShippingLabelSignedUrl(storagePath);
+          setShipment((prev: any) => ({
+            ...prev,
+            ...dbUpdateFields,
+            ...(activeTab === 'label'
+              ? { internal_label_storage_path: storagePath, internal_label_signed_url: resolved.url }
+              : { packing_slip_storage_path: storagePath, packing_slip_signed_url: resolved.url })
+          }));
         }
       }
 
@@ -940,18 +997,51 @@ export default function ShipmentLabelModal({ suborderId, onClose, initialTab = '
             </button>
 
             {/* Cloud Storage URLs info */}
+            {storageError && (
+              <div className="text-[10px] text-red-600 bg-red-50 border border-red-200 rounded p-2 mt-2">
+                {storageError}
+              </div>
+            )}
             {shipment && (
               <div className="text-[10px] text-gray-400 mt-2 space-y-1 border-t pt-3">
                 {shipment.internal_label_url && (
                   <div className="flex justify-between items-center">
                     <span>Etiqueta PDF:</span>
-                    <a href={shipment.internal_label_url} target="_blank" rel="noreferrer" className="text-indigo-600 hover:underline">Ver en Nube</a>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setStorageError(null);
+                        const res = await resolveShippingLabelSignedUrl(shipment.internal_label_storage_path || shipment.internal_label_url);
+                        if (!res.url) {
+                          setStorageError(res.error || 'No se pudo acceder al PDF en Storage privado.');
+                          return;
+                        }
+                        window.open(res.url, '_blank', 'noopener,noreferrer');
+                      }}
+                      className="text-indigo-600 hover:underline font-medium"
+                    >
+                      Ver en Nube
+                    </button>
                   </div>
                 )}
                 {shipment.packing_slip_url && (
                   <div className="flex justify-between items-center">
                     <span>Packing Slip PDF:</span>
-                    <a href={shipment.packing_slip_url} target="_blank" rel="noreferrer" className="text-indigo-600 hover:underline">Ver en Nube</a>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setStorageError(null);
+                        const res = await resolveShippingLabelSignedUrl(shipment.packing_slip_storage_path || shipment.packing_slip_url);
+                        if (!res.url) {
+                          setStorageError(res.error || 'No se pudo acceder al Packing Slip en Storage privado.');
+                          return;
+                        }
+                        window.open(res.url, '_blank', 'noopener,noreferrer');
+                      }}
+                      className="text-indigo-600 hover:underline font-medium"
+                    >
+                      Ver en Nube
+                    </button>
                   </div>
                 )}
                 <div className="text-[9px] text-gray-500 font-mono flex justify-between mt-2 bg-slate-50 p-1.5 rounded border border-slate-100">

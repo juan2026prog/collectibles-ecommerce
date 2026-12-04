@@ -337,7 +337,7 @@ export default function CustomerPortal() {
           international_order_items (id, purchase_status, zinc_order_id, tracking_number, carrier, tracking_url, final_price_usd, estimated_delivery_to_courier)
         ),
         order_suborders (
-          id, suborder_number, status, is_collectibles_order, is_international, product_subtotal, vendor_policy_snapshot, vendor_id, shipping_method, shipping_provider, shipping_cost, tracking_number, tracking_url, exchange_rate_used,
+          id, suborder_number, status, is_collectibles_order, is_international, product_subtotal, vendor_policy_snapshot, vendor_id, shipping_method, shipping_provider, shipping_cost, tracking_number, tracking_url, estimated_delivery_date, exchange_rate_used,
           shipments(id, tracking_code, external_guide, shipping_status, package_number, total_packages),
           vendor:vendors(store_name, slug, logo_url),
           vendor_store:vendor_stores(store_name, slug, logo_url)
@@ -2512,17 +2512,64 @@ export default function CustomerPortal() {
                 <div className="space-y-2">
                   {selectedDetailOrder.order_suborders.map((sub: any) => {
                     const storeName = sub.vendor_store?.store_name || sub.vendor?.store_name || 'Collectibles';
+                    const latestShip = Array.isArray(sub.shipments) ? sub.shipments[0] : null;
+                    const shipStatus = String(latestShip?.shipping_status || '').toLowerCase();
+                    const subStatus = String(sub.status || '').toLowerCase();
+                    const payStatus = String(selectedDetailOrder.payment_status || '').toLowerCase();
+                    const isPaid = payStatus === 'approved' || payStatus === 'paid' || selectedDetailOrder.status === 'confirmed';
+
+                    let stageLabel = 'Pendiente de pago';
+                    let stageClass = 'bg-slate-500/20 text-slate-300 border-slate-500/30';
+                    if (shipStatus === 'delivered' || subStatus === 'delivered') {
+                      stageLabel = 'Entregado';
+                      stageClass = 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30';
+                    } else if (shipStatus === 'in_transit') {
+                      stageLabel = 'En tránsito';
+                      stageClass = 'bg-blue-500/20 text-blue-300 border-blue-500/30';
+                    } else if (shipStatus === 'picked_up') {
+                      stageLabel = 'Retirado';
+                      stageClass = 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30';
+                    } else if (shipStatus === 'ready_to_ship') {
+                      stageLabel = 'Pendiente de retiro';
+                      stageClass = 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30';
+                    } else if (['failed', 'error', 'manual_reconciliation_required', 'incident'].includes(shipStatus)) {
+                      stageLabel = 'Incidencia';
+                      stageClass = 'bg-amber-500/20 text-amber-300 border-amber-500/30';
+                    } else if (['created', 'confirmed', 'label_generated'].includes(shipStatus) || Boolean(sub.tracking_number)) {
+                      stageLabel = 'Envío contratado';
+                      stageClass = 'bg-blue-500/20 text-blue-300 border-blue-500/30';
+                    } else if (isPaid && subStatus === 'preparing') {
+                      stageLabel = 'Preparando pedido';
+                      stageClass = 'bg-amber-500/20 text-amber-300 border-amber-500/30';
+                    } else if (isPaid) {
+                      stageLabel = 'Pago confirmado';
+                      stageClass = 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30';
+                    }
+
+                    const trackingId = sub.tracking_number || latestShip?.tracking_code || null;
+
                     return (
-                      <div key={sub.id} className="p-3.5 rounded-xl bg-white/5 border border-white/5 text-xs space-y-1">
-                        <div className="flex items-center justify-between">
+                      <div key={sub.id} className="p-3.5 rounded-xl bg-white/5 border border-white/5 text-xs space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
                           <span className="font-bold text-white">{storeName}</span>
-                          <span className="font-mono text-slate-400 text-[11px]">{sub.suborder_number}</span>
+                          <div className="flex items-center gap-2">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${stageClass}`}>
+                              {stageLabel}
+                            </span>
+                            <span className="font-mono text-slate-400 text-[11px]">{sub.suborder_number}</span>
+                          </div>
                         </div>
-                        <div className="flex flex-wrap items-center gap-x-4 text-slate-400 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-400 text-[11px]">
                           <span>Método: <b>{sub.shipping_method || 'Envío estándar'}</b></span>
                           {sub.shipping_provider && <span>Transportista: <b>{sub.shipping_provider}</b></span>}
-                          {sub.tracking_number && (
-                            <span>Guía: <b className="text-blue-400 font-mono">{sub.tracking_number}</b></span>
+                          {trackingId && (
+                            <span>
+                              {String(sub.shipping_provider || '').toLowerCase() === 'soydelivery' ? 'Pedido_id' : 'Guía'}:{' '}
+                              <b className="text-blue-400 font-mono">{trackingId}</b>
+                            </span>
+                          )}
+                          {sub.estimated_delivery_date && (
+                            <span>Entrega estimada: <b className="text-slate-200">{sub.estimated_delivery_date}</b></span>
                           )}
                         </div>
                         {sub.tracking_url && (

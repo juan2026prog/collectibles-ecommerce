@@ -1,6 +1,10 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
-import ShipmentLabelModal from '../components/ShipmentLabelModal';
+import ShipmentLabelModal, {
+  extractShippingLabelsStoragePath,
+  resolveShippingLabelSignedUrl,
+} from '../components/ShipmentLabelModal';
+import { supabase } from '../lib/supabase';
 
 describe('ShipmentLabelModal — SoyDelivery Label Recovery & Safety', () => {
   const samplePreview = {
@@ -70,5 +74,37 @@ describe('ShipmentLabelModal — SoyDelivery Label Recovery & Safety', () => {
     expect(screen.getByText(/Descargar PDF/i)).toBeTruthy();
     expect(screen.getByRole('button', { name: /^Imprimir$/i })).toBeTruthy();
     expect(screen.getByText(/Reimprimir/i)).toBeTruthy();
+  });
+
+  it('extracts stable Storage object paths from raw paths and legacy signed URLs without persisting expiring tokens', () => {
+    expect(extractShippingLabelsStoragePath('internal/sub-1-v1.pdf')).toBe('internal/sub-1-v1.pdf');
+    expect(extractShippingLabelsStoragePath('/slips/sub-1-v2.pdf')).toBe('slips/sub-1-v2.pdf');
+    expect(
+      extractShippingLabelsStoragePath(
+        'https://csnudufkpfzveoonjumy.supabase.co/storage/v1/object/sign/shipping-labels/internal/sub-1-v1.pdf?token=expired-jwt'
+      )
+    ).toBe('internal/sub-1-v1.pdf');
+    expect(extractShippingLabelsStoragePath('https://cdn.dac.com.uy/labels/123.pdf')).toBeNull();
+  });
+
+  it('regenerates fresh signed URLs from stable paths or expired signed URLs and handles Storage failures safely', async () => {
+    const spy = vi.spyOn(supabase.storage, 'from').mockReturnValue({
+      createSignedUrl: vi
+        .fn()
+        .mockResolvedValueOnce({ data: { signedUrl: 'https://signed.example/fresh-token' }, error: null })
+        .mockResolvedValueOnce({ data: null, error: { message: 'Object not found' } }),
+    } as any);
+
+    const okRes = await resolveShippingLabelSignedUrl(
+      'https://csnudufkpfzveoonjumy.supabase.co/storage/v1/object/sign/shipping-labels/internal/sub-1-v1.pdf?token=old'
+    );
+    expect(okRes.storagePath).toBe('internal/sub-1-v1.pdf');
+    expect(okRes.url).toBe('https://signed.example/fresh-token');
+
+    const errRes = await resolveShippingLabelSignedUrl('internal/missing.pdf');
+    expect(errRes.url).toBeNull();
+    expect(errRes.error).toBe('Object not found');
+
+    spy.mockRestore();
   });
 });
