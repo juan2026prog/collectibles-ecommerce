@@ -853,7 +853,7 @@ export default function Checkout() {
         options.push({
           id: 'dac_home',
           name: 'DAC a domicilio',
-          available: false,
+          available: true,
           reason: 'Falta dirección o ciudad de destino.',
           show: true
         });
@@ -883,7 +883,7 @@ export default function Checkout() {
           options.push({
             id: 'dac_agency',
             name: 'Retiro en agencia DAC',
-            available: false,
+            available: true,
             reason: 'Falta seleccionar agencia de destino.',
             show: true
           });
@@ -3644,13 +3644,208 @@ export default function Checkout() {
                   )}
 
                   {/* ═══════════════════════════════════════════════════════════ */}
+                  {/* SECCIÓN 2: OPCIONES DE ENVÍO POR PAQUETE                   */}
+                  {/* ═══════════════════════════════════════════════════════════ */}
+                  <div className="space-y-4 pt-4 border-t border-neutral-800/80">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <h3 className="font-bold text-base text-white flex items-center gap-2">
+                          <Package className="w-4 h-4 text-primary-500" />
+                          1. Elegí cómo recibir cada paquete
+                        </h3>
+                        <p className="text-xs text-slate-400 mt-1">
+                          Cada tienda puede ofrecer métodos y costos diferentes según tu dirección.
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Quick Multi-Vendor Shipping Summary Banner */}
+                    <div className="p-4 rounded-xl bg-neutral-950 border border-neutral-800 flex flex-wrap items-center justify-between gap-3 text-xs md:text-sm font-semibold text-neutral-200">
+                      <div className="flex items-center gap-2">
+                        <span className="w-2.5 h-2.5 rounded-full bg-[#f00856] animate-pulse" />
+                        <span>{uniqueStoreKeys.length} {uniqueStoreKeys.length === 1 ? 'paquete' : 'paquetes en total'}</span>
+                      </div>
+                      <div className="flex items-center gap-3 text-xs">
+                        <span className="text-emerald-400 font-bold">
+                          {uniqueStoreKeys.filter(key => {
+                            const method = subordersShipping[key]?.method;
+                            return method === 'pickup' || (Object.prototype.hasOwnProperty.call(vendorShippingCosts, key) && vendorShippingCosts[key] === 0);
+                          }).length} envíos gratis
+                        </span>
+                        <span className="text-neutral-500">·</span>
+                        <span className="text-white font-bold">
+                          Total de envío: {hasUnquotedShipping ? 'Por calcular' : formatCheckoutTotal(shipping)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Package Cards list per vendor */}
+                    <div id="shipping-packages-block" className="space-y-6">
+                      {uniqueStoreKeys.map((storeKey, idx) => {
+                        const groupItems = items.filter(item => getStoreKey(item) === storeKey);
+                        const groupTotal = groupItems.reduce((sum, it) => sum + it.price * it.quantity, 0);
+                        const options = getVendorShippingOptions(storeKey, groupTotal);
+                        const selection = subordersShipping[storeKey] || { method: 'pickup', selectedAgency: null };
+                        const vendorName = getVendorName(storeKey);
+                        const vData = vendorsData[storeKey];
+                        const sSettings = vData?.shipping_settings || {};
+                        
+                        const isCostLoading = dacShippingLoading && (selection.method === 'dac_home' || selection.method === 'dac_agency');
+                        const packageCost = vendorShippingCosts[storeKey];
+                        const hasCostError = !!dacShippingError && packageCost === undefined && (selection.method === 'dac_home' || selection.method === 'dac_agency');
+                        
+                        return (
+                          <div key={storeKey} className="space-y-4">
+                            <PackageCard
+                              packageIndex={idx + 1}
+                              totalPackages={uniqueStoreKeys.length}
+                              storeKey={storeKey}
+                              vendorName={vendorName}
+                              vendorLogo={vData?.default_address?.address ? null : null}
+                              items={groupItems.map(gi => ({
+                                id: gi.product_id || (gi as any).id || (gi as any).variant_id || '',
+                                title: gi.title,
+                                image_url: getProductImage(gi),
+                                price: gi.price,
+                                quantity: gi.quantity
+                              }))}
+                              groupTotal={groupTotal}
+                              freeShippingThreshold={freeShippingThreshold}
+                              vendorFreeShippingMin={Number(sSettings.free_shipping?.min_amount || 0)}
+                              vendorFreeShippingActive={!!sSettings.free_shipping?.active}
+                              shippingOptions={options}
+                              selectedMethodId={selection.method}
+                              onSelectMethod={(methodId) => {
+                                setSubordersShipping(prev => ({
+                                  ...prev,
+                                  [storeKey]: {
+                                    method: methodId as any,
+                                    selectedAgency: methodId === 'dac_agency' ? prev[storeKey]?.selectedAgency : null
+                                  }
+                                }));
+                              }}
+                            />
+
+                            {/* Specific agency selector for this package if Retiro en agencia DAC is chosen */}
+                            {selection.method === 'dac_agency' && (
+                              <div className="mt-4 pt-4 border-t border-white/10 space-y-3">
+                                <label className="form-label text-xs flex items-center gap-1.5 text-slate-300">
+                                  <MapPin className="w-3.5 h-3.5 text-amber-500" />
+                                  Seleccioná una agencia DAC para {vendorName} en {form.department || 'tu departamento'}
+                                </label>
+
+                                {dacAgencies.length > 0 ? (
+                                  <>
+                                    {dacAgencies.length > 4 && (
+                                      <div className="relative">
+                                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-500" />
+                                        <input
+                                          type="text"
+                                          placeholder="Buscar agencia..."
+                                          className="form-input pl-9 text-xs"
+                                          value={agencySearchTerm}
+                                          onChange={e => setAgencySearchTerm(e.target.value)}
+                                        />
+                                      </div>
+                                    )}
+                                    <div className="max-h-48 overflow-y-auto space-y-2 pr-1 scrollbar-thin">
+                                      {dacAgencies
+                                        .filter(a => {
+                                          if (!agencySearchTerm.trim()) return true;
+                                          const term = agencySearchTerm.toLowerCase();
+                                          return (
+                                            a.office_name?.toLowerCase().includes(term) ||
+                                            a.city?.toLowerCase().includes(term) ||
+                                            a.locality?.toLowerCase().includes(term) ||
+                                            a.address?.toLowerCase().includes(term)
+                                          );
+                                        })
+                                        .map((agency) => {
+                                          const isAgencySelected = selection.selectedAgency?.id === agency.id;
+                                          return (
+                                            <button
+                                              key={agency.id}
+                                              type="button"
+                                              onClick={() => {
+                                                setSubordersShipping(prev => ({
+                                                  ...prev,
+                                                  [storeKey]: {
+                                                    ...prev[storeKey],
+                                                    selectedAgency: agency
+                                                  }
+                                                }));
+                                              }}
+                                              className={`w-full text-left p-3 rounded-lg border-2 transition-all ${
+                                                isAgencySelected
+                                                  ? 'border-amber-500 bg-amber-500/10'
+                                                  : 'border-white/10 bg-white/5 hover:border-amber-500/30 hover:bg-white/[0.07]'
+                                              }`}
+                                            >
+                                              <div className="flex items-center justify-between">
+                                                <div>
+                                                  <div className="font-bold text-sm text-white">{agency.office_name}</div>
+                                                  {agency.address && (
+                                                    <div className="text-[11px] text-slate-400 mt-0.5">{agency.address}</div>
+                                                  )}
+                                                  {agency.city && (
+                                                    <div className="text-[11px] text-slate-500 mt-0.5">
+                                                      {agency.city}{agency.locality ? `, ${agency.locality}` : ''}
+                                                    </div>
+                                                  )}
+                                                </div>
+                                                <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
+                                                  isAgencySelected
+                                                    ? 'bg-amber-500 text-white'
+                                                    : 'bg-white/10 text-slate-500'
+                                                }`}>
+                                                  K_{agency.k_oficina}
+                                                </span>
+                                              </div>
+                                            </button>
+                                          );
+                                        })}
+                                    </div>
+                                  </>
+                                ) : (
+                                  <div className="text-xs text-slate-500 p-3 bg-white/5 rounded-lg border border-white/10 text-center">
+                                    {form.department ? `No hay agencias DAC activas para retiro en ${form.department}.` : 'Seleccioná un departamento arriba para ver agencias disponibles.'}
+                                  </div>
+                                )}
+                                
+                                {step2Errors[`agency_${storeKey}`] && (
+                                  <p className="text-red-500 text-xs font-semibold">{step2Errors[`agency_${storeKey}`]}</p>
+                                )}
+                              </div>
+                            )}
+
+                            {/* Specific cost / loading status for this package */}
+                            <div className="px-1 text-xs">
+                              {isCostLoading && (
+                                <div className="text-amber-400 font-semibold flex items-center gap-1.5">
+                                  <span className="w-3 h-3 border-2 border-amber-400 border-t-transparent rounded-full animate-spin inline-block" />
+                                  <span>Calculando costo de envío...</span>
+                                </div>
+                              )}
+                              {hasCostError && (
+                                <div className="text-red-400 font-semibold leading-relaxed">
+                                  {dacShippingError || "No pudimos calcular el costo de envío para este paquete."}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  {(hasAnyDelivery || form.country === 'Argentina') && (
+                    <div className="space-y-4">
                   {/* SECCIÓN 1: DIRECCIÓN DE ENTREGA                            */}
                   {/* ═══════════════════════════════════════════════════════════ */}
                   <div className="space-y-4">
                     <div className="flex items-center justify-between border-b border-neutral-800/80 pb-3">
                       <h3 className="font-bold text-base text-white flex items-center gap-2">
                         <MapPin className="w-4 h-4 text-primary-500" />
-                        1. Dirección de entrega
+                        2. Dirección de entrega
                       </h3>
                       <span className="text-xs text-slate-400 font-medium">
                         {form.country === 'Argentina' ? 'Envío internacional (MBE)' : 'Uruguay'}
@@ -3661,14 +3856,6 @@ export default function Checkout() {
                       <Info className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
                       <span>Usaremos esta dirección para calcular cobertura, costos y métodos disponibles para cada tienda.</span>
                     </div>
-
-                    {/* Excepción Retiro en Local para todos los paquetes */}
-                    {uniqueStoreKeys.length > 0 && uniqueStoreKeys.every(key => subordersShipping[key]?.method === 'pickup') && (
-                      <div className="bg-emerald-500/10 border border-emerald-500/30 p-3.5 rounded-xl text-xs text-emerald-300 flex items-start gap-2">
-                        <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                        <span>No necesitás ingresar dirección de calle porque seleccionaste retiro en local para todos los paquetes.</span>
-                      </div>
-                    )}
 
                     {savedAddresses.length > 0 && hasAnyHomeDelivery && (
                       <div className="space-y-2 mb-4">
@@ -3726,7 +3913,7 @@ export default function Checkout() {
                       </div>
                     )}
 
-                    {(savedAddresses.length === 0 || selectedAddress === -2 || !hasAnyHomeDelivery) && (
+                    {(savedAddresses.length === 0 || selectedAddress === -2 || !hasAnyHomeDelivery || !form.street || !form.department || (form.department === 'Montevideo' ? !form.barrio : !form.city)) && (
                       <>
                         {form.country === 'Argentina' ? (
                           <div className="space-y-4">
@@ -4128,7 +4315,7 @@ export default function Checkout() {
                   {/* ═══════════════════════════════════════════════════════════ */}
                   {/* ESTADO DE COTIZACIÓN Y MENSAJES DE COBERTURA               */}
                   {/* ═══════════════════════════════════════════════════════════ */}
-                  {form.department && (
+                  {hasAnyDelivery && form.department && (
                     <div className="space-y-3 pt-2" id="shipping-calculation-block">
                       {isLocationSelected && logistics.providerName && (
                         <div className="p-4 rounded-xl border border-primary-500/30 bg-primary-500/5 flex items-start gap-3 shadow-lg">
@@ -4192,199 +4379,10 @@ export default function Checkout() {
                   )}
 
                   {/* ═══════════════════════════════════════════════════════════ */}
-                  {/* SECCIÓN 2: OPCIONES DE ENVÍO POR PAQUETE                   */}
-                  {/* ═══════════════════════════════════════════════════════════ */}
-                  <div className="space-y-4 pt-4 border-t border-neutral-800/80">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <h3 className="font-bold text-base text-white flex items-center gap-2">
-                          <Package className="w-4 h-4 text-primary-500" />
-                          2. Elegí cómo recibir cada paquete
-                        </h3>
-                        <p className="text-xs text-slate-400 mt-1">
-                          Cada tienda puede ofrecer métodos y costos diferentes según tu dirección.
-                        </p>
-                      </div>
+
                     </div>
+                  )}
 
-                    {/* Quick Multi-Vendor Shipping Summary Banner */}
-                    <div className="p-4 rounded-xl bg-neutral-950 border border-neutral-800 flex flex-wrap items-center justify-between gap-3 text-xs md:text-sm font-semibold text-neutral-200">
-                      <div className="flex items-center gap-2">
-                        <span className="w-2.5 h-2.5 rounded-full bg-[#f00856] animate-pulse" />
-                        <span>{uniqueStoreKeys.length} {uniqueStoreKeys.length === 1 ? 'paquete' : 'paquetes en total'}</span>
-                      </div>
-                      <div className="flex items-center gap-3 text-xs">
-                        <span className="text-emerald-400 font-bold">
-                          {uniqueStoreKeys.filter(key => {
-                            const method = subordersShipping[key]?.method;
-                            return method === 'pickup' || (Object.prototype.hasOwnProperty.call(vendorShippingCosts, key) && vendorShippingCosts[key] === 0);
-                          }).length} envíos gratis
-                        </span>
-                        <span className="text-neutral-500">·</span>
-                        <span className="text-white font-bold">
-                          Total de envío: {hasUnquotedShipping ? 'Por calcular' : formatCheckoutTotal(shipping)}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Package Cards list per vendor */}
-                    <div id="shipping-packages-block" className="space-y-6">
-                      {uniqueStoreKeys.map((storeKey, idx) => {
-                        const groupItems = items.filter(item => getStoreKey(item) === storeKey);
-                        const groupTotal = groupItems.reduce((sum, it) => sum + it.price * it.quantity, 0);
-                        const options = getVendorShippingOptions(storeKey, groupTotal);
-                        const selection = subordersShipping[storeKey] || { method: 'pickup', selectedAgency: null };
-                        const vendorName = getVendorName(storeKey);
-                        const vData = vendorsData[storeKey];
-                        const sSettings = vData?.shipping_settings || {};
-                        
-                        const isCostLoading = dacShippingLoading && (selection.method === 'dac_home' || selection.method === 'dac_agency');
-                        const packageCost = vendorShippingCosts[storeKey];
-                        const hasCostError = !!dacShippingError && packageCost === undefined && (selection.method === 'dac_home' || selection.method === 'dac_agency');
-                        
-                        return (
-                          <div key={storeKey} className="space-y-4">
-                            <PackageCard
-                              packageIndex={idx + 1}
-                              totalPackages={uniqueStoreKeys.length}
-                              storeKey={storeKey}
-                              vendorName={vendorName}
-                              vendorLogo={vData?.default_address?.address ? null : null}
-                              items={groupItems.map(gi => ({
-                                id: gi.product_id || (gi as any).id || (gi as any).variant_id || '',
-                                title: gi.title,
-                                image_url: getProductImage(gi),
-                                price: gi.price,
-                                quantity: gi.quantity
-                              }))}
-                              groupTotal={groupTotal}
-                              freeShippingThreshold={freeShippingThreshold}
-                              vendorFreeShippingMin={Number(sSettings.free_shipping?.min_amount || 0)}
-                              vendorFreeShippingActive={!!sSettings.free_shipping?.active}
-                              shippingOptions={options}
-                              selectedMethodId={selection.method}
-                              onSelectMethod={(methodId) => {
-                                setSubordersShipping(prev => ({
-                                  ...prev,
-                                  [storeKey]: {
-                                    method: methodId as any,
-                                    selectedAgency: methodId === 'dac_agency' ? prev[storeKey]?.selectedAgency : null
-                                  }
-                                }));
-                              }}
-                            />
-
-                            {/* Specific agency selector for this package if Retiro en agencia DAC is chosen */}
-                            {selection.method === 'dac_agency' && (
-                              <div className="mt-4 pt-4 border-t border-white/10 space-y-3">
-                                <label className="form-label text-xs flex items-center gap-1.5 text-slate-300">
-                                  <MapPin className="w-3.5 h-3.5 text-amber-500" />
-                                  Seleccioná una agencia DAC para {vendorName} en {form.department || 'tu departamento'}
-                                </label>
-
-                                {dacAgencies.length > 0 ? (
-                                  <>
-                                    {dacAgencies.length > 4 && (
-                                      <div className="relative">
-                                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-500" />
-                                        <input
-                                          type="text"
-                                          placeholder="Buscar agencia..."
-                                          className="form-input pl-9 text-xs"
-                                          value={agencySearchTerm}
-                                          onChange={e => setAgencySearchTerm(e.target.value)}
-                                        />
-                                      </div>
-                                    )}
-                                    <div className="max-h-48 overflow-y-auto space-y-2 pr-1 scrollbar-thin">
-                                      {dacAgencies
-                                        .filter(a => {
-                                          if (!agencySearchTerm.trim()) return true;
-                                          const term = agencySearchTerm.toLowerCase();
-                                          return (
-                                            a.office_name?.toLowerCase().includes(term) ||
-                                            a.city?.toLowerCase().includes(term) ||
-                                            a.locality?.toLowerCase().includes(term) ||
-                                            a.address?.toLowerCase().includes(term)
-                                          );
-                                        })
-                                        .map((agency) => {
-                                          const isAgencySelected = selection.selectedAgency?.id === agency.id;
-                                          return (
-                                            <button
-                                              key={agency.id}
-                                              type="button"
-                                              onClick={() => {
-                                                setSubordersShipping(prev => ({
-                                                  ...prev,
-                                                  [storeKey]: {
-                                                    ...prev[storeKey],
-                                                    selectedAgency: agency
-                                                  }
-                                                }));
-                                              }}
-                                              className={`w-full text-left p-3 rounded-lg border-2 transition-all ${
-                                                isAgencySelected
-                                                  ? 'border-amber-500 bg-amber-500/10'
-                                                  : 'border-white/10 bg-white/5 hover:border-amber-500/30 hover:bg-white/[0.07]'
-                                              }`}
-                                            >
-                                              <div className="flex items-center justify-between">
-                                                <div>
-                                                  <div className="font-bold text-sm text-white">{agency.office_name}</div>
-                                                  {agency.address && (
-                                                    <div className="text-[11px] text-slate-400 mt-0.5">{agency.address}</div>
-                                                  )}
-                                                  {agency.city && (
-                                                    <div className="text-[11px] text-slate-500 mt-0.5">
-                                                      {agency.city}{agency.locality ? `, ${agency.locality}` : ''}
-                                                    </div>
-                                                  )}
-                                                </div>
-                                                <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
-                                                  isAgencySelected
-                                                    ? 'bg-amber-500 text-white'
-                                                    : 'bg-white/10 text-slate-500'
-                                                }`}>
-                                                  K_{agency.k_oficina}
-                                                </span>
-                                              </div>
-                                            </button>
-                                          );
-                                        })}
-                                    </div>
-                                  </>
-                                ) : (
-                                  <div className="text-xs text-slate-500 p-3 bg-white/5 rounded-lg border border-white/10 text-center">
-                                    {form.department ? `No hay agencias DAC activas para retiro en ${form.department}.` : 'Seleccioná un departamento arriba para ver agencias disponibles.'}
-                                  </div>
-                                )}
-                                
-                                {step2Errors[`agency_${storeKey}`] && (
-                                  <p className="text-red-500 text-xs font-semibold">{step2Errors[`agency_${storeKey}`]}</p>
-                                )}
-                              </div>
-                            )}
-
-                            {/* Specific cost / loading status for this package */}
-                            <div className="px-1 text-xs">
-                              {isCostLoading && (
-                                <div className="text-amber-400 font-semibold flex items-center gap-1.5">
-                                  <span className="w-3 h-3 border-2 border-amber-400 border-t-transparent rounded-full animate-spin inline-block" />
-                                  <span>Calculando costo de envío...</span>
-                                </div>
-                              )}
-                              {hasCostError && (
-                                <div className="text-red-400 font-semibold leading-relaxed">
-                                  {dacShippingError || "No pudimos calcular el costo de envío para este paquete."}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
                 </div>
 
                 {/* Step 2 Nav */}
