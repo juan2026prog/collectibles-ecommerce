@@ -109,7 +109,7 @@ Invocación directa a `https://csnudufkpfzveoonjumy.supabase.co/functions/v1/dac
 | QA-020 | Respuestas asíncronas fuera de orden | `quoteRequestIdRef` + `AbortController` | **PASS** |
 | QA-021 | Persistencia de modalidad elegida | `userSelectedMethodsRef` | **PASS** |
 | QA-022 | Vendedor sin retiro habilitado | Unit + E2E (`QA-023`) | **PASS** |
-| QA-023 | Carrito multivendedor mixto | E2E Browser (fixture) | **PASS** *(Staging DB sin productos de terceros)* |
+| QA-023 | Carrito multivendedor mixto | **E2E Browser + Staging DB real (`MV-001`)** | **PASS** (`COL-20261204-0022/0023/0024`) |
 | QA-024 | Navegación hacia atrás y adelante | `checkout_navigation.test.ts` (9/9) | **PASS** |
 | QA-025 | Checkout mobile | E2E Browser 390×844 + screenshot | **PASS** |
 | QA-026 | Checkout desktop | E2E Browser 1280×800 + screenshot | **PASS** |
@@ -117,23 +117,32 @@ Invocación directa a `https://csnudufkpfzveoonjumy.supabase.co/functions/v1/dac
 | QA-028 | Bloqueo de pago con cotización inválida | `isPaymentBlocked` + `isValidShippingCost` | **PASS** |
 | QA-029 | Regresión del checkout internacional | Unit + guardas `Checkout.tsx` | **PASS** |
 | QA-030 | Ausencia de errores de consola | E2E Browser (`consoleErrors === []`) | **PASS** |
-| QA-031 | Persistencia correcta de datos del pedido | **Staging real `create-order`** (A, B, C, E) | **PASS** *(Escenario D multivendedor sin datos en Staging)* |
-| QA-032 | Protección contra cotizaciones cruzadas entre vendedores | `costsByVendor[storeKey]` aislado | **PASS** |
+| QA-031 | Persistencia correcta de datos del pedido | **Staging real `create-order` (A, B, C, D/MV-001, E/FREE-001)** | **PASS** |
+| QA-032 | Protección contra cotizaciones cruzadas entre vendedores | **Staging real `MV-001` & `FREE-001`** (`order_suborders`) | **PASS** |
 
 ---
 
-## 6. Riesgos residuales, Bloqueos y Plan de Rollback
+## 6. Cierre de Riesgos Residuales — Fase 1.2
 
-- **Bloqueos / Observaciones:**
-  1. **DAC externo en Staging:** Staging utiliza `https://staging-sim.local/dac` (simulador UAT no destructivo que retorna `$260` domicilio / `$210` agencia), por lo que la comunicación contra el WebService productivo externo de DAC no pudo certificarse en Staging.
-  2. **Escenario D multivendedor en Staging DB:** Staging no tiene productos publicados con `vendor_id IS NOT NULL` para probar persistencia real multivendedor en `create-order`.
-  3. **RLS lectura `profiles`:** En Staging, un usuario autenticado puede leer filas de `profiles` de otro usuario (`UPDATE` sí está bloqueado).
-- **Plan de Rollback:**
-  - Revertir PR `#68` en `main` (`git revert -m 1 <merge_commit_sha>`) para disparar el redespliegue automático en Vercel al estado previo.
+| Punto | Resultado | Evidencia verificada |
+|---|---|---|
+| **SEC-001** (Privacidad de `profiles`) | **PASS** | **Producción (`cobtsgkwcftvexaarwmo`)** ya restringía lectura y escritura al propio usuario (`profiles_select_own`, `profiles_update_own`, `profiles_insert_self`, `profiles_admin_all`). **Staging (`csnudufkpfzveoonjumy`)** tenía la política legada `"Public profiles read"` (`qual: true`); se aplicó migración versionada `20261204120000_fix_profiles_rls_staging_parity.sql` y se verificó en vivo: `userBCanReadUserA: false`, `anonCanReadUserA: false`, `userBCanUpdateUserA: false`, `userACanReadOwn: true`. |
+| **DAC-001** (WebService externo DAC) | **BLOCKED** | Producción tiene `dac` activo (`environment: production`, `supports_api: true`) con autenticación por sesión (`wsLogin` + `wsObtieneCosto_Nuevo`, `Entrega: 1` domicilio / `2` agencia, moneda `UYU`, sin fallback `$180`). Staging utiliza `https://staging-sim.local/dac` (`$260` / `$210`). No se copiaron credenciales productivas a Staging ni se ejecutaron llamadas externas sin autorización explícita de DAC UAT. |
+| **MV-001** (Multivendedor real en Staging) | **PASS** | Vendedor y productos sintéticos creados y limpiados en Staging. Órdenes reales en `orders` + `order_suborders`: `COL-20261204-0022` (`pickup` `$0` + `dac_home` `$260`, total `$1.065`), `COL-20261204-0023` (`soydelivery` `$169` + `pickup` `$0`, total `$974`), `COL-20261204-0024` (`dac_agency` `$210` + `dac_home` `$260`, total `$1.275`). Cero contaminación cruzada. |
+| **FREE-001** (Envío gratuito real en Staging) | **PASS** | Con `free_shipping_threshold = '1500'`: bajo umbral `$800` (`COL-20261204-0025`, envío `$260`, total `$1.060`); umbral exacto `$1.500` (`COL-20261204-0020`, envío `$0`, total `$1.500`); sobre umbral `$2.500` (`COL-20261204-0021`, envío `$0`, total `$2.500`). Envío gratis por vendedor (`min_amount: 700`) en carrito mixto (`COL-20261204-0028`, Collectibles `$260` + Vendedor `$0`, total `$1.065`). `site_settings` restaurado a valores originales. |
+| **SCHEMA-001** (Diferencias Staging vs Prod) | **PASS** | `profiles.shipping_address` existe en Producción y falta en Staging (`order_suborders` es la tabla real de subórdenes en ambos; `orders.refunds` no existe en Staging). El fallback en `CustomerPortal.tsx` y `Checkout.tsx` solo actúa ante `42703` / `PGRST204` de `shipping_address`, sin ocultar errores de permisos, auth o red ni perder datos. |
+| **GIT-001** (Integridad de PR #68) | **PASS** | `HEAD` local === `origin/fix/checkout-shipping-address-consistency` === `gh pr view 68`; PR `MERGEABLE`, 7/7 checks en `SUCCESS`, diff limpio contra `main`. |
 
 ---
 
-## 7. Estado definitivo de los 6 Gates y Recomendación Final
+## 7. Riesgos residuales, Bloqueos y Plan de Rollback
+
+- **Bloqueo pendiente:** Certificación en vivo contra el WebService externo de DAC con credenciales UAT autorizadas (**DAC-001**).
+- **Plan de Rollback:** Revertir PR `#68` en `main` (`git revert -m 1 <merge_commit_sha>`) para disparar el redespliegue automático en Vercel al estado previo.
+
+---
+
+## 8. Estado definitivo de los 6 Gates y Recomendación Final
 
 | Gate | Estado | Detalle |
 |---|---|---|
@@ -141,5 +150,5 @@ Invocación directa a `https://csnudufkpfzveoonjumy.supabase.co/functions/v1/dac
 | Gate 2 — Implementación funcional | **PASS** | ENV-001 a ENV-013 implementados y verificados. |
 | Gate 3 — Calidad técnica | **PASS** | `typecheck`, `vite build`, `eslint` (0 errores) y 26 tests Vitest aprobados. |
 | Gate 4 — UX/UI | **PASS** | 4/4 Playwright E2E + captura real en Staging (`staging_qa011_compact_primary.png`). |
-| Gate 5 — Integraciones (Staging) | **PASS WITH OBSERVATIONS** | QA-011, QA-012 (`staging-sim.local/dac`) y QA-031 (A, B, C, E) ejecutados y verificados en Staging real (`csnudufkpfzveoonjumy`); sin WS externo de DAC ni productos de terceros en Staging. |
-| Gate 6 — Production Readiness | **CONDITIONAL / NO-GO automático** | Conforme al criterio estricto de no declarar `PRODUCTION_READY / GO` mientras no exista prueba contra credenciales autorizadas de DAC externo ni datos multivendedor reales en Staging. **Listo para revisión del propietario y autorización de merge.** |
+| Gate 5 — Integraciones (Staging) | **PASS WITH OBSERVATIONS** | SEC-001, MV-001, FREE-001, QA-011 y QA-031 aprobados en Staging real; **DAC-001** externo bloqueado por ausencia de credenciales UAT autorizadas (`staging-sim.local/dac` en Staging). |
+| Gate 6 — Production Readiness | **NO-GO (condicionado a DAC-001)** | Todos los controles internos, seguridad RLS, multivendedor y envío gratuito están certificados (`PASS`). Únicamente permanece `BLOCKED` la prueba contra el WebService externo real de DAC (**DAC-001**); se recomienda **NO-GO automático** hasta que el propietario autorice o ejecute la verificación de cotización DAC externa en producción/UAT tras el merge. |
