@@ -363,6 +363,7 @@ export async function triggerPostPaymentActions(
                   .insert({
                     order_id: orderId,
                     suborder_id: sub.id,
+                    vendor_id: sub.vendor_id ?? null,
                     provider_key: resolvedCode,
                     tracking_code: null,
                     internal_reference: `COL-${sub.suborder_number}`,
@@ -417,6 +418,23 @@ export async function triggerPostPaymentActions(
                 if (queueErr) {
                   throw new Error(`Failed to insert queue item: ${queueErr.message}`);
                 }
+              }
+
+              // Trigger shipping-worker immediately post-payment (non-blocking; pg_cron provides recovery)
+              const runtimeUrl = Deno.env.get("SUPABASE_URL") || "";
+              const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+              if (runtimeUrl && serviceKey) {
+                await fetch(`${runtimeUrl}/functions/v1/shipping-worker`, {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    "Authorization": `Bearer ${serviceKey}`,
+                  },
+                  body: JSON.stringify({ trigger: "post_payment", order_id: orderId }),
+                  signal: AbortSignal.timeout(4000),
+                }).catch((trigErr: any) => {
+                  console.warn("[Post-Payment] shipping-worker immediate trigger deferred to cron:", trigErr?.message);
+                });
               }
             },
           });

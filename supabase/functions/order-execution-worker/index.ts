@@ -220,6 +220,21 @@ Deno.serve(async (req: Request) => {
             }
           }
           console.log(`[Recover Worker ${workerId}] Shipment ${shipmentId} verified and enqueued for ${providerCode}`);
+          const runtimeUrl = Deno.env.get("SUPABASE_URL") || "";
+          const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+          if (runtimeUrl && serviceKey) {
+            await fetch(`${runtimeUrl}/functions/v1/shipping-worker`, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "Authorization": `Bearer ${serviceKey}`,
+              },
+              body: JSON.stringify({ trigger: "order_execution_worker" }),
+              signal: AbortSignal.timeout(4000),
+            }).catch((trigErr: any) => {
+              console.warn(`[Recover Worker ${workerId}] shipping-worker trigger deferred to cron:`, trigErr?.message);
+            });
+          }
         }
 
         // Mark COMPLETED with strict lease ownership check

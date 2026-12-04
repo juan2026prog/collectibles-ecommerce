@@ -2396,12 +2396,32 @@ Intentos Cola: ${qItem?.attempts || 0}
       {activeTab === 'control-tower' && (
         <div className="space-y-6 animate-fade-in">
           <div className="bg-white border border-gray-200 rounded-xl shadow-sm p-6">
-            <h3 className="font-black text-gray-900 text-lg mb-1 flex items-center gap-2">
-              <Activity className="w-5 h-5 text-blue-600" /> Torre de Control Logística
-            </h3>
-            <p className="text-sm text-gray-500 mb-6">
-              Monitorea el estado en tiempo real, latencia de API, tasa de éxito y volumen de envíos para cada transportista conectado.
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+              <div>
+                <h3 className="font-black text-gray-900 text-lg mb-1 flex items-center gap-2">
+                  <Activity className="w-5 h-5 text-blue-600" /> Torre de Control Logística
+                </h3>
+                <p className="text-sm text-gray-500">
+                  Monitorea el estado en tiempo real, cola automática (`shipping_queue`), latencia de API y tasa de éxito.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const { data, error } = await supabase.functions.invoke('shipping-worker', { body: { trigger: 'admin_contingency' } });
+                    if (error) throw error;
+                    toast.success(data?.message || 'Cola logística procesada');
+                    loadDashboardData();
+                  } catch (err: any) {
+                    toast.error(`Error procesando cola: ${err.message}`);
+                  }
+                }}
+                className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Procesar Cola Pendiente (Contingencia)
+              </button>
+            </div>
 
             <div className="grid gap-6 md:grid-cols-2">
               {/* Courier Card: DAC */}
