@@ -152,3 +152,42 @@ Invocación directa a `https://csnudufkpfzveoonjumy.supabase.co/functions/v1/dac
 | Gate 4 — UX/UI | **PASS** | 4/4 Playwright E2E + captura real en Staging (`staging_qa011_compact_primary.png`). |
 | Gate 5 — Integraciones (Staging) | **PASS WITH OBSERVATIONS** | SEC-001, MV-001, FREE-001, QA-011 y QA-031 aprobados en Staging real; **DAC-001** externo bloqueado por ausencia de credenciales UAT autorizadas (`staging-sim.local/dac` en Staging). |
 | Gate 6 — Production Readiness | **NO-GO (condicionado a DAC-001)** | Todos los controles internos, seguridad RLS, multivendedor y envío gratuito están certificados (`PASS`). Únicamente permanece `BLOCKED` la prueba contra el WebService externo real de DAC (**DAC-001**); se recomienda **NO-GO automático** hasta que el propietario autorice o ejecute la verificación de cotización DAC externa en producción/UAT tras el merge. |
+
+---
+
+## 9. Fase 1.3 — Certificación de DAC, Etiquetas, Impresión de Pedidos y Tracking
+
+### 9.1 Resultado definitivo de DAC-001
+- **`git diff main...HEAD -- supabase/functions/`:** **0 archivos modificados** en Edge Functions respecto a `main` (Producción). `dac-get-cost` (`wsLogin`, `wsObtieneCosto_Nuevo`, identificación de agencias `k_oficina`, moneda `UYU`, ausencia de fallback `$180`) permanece técnicamente inalterado.
+- **Estado de prueba externa:** **BLOCKED** en Staging por ausencia de credenciales UAT autorizadas de DAC (`staging-sim.local/dac` en `csnudufkpfzveoonjumy`). Para certificar en vivo contra el WebService externo sin afectar pedidos reales, el propietario debe autorizar una consulta de solo lectura `wsObtieneCosto_Nuevo` desde Producción o proveer credenciales UAT dedicadas de DAC.
+
+### 9.2 Inventario y remediaciones LOG-001 a LOG-004
+- **LOG-001 (Generación de envío, guía y tracking):** `AdminOrders.tsx` y `shipping-worker/index.ts` ya integran generación DAC/SoyDelivery, bloqueo cuando `payment_status !== 'approved'`, persistencia de `tracking_code` / `external_guide` / `shipping_label_url` en `shipments`, `order_suborders` y `orders`, y sincronización de tracking (`trackDacShipment`). En `AdminOrders.tsx` se agregó aviso explícito para `shipping_method === 'pickup'` (sin exigir tracking externo).
+- **LOG-002 (Etiqueta de envío):** `ShipmentLabelModal.tsx` soporta pestaña de etiqueta oficial del courier (`shipping_label_url` PDF) y etiqueta interna térmica `100 × 150 mm` (`A6`) / `A4` con remitente, destinatario, destino/agencia, tracking, barcode/QR y reimpresión incrementando `label_version` sin duplicar envíos. Se conectó el botón **`Etiqueta / Remito`** por cada suborden no-pickup dentro de `AdminOrders.tsx`.
+- **LOG-003 (Impresión del pedido A4):** Se extrajo el helper compartido `frontend/src/lib/orderPrint.ts` (`buildOrderPrintHtml` / `printOrderDetail`), reutilizado tanto en `CustomerPortal.tsx` como en `AdminOrders.tsx` (botón **`Imprimir pedido`**). Incluye número de pedido, fecha, datos del cliente, productos, variantes, precios unitarios, descuentos, subtotal, envío, total, modalidad/dirección/agencia, estado de pago, `@page { size: A4; margin: 15mm; }` y leyenda `"Documento no válido como factura fiscal."`.
+- **LOG-004 (Acciones en Admin):** Desde el detalle de cada orden en `AdminOrders.tsx` quedan accesibles `Imprimir pedido`, `Etiqueta / Remito` por suborden (cuando no es `pickup`), `Crear / Reintentar Guía DAC`, `Regenerar etiqueta DAC` y `Sincronizar tracking`.
+
+### 9.3 Idempotencia de migración RLS (`20261204120000_fix_profiles_rls_staging_parity.sql`)
+- Verificado contra las políticas existentes en Producción (`cobtsgkwcftvexaarwmo`): la migración usa `DROP POLICY IF EXISTS` + `CREATE POLICY` sobre `profiles_select_own`, `profiles_insert_self` y `profiles_update_own`, dejando intacta `profiles_admin_all`. Es **segura e idempotente** ante una eventual ejecución en Producción (no ejecutada en Producción).
+
+### 9.4 Matriz de pruebas QA-033 a QA-046
+
+| ID | Escenario | Tipo de prueba | Resultado |
+|---|---|---|---|
+| QA-033 | Generación y persistencia del número de envío | **Staging DB real** (`fase13_staging_cert`) + `shipping-worker` audit | **PASS** (`QA-DAC-1796400356779`) |
+| QA-034 | Persistencia de guía y tracking DAC | **Staging DB real** (`shipments` + `order_suborders` + `orders`) | **PASS** *(creación externa DAC WS bloqueada sin credenciales UAT)* |
+| QA-035 | Persistencia de identificadores Soy Delivery | Auditoría `shipping-worker/index.ts` | **PASS** *(sin despacho live en Staging)* |
+| QA-036 | Obtención de etiqueta del operador | Auditoría `ShipmentLabelModal` (`official` tab) + `AdminOrders` (`getDacLabel`) | **PASS (Código) / BLOCKED (Live DAC PDF)** |
+| QA-037 | Visualización y descarga de etiqueta | `ShipmentLabelModal.tsx` (`handleDownloadPDF` / PDF oficial) | **PASS** |
+| QA-038 | Impresión de etiqueta sin recortes | `ShipmentLabelModal.tsx` (`@page { size: 100mm 150mm }` / `A4`) | **PASS** |
+| QA-039 | Reimpresión sin duplicar envío | **Staging DB real** (`label_version: 1 -> 2`, `shipments.length === 1`) | **PASS** |
+| QA-040 | Impresión del detalle del pedido desde Admin | Vitest `buildOrderPrintHtml` + `AdminOrders.tsx` (`Imprimir pedido`) | **PASS** |
+| QA-041 | Consistencia con el detalle de compra del cliente | Helper compartido `orderPrint.ts` en `CustomerPortal` y `AdminOrders` | **PASS** |
+| QA-042 | Retiro en local sin tracking externo | **Staging DB real** (`pickupHasNoShipment: true`) + Vitest + UI notice | **PASS** |
+| QA-043 | Asociación correcta en pedidos multivendedor | **Staging DB real** (suborden DAC + suborden Pickup aisladas) | **PASS** |
+| QA-044 | Protección contra generación duplicada | **Staging DB real** (`reprintSingleShipment: true`) + `isCreatingDac` lock | **PASS** |
+| QA-045 | Permisos de acceso a etiquetas y pedidos | **Staging DB real RLS** (`userBCanReadOrder/Suborder/Shipment === false`) | **PASS** |
+| QA-046 | Regresión del checkout existente | `npm run build` + `eslint` + Vitest (28/28) + Playwright (4/4) | **PASS** |
+
+### 9.5 Recomendación definitiva
+- **NO-GO automático para producción** únicamente por el bloqueo externo **DAC-001** (ausencia de credenciales UAT autorizadas para `wsObtieneCosto_Nuevo` / `wsNuevaGuia` en Staging). Todo el código frontend, la seguridad RLS, la impresión A4 compartida, el acceso a etiquetas por suborden en AdminOrders, la persistencia multivendedor y el envío gratuito están **certificados y aprobados (`PASS`)**.

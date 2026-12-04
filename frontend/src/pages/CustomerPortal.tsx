@@ -29,6 +29,7 @@ import {
   promotePrimaryAddress,
   removeAddressAtIndex,
 } from '../lib/addressNormalization';
+import { printOrderDetail } from '../lib/orderPrint';
 
 function getOrderItemImage(item: any): string {
   const img = item.products?.images?.[0];
@@ -200,132 +201,14 @@ export default function CustomerPortal() {
       !['cancelled', 'cancelada', 'refunded', 'expired'].includes(String(order?.status || '').toLowerCase())
     );
     if (!isApproved) {
-      alert('La factura está disponible únicamente para compras confirmadas y pagas.');
+      alert('El comprobante está disponible únicamente para compras confirmadas y pagas.');
       return;
     }
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
-
-    const orderDate = new Date(order.created_at).toLocaleDateString('es-UY', { year: 'numeric', month: 'long', day: 'numeric' });
-    const orderNumber = order.order_number || order.id.slice(0, 8).toUpperCase();
-    const hasIntl = order.order_items.some((item: any) => item.international_order_items && item.international_order_items.length > 0);
-    const courier = order.shipping_address?.international_courier_name || order.shipping_address?.international_courier || 'N/A';
-    const suite = order.shipping_address?.international_customer_code || order.shipping_address?.international_suite || '';
-
-    let itemsHtml = '';
-    order.order_items.forEach((item: any) => {
-      const isItemIntl = item.international_order_items && item.international_order_items.length > 0;
-      itemsHtml += `
-        <tr>
-          <td style="padding: 12px; border-bottom: 1px solid #eee;">
-            <div style="font-weight: bold; color: #1e293b;">${item.products?.title || 'Producto'}</div>
-            ${isItemIntl ? `<div style="font-size: 10px; color: #0284c7; font-weight: bold; margin-top: 2px;">PRODUCTO INTERNACIONAL</div>` : ''}
-          </td>
-          <td style="padding: 12px; border-bottom: 1px solid #eee; text-align: center;">${item.quantity}</td>
-          <td style="padding: 12px; border-bottom: 1px solid #eee; text-align: right;">${formatOrderAmount(item.unit_price, order.currency)}</td>
-          <td style="padding: 12px; border-bottom: 1px solid #eee; text-align: right; font-weight: bold;">${formatOrderAmount(item.total_price ?? (item.unit_price * item.quantity), order.currency)}</td>
-        </tr>
-      `;
+    printOrderDetail({
+      order,
+      formatAmount: formatOrderAmount,
+      paymentStatusLabel: order.payment_status,
     });
-
-    const htmlContent = `
-      <html>
-        <head>
-          <title>Factura - ${orderNumber}</title>
-          <style>
-            body { font-family: 'Inter', system-ui, sans-serif; color: #334155; margin: 0; padding: 40px; }
-            .header { display: flex; justify-content: space-between; border-bottom: 2px solid #f1f5f9; padding-bottom: 20px; margin-bottom: 30px; }
-            .logo { font-size: 24px; font-weight: 900; color: #f00856; text-transform: uppercase; }
-            .invoice-title { font-size: 20px; font-weight: 800; text-align: right; }
-            .details { display: flex; justify-content: space-between; margin-bottom: 30px; font-size: 13px; }
-            .details-col { width: 48%; }
-            .details-title { font-weight: bold; text-transform: uppercase; color: #64748b; font-size: 10px; letter-spacing: 1px; margin-bottom: 8px; }
-            .table { width: 100%; border-collapse: collapse; margin-bottom: 30px; }
-            .table th { background: #f8fafc; padding: 12px; text-align: left; font-size: 11px; font-weight: bold; text-transform: uppercase; color: #64748b; border-bottom: 2px solid #e2e8f0; }
-            .totals { display: flex; flex-direction: column; align-items: flex-end; font-size: 14px; margin-top: 20px; }
-            .total-row { display: flex; justify-content: space-between; width: 300px; padding: 6px 0; }
-            .total-row.grand { font-size: 18px; font-weight: bold; color: #f00856; border-top: 2px solid #f1f5f9; padding-top: 12px; margin-top: 6px; }
-            .footer { text-align: center; font-size: 11px; color: #94a3b8; border-top: 1px solid #f1f5f9; padding-top: 20px; margin-top: 50px; }
-          </style>
-        </head>
-        <body>
-          <div class="header">
-            <div>
-              <div class="logo">Collectibles.uy</div>
-              <div style="font-size: 12px; color: #64748b; margin-top: 4px;">Collectibles Uruguay S.R.L.</div>
-            </div>
-            <div class="invoice-title">
-              <div>COMPROBANTE DE COMPRA</div>
-              <div style="font-size: 14px; font-weight: normal; color: #64748b; margin-top: 4px;">Orden #${orderNumber}</div>
-            </div>
-          </div>
-          
-          <div class="details">
-            <div class="details-col">
-              <div class="details-title">DATOS DE COMPRA</div>
-              <div><b>Fecha:</b> ${orderDate}</div>
-              <div><b>Método de Pago:</b> ${order.payment_method?.toUpperCase()}</div>
-              <div><b>Email:</b> ${order.customer_email}</div>
-            </div>
-            <div class="details-col" style="text-align: right;">
-              <div class="details-title">INFORMACIÓN DE ENTREGA</div>
-              <div><b>Cliente:</b> ${order.shipping_address?.first_name || ''} ${order.shipping_address?.last_name || ''}</div>
-              ${hasIntl ? `
-                <div><b>Modalidad:</b> Entrega en courier de Miami</div>
-                <div><b>Courier:</b> ${courier.toUpperCase()}</div>
-                <div><b>Casilla / Suite:</b> ${suite || 'N/A'}</div>
-              ` : `
-                <div><b>Dirección:</b> ${order.shipping_address?.street || ''} ${order.shipping_address?.apartment || ''}</div>
-                <div><b>Localidad:</b> ${order.shipping_address?.city || ''}, ${order.shipping_address?.department || ''}</div>
-              `}
-            </div>
-          </div>
-
-          <table class="table">
-            <thead>
-              <tr>
-                <th>Descripción</th>
-                <th style="text-align: center; width: 80px;">Cant</th>
-                <th style="text-align: right; width: 120px;">Precio Unit.</th>
-                <th style="text-align: right; width: 120px;">Total</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${itemsHtml}
-            </tbody>
-          </table>
-
-          <div class="totals">
-            <div class="total-row">
-              <span style="color: #64748b;">Subtotal Productos:</span>
-              <span>${formatOrderAmount(Number(order.total_amount) - Number(order.total_shipping || 0), order.currency)}</span>
-            </div>
-            <div class="total-row">
-              <span style="color: #64748b;">Envío Local (Uruguay):</span>
-              <span>${formatOrderAmount(Number(order.total_shipping || 0), order.currency)}</span>
-            </div>
-            <div class="total-row grand">
-              <span>Total del Pedido:</span>
-              <span>${formatOrderAmount(order.total_amount, order.currency)}</span>
-            </div>
-          </div>
-
-          <div class="footer">
-            <p>Este documento es un comprobante oficial de compra emitido por Collectibles.uy.</p>
-            <p>Vázquez 1418, Montevideo, Uruguay · R.U.T. 219988220011</p>
-          </div>
-
-          <script>
-            window.onload = function() {
-              window.print();
-            };
-          </script>
-        </body>
-      </html>
-    `;
-
-    printWindow.document.write(htmlContent);
-    printWindow.document.close();
   };
 
   const [ordersLoading, setOrdersLoading] = useState<boolean>(false);
