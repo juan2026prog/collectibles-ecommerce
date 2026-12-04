@@ -7,6 +7,7 @@ import {
 import { useToast } from '../../components/admin/Toast';
 import { supabase } from '../../lib/supabase';
 import { updateCachedSettings } from '../../hooks/useSiteSettings';
+import ShipmentLabelModal from '../../components/ShipmentLabelModal';
 
 const INITIAL_ZONES = {
   near: { price: 169, label: 'Zonas cercanas', id: 'near', subzones: ['Zona 5', 'Zona 6', 'Zona 7'], barrios: [
@@ -362,6 +363,7 @@ Intentos Cola: ${qItem?.attempts || 0}
   
   // UI States
   const [viewingZone, setViewingZone] = useState<string | null>(null);
+  const [labelModalSuborderId, setLabelModalSuborderId] = useState<string | null>(null);
   const [editingPrice, setEditingPrice] = useState<string | null>(null);
   const [editPriceValue, setEditPriceValue] = useState('');
 
@@ -1314,6 +1316,16 @@ Intentos Cola: ${qItem?.attempts || 0}
                             >
                               <Clock className="w-4 h-4" />
                             </button>
+
+                            {s.suborder_id && (
+                              <button
+                                onClick={() => setLabelModalSuborderId(s.suborder_id)}
+                                className="p-1.5 text-indigo-500 hover:text-indigo-700 rounded transition-colors inline-flex"
+                                title="Ver / Descargar / Imprimir Etiqueta"
+                              >
+                                <FileText className="w-4 h-4" />
+                              </button>
+                            )}
                             
                             {qItem && qItem.status !== 'completed' && (
                               <button
@@ -2614,6 +2626,13 @@ Intentos Cola: ${qItem?.attempts || 0}
               </div>
            </div>
         </div>
+      )}
+
+      {labelModalSuborderId && (
+        <ShipmentLabelModal
+          suborderId={labelModalSuborderId}
+          onClose={() => setLabelModalSuborderId(null)}
+        />
       )}
     </div>
   );

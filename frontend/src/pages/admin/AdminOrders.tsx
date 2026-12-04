@@ -7,6 +7,7 @@ import { useConfirmModal } from '../../components/admin/ConfirmModal';
 import { createDacShipment, getDacLabel, trackDacShipment } from '../../lib/dac';
 import ResponsiveDataList from '../../components/admin/ResponsiveDataList';
 import FilterDrawer from '../../components/admin/FilterDrawer';
+import ShipmentLabelModal from '../../components/ShipmentLabelModal';
 import { BackofficePageHeader, BackofficeSearch, BackofficeTabs, BackofficeStatusBadge, BackofficeActionMenu } from '../../components/backoffice';
 
 const SUPABASE_URL = 'https://cobtsgkwcftvexaarwmo.supabase.co';
@@ -140,6 +141,7 @@ export default function AdminOrders() {
   const [soyDeliveryShipment, setSoyDeliveryShipment] = useState<any | null>(null);
   const [soyDeliveryEvents, setSoyDeliveryEvents] = useState<any[]>([]);
   const [isSyncingSoyDelivery, setIsSyncingSoyDelivery] = useState(false);
+  const [labelModalSuborderId, setLabelModalSuborderId] = useState<string | null>(null);
 
   // MBE Shipping Logs & International Tracking States
   const [mbeLogs, setMbeLogs] = useState<any[]>([]);
@@ -2365,6 +2367,17 @@ export default function AdminOrders() {
                       </div>
                     )}
 
+                    {sdSuborder?.id && (
+                      <button
+                        type="button"
+                        onClick={() => setLabelModalSuborderId(sdSuborder.id)}
+                        className="w-full py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-lg flex items-center justify-center gap-1.5 text-xs"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        Ver / Descargar / Imprimir Etiqueta
+                      </button>
+                    )}
+
                     {isIncident && sdSuborder?.id && (
                       <button
                         type="button"
@@ -2375,6 +2388,13 @@ export default function AdminOrders() {
                         <RefreshCw className={`w-3.5 h-3.5 ${isSyncingSoyDelivery ? 'animate-spin' : ''}`} />
                         {isSyncingSoyDelivery ? 'Sincronizando contingencia...' : 'Reintentar Contratación SoyDelivery (Contingencia)'}
                       </button>
+                    )}
+
+                    {labelModalSuborderId && (
+                      <ShipmentLabelModal
+                        suborderId={labelModalSuborderId}
+                        onClose={() => setLabelModalSuborderId(null)}
+                      />
                     )}
                   </div>
                 );
