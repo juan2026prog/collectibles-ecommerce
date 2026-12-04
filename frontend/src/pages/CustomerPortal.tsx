@@ -24,6 +24,11 @@ import CustomerRequestsTab from '../components/customer/CustomerRequestsTab';
 import OrderResolutionModal from '../components/customer/OrderResolutionModal';
 import { MessageSquare } from 'lucide-react';
 import { useSiteSettings } from '../hooks/useSiteSettings';
+import {
+  normalizeUruguayAddress,
+  promotePrimaryAddress,
+  removeAddressAtIndex,
+} from '../lib/addressNormalization';
 
 function getOrderItemImage(item: any): string {
   const img = item.products?.images?.[0];
@@ -38,12 +43,17 @@ interface SavedAddress {
   apartment: string;
   city: string;
   department: string;
+  barrio?: string;
+  reference?: string;
   postal_code: string;
   country: string;
+  ci?: string;
+  phone?: string;
+  recipient_name?: string;
 }
 
 const EMPTY_ADDRESS: SavedAddress = {
-  label: '', street: '', apartment: '', city: '', department: '', postal_code: '', country: 'Uruguay'
+  label: '', street: '', apartment: '', city: '', department: '', barrio: '', reference: '', postal_code: '', country: 'Uruguay'
 };
 
 export default function CustomerPortal() {
@@ -139,6 +149,8 @@ export default function CustomerPortal() {
   // Addresses (up to 3)
   const [addresses, setAddresses] = useState<SavedAddress[]>([]);
   const [editingAddr, setEditingAddr] = useState<number | null>(null);
+  const [addressActionError, setAddressActionError] = useState<string | null>(null);
+  const [savingPrimaryIdx, setSavingPrimaryIdx] = useState<number | null>(null);
 
   // Password change
   const [currentPw, setCurrentPw] = useState('');
@@ -672,14 +684,19 @@ export default function CustomerPortal() {
 
       // Load profile
       const { data: profileData } = await supabase
-        .from('profiles').select('first_name, last_name, phone, saved_addresses, is_vendor, collector_nickname, collector_avatar_url').eq('id', user!.id).single();
+        .from('profiles').select('first_name, last_name, phone, saved_addresses, shipping_address, is_vendor, collector_nickname, collector_avatar_url').eq('id', user!.id).single();
       if (profileData) {
         setFirstName(profileData.first_name || '');
         setLastName(profileData.last_name || '');
         setPhone(profileData.phone || '');
         setCollectorNickname(profileData.collector_nickname || '');
         setCollectorAvatarUrl(profileData.collector_avatar_url || '');
-        setAddresses(Array.isArray(profileData.saved_addresses) ? profileData.saved_addresses : []);
+        const rawAddresses = Array.isArray(profileData.saved_addresses) && profileData.saved_addresses.length > 0
+          ? profileData.saved_addresses
+          : (profileData.shipping_address && (profileData.shipping_address.street || profileData.shipping_address.department)
+              ? [{ label: 'Casa', ...profileData.shipping_address }]
+              : []);
+        setAddresses(rawAddresses.map((a: any) => normalizeUruguayAddress(a)));
         setIsVendor(!!profileData.is_vendor);
       }
 
@@ -763,22 +780,30 @@ export default function CustomerPortal() {
 
     setSavingProfile(true);
     setProfileSaved(false);
+    setAddressActionError(null);
 
     const cleanNick = collectorNickname.trim();
+    const normalizedAddresses = addresses.map((a) => normalizeUruguayAddress(a));
 
-    await supabase.from('profiles').update({
+    const { error } = await supabase.from('profiles').update({
       first_name: firstName,
       last_name: lastName,
       phone,
       collector_nickname: cleanNick || null,
       collector_avatar_url: collectorAvatarUrl.trim() || null,
-      saved_addresses: addresses,
+      saved_addresses: normalizedAddresses,
       // Keep shipping_address as the first address for backward compatibility
-      shipping_address: addresses.length > 0 ? addresses[0] : {},
+      shipping_address: normalizedAddresses.length > 0 ? normalizedAddresses[0] : {},
       updated_at: new Date().toISOString(),
     }).eq('id', user.id);
 
     setSavingProfile(false);
+    if (error) {
+      setAddressActionError('No pudimos guardar tus datos y direcciones. Intentá nuevamente.');
+      return;
+    }
+
+    setAddresses(normalizedAddresses);
     setProfileSaved(true);
     setEditingAddr(null);
     setTimeout(() => setProfileSaved(false), 3000);
@@ -786,6 +811,7 @@ export default function CustomerPortal() {
 
   function addAddress() {
     if (addresses.length >= 3) return;
+    setAddressActionError(null);
     const labels = ['Casa', 'Trabajo', 'Otra'];
     const usedLabels = addresses.map(a => a.label);
     const nextLabel = labels.find(l => !usedLabels.includes(l)) || `Dirección ${addresses.length + 1}`;
@@ -793,9 +819,49 @@ export default function CustomerPortal() {
     setEditingAddr(addresses.length);
   }
 
-  function removeAddress(idx: number) {
-    setAddresses(addresses.filter((_, i) => i !== idx));
+  async function handleSetPrimaryAddress(idx: number) {
+    if (!user || idx <= 0 || idx >= addresses.length) return;
+    setAddressActionError(null);
+    setSavingPrimaryIdx(idx);
+    const previous = addresses;
+    const reordered = promotePrimaryAddress(addresses, idx).map((a) => normalizeUruguayAddress(a));
+    setAddresses(reordered);
+
+    const { error } = await supabase.from('profiles').update({
+      saved_addresses: reordered,
+      shipping_address: reordered.length > 0 ? reordered[0] : {},
+      updated_at: new Date().toISOString(),
+    }).eq('id', user.id);
+
+    setSavingPrimaryIdx(null);
+    if (error) {
+      setAddresses(previous);
+      setAddressActionError('No pudimos actualizar tu dirección principal. Intentá nuevamente.');
+      return;
+    }
+
+    setProfileSaved(true);
+    setTimeout(() => setProfileSaved(false), 3000);
+  }
+
+  async function removeAddress(idx: number) {
+    setAddressActionError(null);
+    const previous = addresses;
+    const nextAddresses = removeAddressAtIndex(addresses, idx).map((a) => normalizeUruguayAddress(a));
+    setAddresses(nextAddresses);
     setEditingAddr(null);
+
+    if (!user) return;
+    const { error } = await supabase.from('profiles').update({
+      saved_addresses: nextAddresses,
+      shipping_address: nextAddresses.length > 0 ? nextAddresses[0] : {},
+      updated_at: new Date().toISOString(),
+    }).eq('id', user.id);
+
+    if (error) {
+      setAddresses(previous);
+      setAddressActionError('No pudimos eliminar la dirección. Intentá nuevamente.');
+    }
   }
 
   function updateAddress(idx: number, field: keyof SavedAddress, value: string) {
@@ -1819,11 +1885,20 @@ export default function CustomerPortal() {
                           {idx === 0 && <span className="text-[10px] font-bold uppercase bg-primary-500/15 text-primary-600 px-2 py-0.5 rounded-full">Principal</span>}
                         </div>
                         <div className="flex items-center gap-1">
-                          {idx !== 0 && editingAddr === null && <button type="button" className="text-xs text-primary-500 px-2" onClick={() => setAddresses(prev => [prev[idx], ...prev.filter((_, i) => i !== idx)])}>Hacer principal</button>}
-                          <button onClick={() => setEditingAddr(editingAddr === idx ? null : idx)} className="p-1.5 text-slate-500 hover:text-primary-600 hover:bg-primary-500/10  transition-colors">
+                          {idx !== 0 && editingAddr === null && (
+                            <button
+                              type="button"
+                              disabled={savingPrimaryIdx !== null}
+                              className="text-xs font-semibold text-primary-500 hover:text-primary-400 px-2 py-1 rounded transition-colors disabled:opacity-50"
+                              onClick={() => handleSetPrimaryAddress(idx)}
+                            >
+                              {savingPrimaryIdx === idx ? 'Guardando...' : 'Hacer principal'}
+                            </button>
+                          )}
+                          <button type="button" onClick={() => setEditingAddr(editingAddr === idx ? null : idx)} className="p-1.5 text-slate-500 hover:text-primary-600 hover:bg-primary-500/10  transition-colors">
                             <Edit3 className="w-4 h-4" />
                           </button>
-                          <button onClick={() => removeAddress(idx)} className="p-1.5 text-slate-500 hover:text-red-600 hover:bg-red-50  transition-colors">
+                          <button type="button" onClick={() => removeAddress(idx)} className="p-1.5 text-slate-500 hover:text-red-600 hover:bg-red-50  transition-colors">
                             <Trash2 className="w-4 h-4" />
                           </button>
                         </div>
@@ -1839,13 +1914,15 @@ export default function CustomerPortal() {
                               onChange={val => updateAddress(idx, 'street', val)}
                               onSelect={(details) => {
                                 const updated = [...addresses];
-                                updated[idx] = {
+                                const normalized = normalizeUruguayAddress({
                                   ...updated[idx],
                                   street: details.street || updated[idx].street,
                                   city: details.city || updated[idx].city,
-                                  department: details.department ? (DEPARTAMENTOS.find((d: string) => d.toLowerCase() === details.department.toLowerCase()) || details.department) : updated[idx].department,
+                                  barrio: details.barrio || updated[idx].barrio,
+                                  department: details.department ? (DEPARTAMENTOS.find((d: string) => d.toLowerCase() === details.department!.toLowerCase()) || details.department) : updated[idx].department,
                                   postal_code: details.postal_code || updated[idx].postal_code,
-                                };
+                                });
+                                updated[idx] = normalized;
                                 setAddresses(updated);
                               }}
                             />
@@ -1857,22 +1934,52 @@ export default function CustomerPortal() {
                           <div className="grid grid-cols-2 gap-4">
                             <div>
                               <label className="form-label">Departamento</label>
-                              <select className="form-input" value={addr.department} onChange={e => { updateAddress(idx, 'department', e.target.value); updateAddress(idx, 'city', ''); }}>
+                              <select
+                                className="form-input"
+                                value={addr.department}
+                                onChange={e => {
+                                  const dep = e.target.value;
+                                  setAddresses(prev => prev.map((a, i) => i === idx ? {
+                                    ...a,
+                                    department: dep,
+                                    city: dep === 'Montevideo' ? 'Montevideo' : '',
+                                    barrio: '',
+                                  } : a));
+                                }}
+                              >
                                 <option value="">Seleccionar...</option>
                                 {DEPARTAMENTOS.map((dep: string) => <option key={dep} value={dep}>{dep}</option>)}
                               </select>
                             </div>
                             <div>
-                              <label className="form-label">Localidad / Barrio</label>
-                              <select className="form-input" value={addr.city} onChange={e => updateAddress(idx, 'city', e.target.value)} disabled={!addr.department}>
+                              <label className="form-label">{addr.department === 'Montevideo' ? 'Barrio' : 'Localidad'}</label>
+                              <select
+                                className="form-input"
+                                value={addr.department === 'Montevideo' ? (addr.barrio || (addr.city !== 'Montevideo' ? addr.city : '')) : addr.city}
+                                onChange={e => {
+                                  const val = e.target.value;
+                                  setAddresses(prev => prev.map((a, i) => i === idx ? {
+                                    ...a,
+                                    city: a.department === 'Montevideo' ? 'Montevideo' : val,
+                                    barrio: a.department === 'Montevideo' ? val : '',
+                                  } : a));
+                                }}
+                                disabled={!addr.department}
+                              >
                                 <option value="">Seleccionar...</option>
                                 {addr.department && URUGUAY_LOCATIONS[addr.department]?.map((loc: string) => <option key={loc} value={loc}>{loc}</option>)}
                               </select>
                             </div>
                           </div>
-                          <div className="w-1/2">
-                            <label className="form-label">Código Postal</label>
-                            <input className="form-input" value={addr.postal_code} onChange={e => updateAddress(idx, 'postal_code', e.target.value)} placeholder="11100" />
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div>
+                              <label className="form-label">Código Postal</label>
+                              <input className="form-input" value={addr.postal_code} onChange={e => updateAddress(idx, 'postal_code', e.target.value)} placeholder="11100" />
+                            </div>
+                            <div>
+                              <label className="form-label">Referencias de entrega (opcional)</label>
+                              <input className="form-input" value={addr.reference || ''} onChange={e => updateAddress(idx, 'reference', e.target.value)} placeholder="Portón negro, esquina..." />
+                            </div>
                           </div>
                         </div>
                       ) : (
@@ -1881,7 +1988,14 @@ export default function CustomerPortal() {
                           {addr.street ? (
                             <>
                               <p>{addr.street}{addr.apartment ? `, ${addr.apartment}` : ''}</p>
-                              <p className="text-slate-500">{[addr.city, addr.department, addr.postal_code].filter(Boolean).join(', ')}</p>
+                              <p className="text-slate-500">
+                                {[
+                                  addr.department === 'Montevideo' ? (addr.barrio || (addr.city !== 'Montevideo' ? addr.city : '')) : addr.city,
+                                  addr.department,
+                                  addr.postal_code,
+                                ].filter(Boolean).join(', ')}
+                              </p>
+                              {addr.reference && <p className="text-xs text-slate-500 mt-0.5">Ref: {addr.reference}</p>}
                             </>
                           ) : (
                             <p className="text-slate-500 italic">Dirección incompleta — hacé clic en el lápiz para editar.</p>
@@ -1896,6 +2010,11 @@ export default function CustomerPortal() {
           </div>
 
           {/* Save Button */}
+          {addressActionError && (
+            <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-sm text-red-400 font-medium">
+              {addressActionError}
+            </div>
+          )}
           <div className="flex items-center gap-4">
             <button onClick={saveProfile} disabled={savingProfile} className="btn-primary px-8 py-3 flex items-center gap-2">
               {savingProfile ? <>Guardando...</> : profileSaved ? <><Check className="w-4 h-4" /> Guardado</> : <><Save className="w-4 h-4" /> Guardar Todo</>}

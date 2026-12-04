@@ -1,0 +1,155 @@
+import { isLocationInSoyDeliveryZone, parseEnabledSoyDeliveryZones } from '../utils/uruguayLocations';
+
+export type CheckoutShippingMethodId =
+  | 'delivery'
+  | 'soydelivery'
+  | 'pickup'
+  | 'dac_home'
+  | 'dac_agency'
+  | 'ues'
+  | 'correo_uruguayo'
+  | 'manual'
+  | 'international_courier_direct';
+
+export interface SuborderShippingSelection {
+  method: CheckoutShippingMethodId;
+  selectedAgency?: any | null;
+}
+
+/**
+ * Validates that a shipping quote cost is a finite non-negative number.
+ */
+export function isValidShippingCost(cost: unknown): cost is number {
+  return typeof cost === 'number' && Number.isFinite(cost) && cost >= 0;
+}
+
+/**
+ * Resolves the initial default shipping method for a store group.
+ * Domestic orders default to local pickup whenever the seller has pickup configured
+ * with a valid address (ENV-001).
+ */
+export function resolveDefaultPackageMethod(params: {
+  storeKey: string;
+  country: string;
+  vendorData: any;
+  department: string;
+  cityOrBarrio: string;
+  settings: Record<string, string>;
+  globalProviders: Record<string, boolean>;
+}): CheckoutShippingMethodId {
+  const { storeKey, country, vendorData, department, cityOrBarrio, settings, globalProviders } = params;
+
+  if (storeKey === 'international') {
+    return 'international_courier_direct';
+  }
+
+  const isCollectiblesGroup = storeKey === 'collectibles' || storeKey === 'platform';
+  const pickupAddress = (
+    vendorData?.shipping_settings?.pickup?.address ||
+    vendorData?.default_address?.address ||
+    ''
+  ).trim();
+  const pickupActive = isCollectiblesGroup ? true : !!vendorData?.shipping_settings?.pickup?.active;
+
+  if (country === 'Uruguay' && pickupActive && pickupAddress.length > 0) {
+    return 'pickup';
+  }
+
+  const enabledSdZones = parseEnabledSoyDeliveryZones(settings['shipping_soydelivery_zones']);
+  const sdPlatformEnabled = settings['shipping_soydelivery_enabled'] !== 'false' && !!globalProviders['soydelivery'];
+  const sdPlatformCov = sdPlatformEnabled && isLocationInSoyDeliveryZone(department, cityOrBarrio, enabledSdZones);
+
+  if (isCollectiblesGroup) {
+    return sdPlatformCov ? 'soydelivery' : 'dac_home';
+  }
+
+  const vendorSettings = vendorData?.shipping_settings || {};
+  if (vendorSettings.dac?.active) return 'dac_home';
+  if (vendorSettings.ues?.active) return 'ues';
+  if (vendorSettings.correo_uruguayo?.active) return 'correo_uruguayo';
+  if (vendorSettings.manual?.active) return 'manual';
+  if (vendorData?.has_soydelivery_byoc) return 'soydelivery';
+
+  return 'dac_home';
+}
+
+/**
+ * Builds a deterministic signature of all inputs that affect shipping quotes (ENV-010).
+ * Any change to products, variants, quantities, weights, destination, agency, method,
+ * vendor config, or free-shipping thresholds produces a different signature.
+ */
+export function buildShippingQuoteSignature(params: {
+  items: any[];
+  uniqueStoreKeys: string[];
+  subordersShipping: Record<string, SuborderShippingSelection>;
+  form: {
+    country: string;
+    department: string;
+    city: string;
+    barrio: string;
+    street: string;
+    phone: string;
+    ci: string;
+  };
+  freeShippingThreshold: number;
+  settings: Record<string, string>;
+  globalProviders: Record<string, boolean>;
+  vendorsData: Record<string, any>;
+  recalculateTrigger: number;
+}): string {
+  const itemFingerprint = params.items.map((it) => ({
+    p: it.product_id || '',
+    v: it.variant_id || '',
+    q: Number(it.quantity || 0),
+    pr: Number(it.price || 0),
+    vd: it.vendor_id || 'platform',
+    vs: it.vendor_store_id || '',
+    w: Number(it.weight_kg || 0),
+    intl: !!it.is_international,
+  }));
+
+  const shippingFingerprint = params.uniqueStoreKeys.map((key) => {
+    const sel = params.subordersShipping[key];
+    return {
+      k: key,
+      m: sel?.method || '',
+      agId: sel?.selectedAgency?.id || '',
+      agK: sel?.selectedAgency?.k_oficina || '',
+    };
+  });
+
+  const vendorFingerprint = params.uniqueStoreKeys.map((key) => {
+    const v = params.vendorsData[key];
+    return {
+      k: key,
+      ss: v?.shipping_settings || null,
+      da: v?.default_address || null,
+      byoc: !!v?.has_soydelivery_byoc,
+    };
+  });
+
+  return JSON.stringify({
+    items: itemFingerprint,
+    shipping: shippingFingerprint,
+    form: {
+      c: params.form.country,
+      d: params.form.department,
+      ct: params.form.city,
+      b: params.form.barrio,
+      s: params.form.street,
+      ph: params.form.phone,
+      ci: params.form.ci,
+    },
+    fst: params.freeShippingThreshold,
+    sd: {
+      en: params.settings['shipping_soydelivery_enabled'],
+      z: params.settings['shipping_soydelivery_zones'],
+      pn: params.settings['shipping_soydelivery_price_near'],
+      pm: params.settings['shipping_soydelivery_price_medium'],
+      pf: params.settings['shipping_soydelivery_price_far'],
+    },
+    gp: params.globalProviders,
+    vf: vendorFingerprint,
+    rt: params.recalculateTrigger,
+  });
+}
