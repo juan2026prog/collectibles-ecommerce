@@ -26,6 +26,8 @@ import { formatUSD } from '../lib/formatters';
 import { classifyHost } from '../lib/marketEngine/domainMarketResolver';
 import { classifyCheckoutHandoff, readCheckoutHandoff, saveCheckoutHandoff, clearCheckoutHandoff, withCheckoutTimeout, type CheckoutHandoff, type CheckoutReturnDecision } from '../lib/checkout-navigation';
 import { clearRecoveredCheckout, checkoutFingerprint } from '../lib/checkout-recovery';
+import { normalizeUruguayAddress, isUruguayHomeAddressComplete } from '../lib/addressNormalization';
+import { buildShippingQuoteSignature, isValidShippingCost, resolveDefaultPackageMethod } from '../lib/checkoutShipping';
 
 const PROVINCIAS_ARGENTINA = [
   "Buenos Aires",
@@ -564,6 +566,11 @@ export default function Checkout() {
   const [affiliateCode, setAffiliateCode] = useState('');
   const [savedAddresses, setSavedAddresses] = useState<any[]>([]);
   const [selectedAddress, setSelectedAddress] = useState<number>(-1);
+  const [showAddressSelector, setShowAddressSelector] = useState(false);
+  const [isEditingAddress, setIsEditingAddress] = useState(false);
+  const [shippingMethodNotices, setShippingMethodNotices] = useState<Record<string, string>>({});
+  const userSelectedMethodsRef = useRef<Set<string>>(new Set());
+  const quoteRequestIdRef = useRef(0);
   const [showPaymentMethodsModal, setShowPaymentMethodsModal] = useState(false);
   const [currentStep, setCurrentStep] = useState(1);
   const [emailOptIn, setEmailOptIn] = useState(false);
@@ -853,7 +860,7 @@ export default function Checkout() {
         options.push({
           id: 'dac_home',
           name: 'DAC a domicilio',
-          available: false,
+          available: true,
           reason: 'Falta dirección o ciudad de destino.',
           show: true
         });
@@ -870,40 +877,38 @@ export default function Checkout() {
           id: 'dac_home',
           name: 'DAC a domicilio',
           available: true,
-          cost: vendorShippingCosts[storeKey] ?? 180,
+          cost: subordersShipping[storeKey]?.method === 'dac_home' ? vendorShippingCosts[storeKey] : undefined,
           show: true
         });
       }
 
-      // DAC Agency option (only for Interior)
-      if (!isMontevideo) {
-        const suborderSel = subordersShipping[storeKey];
-        const suborderAgency = suborderSel?.selectedAgency || selectedAgency;
-        if (!suborderAgency) {
-          options.push({
-            id: 'dac_agency',
-            name: 'Retiro en agencia DAC',
-            available: false,
-            reason: 'Falta seleccionar agencia de destino.',
-            show: true
-          });
-        } else if (dacShippingError && !vendorShippingCosts[storeKey] && subordersShipping[storeKey]?.method === 'dac_agency') {
-          options.push({
-            id: 'dac_agency',
-            name: 'Retiro en agencia DAC',
-            available: false,
-            reason: dacShippingError || 'No pudimos calcular el costo de envío.',
-            show: true
-          });
-        } else {
-          options.push({
-            id: 'dac_agency',
-            name: 'Retiro en agencia DAC',
-            available: true,
-            cost: vendorShippingCosts[storeKey] ?? 180,
-            show: true
-          });
-        }
+      // DAC Agency option (Interior agencies; always selectable so buyers aren't blocked by initial Montevideo default)
+      const suborderSel = subordersShipping[storeKey];
+      const suborderAgency = suborderSel?.selectedAgency;
+      if (!suborderAgency) {
+        options.push({
+          id: 'dac_agency',
+          name: 'Retiro en agencia DAC',
+          available: true,
+          reason: 'Falta seleccionar agencia de destino.',
+          show: true
+        });
+      } else if (dacShippingError && !vendorShippingCosts[storeKey] && subordersShipping[storeKey]?.method === 'dac_agency') {
+        options.push({
+          id: 'dac_agency',
+          name: 'Retiro en agencia DAC',
+          available: false,
+          reason: dacShippingError || 'No pudimos calcular el costo de envío.',
+          show: true
+        });
+      } else {
+        options.push({
+          id: 'dac_agency',
+          name: 'Retiro en agencia DAC',
+          available: true,
+          cost: subordersShipping[storeKey]?.method === 'dac_agency' ? vendorShippingCosts[storeKey] : undefined,
+          show: true
+        });
       }
     } else {
       options.push({
@@ -1148,7 +1153,8 @@ export default function Checkout() {
 
   useEffect(() => {
     if (Object.keys(vendorsData).length === 0) return;
-    
+
+    const nextNotices: Record<string, string> = {};
     setSubordersShipping(prev => {
       const updated = { ...prev };
       let changed = false;
@@ -1160,42 +1166,40 @@ export default function Checkout() {
 
       uniqueStoreKeys.forEach(storeKey => {
         const isCollectiblesGroup = storeKey === 'collectibles' || storeKey === 'platform';
+        const v = vendorsData[storeKey];
 
         if (!updated[storeKey]) {
-          const v = vendorsData[storeKey];
-          let defaultMethod: any = 'dac_home';
-
-          if (storeKey === 'international') {
-            defaultMethod = 'international_courier_direct';
-          } else if (isCollectiblesGroup) {
-            defaultMethod = sdPlatformCov ? 'soydelivery' : 'dac_home';
-          } else {
-            const vendorSettings = v?.shipping_settings || {};
-            if (vendorSettings.pickup?.active) {
-              defaultMethod = 'pickup';
-            } else if (vendorSettings.dac?.active) {
-              defaultMethod = 'dac_home';
-            } else if (vendorSettings.ues?.active) {
-              defaultMethod = 'ues';
-            } else if (vendorSettings.correo_uruguayo?.active) {
-              defaultMethod = 'correo_uruguayo';
-            } else if (vendorSettings.manual?.active) {
-              defaultMethod = 'manual';
-            } else if ((v as any)?.has_soydelivery_byoc) {
-              defaultMethod = 'soydelivery';
-            }
-          }
-
+          const defaultMethod = resolveDefaultPackageMethod({
+            storeKey,
+            country: form.country,
+            vendorData: v,
+            department: form.department,
+            cityOrBarrio: resolvedCity,
+            settings,
+            globalProviders,
+          });
           updated[storeKey] = {
             method: defaultMethod,
             selectedAgency: null
           };
           changed = true;
-        } else if (isCollectiblesGroup && updated[storeKey].method !== 'pickup') {
-          if (sdPlatformCov && updated[storeKey].method !== 'soydelivery') {
+          return;
+        }
+
+        const currentMethod = updated[storeKey].method;
+        const isExplicitUserChoice = userSelectedMethodsRef.current.has(storeKey);
+
+        if (isCollectiblesGroup && currentMethod !== 'pickup') {
+          if (currentMethod === 'soydelivery' && !sdPlatformCov) {
+            updated[storeKey] = { method: 'dac_home', selectedAgency: null };
+            changed = true;
+            if (isExplicitUserChoice) {
+              nextNotices[storeKey] = 'Soy Delivery no tiene cobertura en el destino seleccionado; cambiamos este paquete a DAC a domicilio.';
+            }
+          } else if (!isExplicitUserChoice && sdPlatformCov && currentMethod !== 'soydelivery') {
             updated[storeKey] = { method: 'soydelivery', selectedAgency: null };
             changed = true;
-          } else if (!sdPlatformCov && (updated[storeKey].method === 'soydelivery' || updated[storeKey].method === 'delivery')) {
+          } else if (!isExplicitUserChoice && !sdPlatformCov && currentMethod === 'delivery') {
             updated[storeKey] = { method: 'dac_home', selectedAgency: updated[storeKey].selectedAgency || null };
             changed = true;
           }
@@ -1204,7 +1208,11 @@ export default function Checkout() {
 
       return changed ? updated : prev;
     });
-  }, [vendorsData, uniqueStoreKeys, form.department, form.barrio, form.city, settings, globalProviders]);
+
+    if (Object.keys(nextNotices).length > 0) {
+      setShippingMethodNotices(prev => ({ ...prev, ...nextNotices }));
+    }
+  }, [vendorsData, uniqueStoreKeys, form.country, form.department, form.barrio, form.city, settings, globalProviders]);
 
   // Destination type based on shipping form in Uruguay
   let destinationType = 'no_local_delivery';
@@ -1237,28 +1245,53 @@ export default function Checkout() {
 
   const isDacAgencyMode = form.department !== 'Montevideo' && dacDeliveryMode === 'dac_agency';
 
+  const hasAnyDelivery = uniqueStoreKeys.some(key => {
+    const sel = subordersShipping[key];
+    return sel && !['pickup', 'international_courier_direct'].includes(sel.method);
+  });
+
+  const hasAnyDac = uniqueStoreKeys.some(key => {
+    const sel = subordersShipping[key];
+    return sel && (sel.method === 'dac_home' || sel.method === 'dac_agency');
+  });
+
+  const hasAnyDacAgency = uniqueStoreKeys.some(key => {
+    const sel = subordersShipping[key];
+    return sel && sel.method === 'dac_agency';
+  });
+
+  const hasAnyHomeDelivery = uniqueStoreKeys.some(key => {
+    const sel = subordersShipping[key];
+    return sel && !['pickup', 'dac_agency', 'international_courier_direct'].includes(sel.method);
+  });
+
   useEffect(() => {
     if (shippingMethod === 'pickup' && hasPickupError) {
       setShippingMethod('delivery');
     }
   }, [hasPickupError, shippingMethod]);
 
-  // Synchronize selectedShippingMethod
+  // Synchronize legacy shippingMethod & selectedShippingMethod from subordersShipping
   useEffect(() => {
-    if (shippingMethod === 'pickup') {
+    if (!hasAnyDelivery) {
+      setShippingMethod('pickup');
       setSelectedShippingMethod('pickup');
-    } else if (form.department === 'Montevideo') {
-      setSelectedShippingMethod('delivery');
     } else {
-      setSelectedShippingMethod(dacDeliveryMode);
+      setShippingMethod('delivery');
+      if (hasAnyDacAgency && !hasAnyHomeDelivery) {
+        setSelectedShippingMethod('dac_agency');
+      } else if (hasAnyDac) {
+        setSelectedShippingMethod('dac_home');
+      } else {
+        setSelectedShippingMethod('delivery');
+      }
     }
-  }, [shippingMethod, form.department, dacDeliveryMode]);
+  }, [hasAnyDelivery, hasAnyDac, hasAnyDacAgency, hasAnyHomeDelivery]);
 
-  // Load DAC agencies when department changes (non-Montevideo)
+  // Load DAC agencies when department changes (non-Montevideo) and at least one package uses dac_agency
   useEffect(() => {
-    if (form.department === 'Montevideo' || !form.department || shippingMethod === 'pickup') {
+    if (form.department === 'Montevideo' || !form.department || !hasAnyDacAgency) {
       setDacAgencies([]);
-      setSelectedAgency(null);
       return;
     }
 
@@ -1279,7 +1312,7 @@ export default function Checkout() {
       }
     }
     loadAgencies();
-  }, [form.department, shippingMethod]);
+  }, [form.department, hasAnyDacAgency]);
 
   // Debug log for department
   useEffect(() => {
@@ -1295,28 +1328,50 @@ export default function Checkout() {
     }
   }, [selectedShippingMethod]);
 
-  const hasAnyDelivery = uniqueStoreKeys.some(key => {
-    const sel = subordersShipping[key];
-    return sel && !['pickup', 'international_courier_direct'].includes(sel.method);
-  });
+  const quoteSignature = useMemo(() => buildShippingQuoteSignature({
+    items,
+    uniqueStoreKeys,
+    subordersShipping,
+    form: {
+      country: form.country,
+      department: form.department,
+      city: form.city,
+      barrio: form.barrio,
+      street: form.street,
+      phone: form.phone,
+      ci: form.ci,
+    },
+    freeShippingThreshold,
+    settings,
+    globalProviders,
+    vendorsData,
+    recalculateTrigger,
+  }), [
+    items,
+    uniqueStoreKeys,
+    subordersShipping,
+    form.country,
+    form.department,
+    form.city,
+    form.barrio,
+    form.street,
+    form.phone,
+    form.ci,
+    freeShippingThreshold,
+    settings,
+    globalProviders,
+    vendorsData,
+    recalculateTrigger,
+  ]);
 
-  const hasAnyDac = uniqueStoreKeys.some(key => {
-    const sel = subordersShipping[key];
-    return sel && (sel.method === 'dac_home' || sel.method === 'dac_agency');
-  });
-
-  const hasAnyHomeDelivery = uniqueStoreKeys.some(key => {
-    const sel = subordersShipping[key];
-    return sel && !['pickup', 'dac_agency', 'international_courier_direct'].includes(sel.method);
-  });
-
-  // Reset DAC cost/error when changing delivery mode or shipping method
+  // Invalidate any previous quote immediately whenever quote inputs change (ENV-010)
   useEffect(() => {
+    quoteRequestIdRef.current += 1;
     setDacShippingCost(null);
     setDacShippingError(null);
     setDetectedKOficina(null);
     setVendorShippingCosts({});
-  }, [subordersShipping]);
+  }, [quoteSignature]);
 
   useEffect(() => {
     async function loadIntlRate() {
@@ -1364,7 +1419,7 @@ export default function Checkout() {
     }
 
     if (!hasAnyDelivery || !form.department) {
-      setDacShippingCost(null);
+      setDacShippingCost(hasAnyDelivery ? null : 0);
       setDacShippingError(null);
       setDetectedKOficina(null);
       setVendorShippingCosts({});
@@ -1391,27 +1446,30 @@ export default function Checkout() {
       return;
     }
 
-    if (isMontevideo) {
-      if (form.barrio === '') {
-        setDacShippingCost(null);
-        setDacShippingError(null);
-        setDetectedKOficina(null);
-        setVendorShippingCosts({});
-        setDacCalculationStatus('missing_data');
-        return;
-      }
-    } else {
-      if (!form.city) {
-        setDacShippingCost(null);
-        setDacShippingError(null);
-        setDetectedKOficina(null);
-        setVendorShippingCosts({});
-        setDacCalculationStatus('missing_data');
-        return;
+    if (hasAnyHomeDelivery) {
+      if (isMontevideo) {
+        if (form.barrio === '') {
+          setDacShippingCost(null);
+          setDacShippingError(null);
+          setDetectedKOficina(null);
+          setVendorShippingCosts({});
+          setDacCalculationStatus('missing_data');
+          return;
+        }
+      } else {
+        if (!form.city) {
+          setDacShippingCost(null);
+          setDacShippingError(null);
+          setDetectedKOficina(null);
+          setVendorShippingCosts({});
+          setDacCalculationStatus('missing_data');
+          return;
+        }
       }
     }
 
     let active = true;
+    const reqId = ++quoteRequestIdRef.current;
     const controller = new AbortController();
 
     async function fetchDacCost() {
@@ -1523,12 +1581,13 @@ export default function Checkout() {
                 signal: controller.signal
               });
 
-              if (!active) return;
+              if (!active || reqId !== quoteRequestIdRef.current) return;
               if (error) throw error;
 
-              if (data && data.success) {
-                costsByVendor[storeKey] = data.cost;
-                totalCost += data.cost;
+              if (data && data.success && isValidShippingCost(Number(data.cost))) {
+                const validatedCost = Number(data.cost);
+                costsByVendor[storeKey] = validatedCost;
+                totalCost += validatedCost;
                 lastKOficina = data.raw_response?.k_oficina || data.finalKOficina || null;
               } else {
                 throw new Error(data?.error || "Error al calcular costo DAC.");
@@ -1539,14 +1598,14 @@ export default function Checkout() {
           }
         }
 
-        if (!active) return;
+        if (!active || reqId !== quoteRequestIdRef.current) return;
         setVendorShippingCosts(costsByVendor);
         setDacShippingCost(totalCost);
         setDetectedKOficina(lastKOficina);
         setDacCalculationStatus('success');
 
       } catch (err: any) {
-        if (!active) return;
+        if (!active || reqId !== quoteRequestIdRef.current) return;
         const errorMessage = err.message || "Error calculando el costo de envío.";
         setDacShippingError(errorMessage);
         setDacCalculationStatus('error');
@@ -1576,22 +1635,14 @@ export default function Checkout() {
       clearTimeout(timer);
     };
   }, [
-    shippingMethod,
-    selectedShippingMethod,
-    dacDeliveryMode,
+    quoteSignature,
+    hasAnyDelivery,
+    hasAnyHomeDelivery,
+    hasAnyDac,
+    form.country,
     form.department,
     form.city,
     form.barrio,
-    form.street,
-    selectedAgency?.id,
-    selectedAgency?.k_oficina,
-    items.length,
-    total,
-    vendorsData,
-    recalculateTrigger,
-    subordersShipping,
-    hasAnyDelivery,
-    hasAnyDac
   ]);
 
 
@@ -1892,17 +1943,30 @@ export default function Checkout() {
     if (!user) return;
 
     async function loadProfile() {
-      const { data } = await supabase
+      let { data, error: profileErr } = await supabase
         .from('profiles')
         .select('first_name, last_name, phone, saved_addresses, shipping_address, is_admin')
         .eq('id', user.id)
         .single();
+      if (profileErr && (profileErr.message?.includes('shipping_address') || profileErr.code === 'PGRST204' || profileErr.code === '42703')) {
+        const fallback = await supabase
+          .from('profiles')
+          .select('first_name, last_name, phone, saved_addresses, is_admin')
+          .eq('id', user.id)
+          .single();
+        data = fallback.data as any;
+      }
 
       if (!data) return;
       setIsAdmin(!!data.is_admin);
-      const addresses = data.saved_addresses || [];
+      const rawAddresses = Array.isArray(data.saved_addresses) && data.saved_addresses.length > 0
+        ? data.saved_addresses
+        : (data.shipping_address && (data.shipping_address.street || data.shipping_address.department)
+            ? [{ label: 'Principal', ...data.shipping_address }]
+            : []);
+      const addresses = rawAddresses.map((a: any) => normalizeUruguayAddress(a));
       setSavedAddresses(addresses);
-      const address = addresses.length > 0 ? addresses[0] : (data.shipping_address || {});
+      const address = addresses.length > 0 ? addresses[0] : normalizeUruguayAddress(data.shipping_address || {});
       if (addresses.length > 0) setSelectedAddress(0);
 
       setForm((current) => ({
@@ -1915,7 +1979,7 @@ export default function Checkout() {
         apartment: address.apartment || current.apartment,
         city: address.city || current.city,
         department: address.department || current.department,
-        barrio: address.barrio || current.barrio || '',
+        barrio: address.barrio || '',
         reference: address.reference || current.reference || '',
         postal_code: address.postal_code || current.postal_code,
         country: address.country || current.country,
@@ -2331,17 +2395,12 @@ export default function Checkout() {
       if (dacCalculationStatus === 'loading' || dacCalculationStatus === 'error' || dacCalculationStatus === 'missing_data') {
         return true;
       }
-      if (dacShippingCost === null) {
+      if (dacShippingCost === null || !isValidShippingCost(dacShippingCost) || hasUnquotedShipping) {
         return true;
       }
 
       if (dacShippingError !== null) return true;
       if (!form.department || !form.phone) return true;
-
-      const hasAnyHomeDelivery = uniqueStoreKeys.some(key => {
-        const sel = subordersShipping[key];
-        return sel && !['pickup', 'dac_agency', 'international_courier_direct'].includes(sel.method);
-      });
 
       if (hasAnyHomeDelivery) {
         const isMvd = form.department === 'Montevideo';
@@ -2558,6 +2617,9 @@ export default function Checkout() {
       const primaryMethod = firstSelection?.method || 'pickup';
       const primaryAgency = firstSelection?.selectedAgency || null;
       const primaryDacMode = primaryMethod === 'dac_agency' ? 'agency' : 'home';
+      const allDomesticPickup = !hasAnyDelivery && !items.some(i => i.is_international);
+      const agencyOnlyDelivery = !hasAnyHomeDelivery && hasAnyDacAgency;
+      const firstAgencySelection = uniqueStoreKeys.map(k => subordersShipping[k]).find(s => s?.method === 'dac_agency' && s.selectedAgency)?.selectedAgency || primaryAgency;
 
       // Save international address if checked
       if (items.some(i => i.is_international) && saveIntlAddress && user) {
@@ -2601,15 +2663,15 @@ export default function Checkout() {
         shipping_address: {
           first_name: form.first_name,
           last_name: form.last_name,
-          street: primaryMethod === 'pickup' ? 'Retiro en local' : (primaryMethod === 'dac_agency' ? (primaryAgency?.address || primaryAgency?.office_name || 'Retiro en agencia DAC') : form.street),
+          street: allDomesticPickup ? 'Retiro en local' : (agencyOnlyDelivery ? (firstAgencySelection?.address || firstAgencySelection?.office_name || 'Retiro en agencia DAC') : form.street),
           apartment: form.apartment || undefined,
-          city: primaryMethod === 'pickup' ? 'Montevideo' : (primaryMethod === 'dac_agency' ? (primaryAgency?.city || primaryAgency?.locality || form.city || '') : form.city),
-          department: primaryMethod === 'pickup' ? 'Montevideo' : (primaryMethod === 'dac_agency' ? (primaryAgency?.department || form.department) : form.department),
+          city: allDomesticPickup ? 'Montevideo' : (agencyOnlyDelivery ? (firstAgencySelection?.city || firstAgencySelection?.locality || form.city || '') : (form.department === 'Montevideo' ? 'Montevideo' : form.city)),
+          department: allDomesticPickup ? 'Montevideo' : (agencyOnlyDelivery ? (firstAgencySelection?.department || form.department) : form.department),
           postal_code: form.postal_code || undefined,
           country: form.country,
-          barrio: primaryMethod === 'pickup' ? undefined : form.barrio,
-          reference: primaryMethod === 'pickup' ? undefined : form.reference,
-          ci: (primaryMethod === 'dac_home' || primaryMethod === 'dac_agency') ? form.ci : undefined,
+          barrio: allDomesticPickup || agencyOnlyDelivery ? undefined : form.barrio,
+          reference: allDomesticPickup || agencyOnlyDelivery ? undefined : form.reference,
+          ci: hasAnyDac ? form.ci : undefined,
           recipient_type: form.country === 'Argentina' ? (form.recipient_type as any) : undefined,
           dni: form.country === 'Argentina' && form.recipient_type === 'person' ? form.dni : undefined,
           cuit: form.country === 'Argentina' && form.recipient_type === 'company' ? form.cuit : undefined,
@@ -2799,16 +2861,16 @@ export default function Checkout() {
       };
     }
 
-    // 1. Mandatory base fields
-    if (!form.department) {
-      errorsList.push({
-        field: 'department',
-        code: 'REQUIRED',
-        message: 'El departamento es obligatorio.'
-      });
-    }
-    
+    // 1. Mandatory base fields (only when at least one package requires delivery)
     if (hasAnyDelivery) {
+      if (!form.department) {
+        errorsList.push({
+          field: 'department',
+          code: 'REQUIRED',
+          message: 'El departamento es obligatorio.'
+        });
+      }
+
       if (!form.phone || !form.phone.trim()) {
         errorsList.push({
           field: 'phone',
@@ -2816,12 +2878,6 @@ export default function Checkout() {
           message: 'El teléfono es obligatorio para coordinar el envío.'
         });
       }
-
-      // Check if any package is using home delivery (requires address)
-      const hasAnyHomeDelivery = uniqueStoreKeys.some(key => {
-        const sel = subordersShipping[key];
-        return sel && !['pickup', 'dac_agency'].includes(sel.method);
-      });
 
       if (hasAnyHomeDelivery) {
         if (isMvd) {
@@ -3001,14 +3057,9 @@ export default function Checkout() {
       return !!(form.email && form.first_name && form.last_name && form.phone);
     }
     if (step === 2) {
-      if (!form.department) return false;
       if (hasAnyDelivery) {
+        if (!form.department) return false;
         if (!form.phone || !form.phone.trim()) return false;
-        
-        const hasAnyHomeDelivery = uniqueStoreKeys.some(key => {
-          const sel = subordersShipping[key];
-          return sel && !['pickup', 'dac_agency'].includes(sel.method);
-        });
 
         if (hasAnyHomeDelivery) {
           const isMvd = form.department === 'Montevideo';
@@ -3033,7 +3084,7 @@ export default function Checkout() {
         if (!agenciesValid) return false;
 
         // Shipping calculation state check
-        if (dacCalculationStatus !== 'success' || dacShippingCost === null) return false;
+        if (dacCalculationStatus !== 'success' || dacShippingCost === null || !isValidShippingCost(dacShippingCost) || hasUnquotedShipping) return false;
       }
 
       // Group shipping validation
@@ -3640,68 +3691,364 @@ export default function Checkout() {
                   )}
 
                   {/* ═══════════════════════════════════════════════════════════ */}
-                  {/* SECCIÓN 1: DIRECCIÓN DE ENTREGA                            */}
+                  {/* SECCIÓN 2: OPCIONES DE ENVÍO POR PAQUETE                   */}
                   {/* ═══════════════════════════════════════════════════════════ */}
+                  <div className="space-y-4 pt-4 border-t border-neutral-800/80">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <h3 className="font-bold text-base text-white flex items-center gap-2">
+                          <Package className="w-4 h-4 text-primary-500" />
+                          1. Elegí cómo recibir cada paquete
+                        </h3>
+                        <p className="text-xs text-slate-400 mt-1">
+                          Cada tienda puede ofrecer métodos y costos diferentes según tu dirección.
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Quick Multi-Vendor Shipping Summary Banner */}
+                    <div className="p-4 rounded-xl bg-neutral-950 border border-neutral-800 flex flex-wrap items-center justify-between gap-3 text-xs md:text-sm font-semibold text-neutral-200">
+                      <div className="flex items-center gap-2">
+                        <span className="w-2.5 h-2.5 rounded-full bg-[#f00856] animate-pulse" />
+                        <span>{uniqueStoreKeys.length} {uniqueStoreKeys.length === 1 ? 'paquete' : 'paquetes en total'}</span>
+                      </div>
+                      <div className="flex items-center gap-3 text-xs">
+                        <span className="text-emerald-400 font-bold">
+                          {uniqueStoreKeys.filter(key => {
+                            const method = subordersShipping[key]?.method;
+                            return method === 'pickup' || (Object.prototype.hasOwnProperty.call(vendorShippingCosts, key) && vendorShippingCosts[key] === 0);
+                          }).length} envíos gratis
+                        </span>
+                        <span className="text-neutral-500">·</span>
+                        <span className="text-white font-bold">
+                          Total de envío: {hasUnquotedShipping ? 'Por calcular' : formatCheckoutTotal(shipping)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Package Cards list per vendor */}
+                    <div id="shipping-packages-block" className="space-y-6">
+                      {uniqueStoreKeys.map((storeKey, idx) => {
+                        const groupItems = items.filter(item => getStoreKey(item) === storeKey);
+                        const groupTotal = groupItems.reduce((sum, it) => sum + it.price * it.quantity, 0);
+                        const options = getVendorShippingOptions(storeKey, groupTotal);
+                        const selection = subordersShipping[storeKey] || { method: 'pickup', selectedAgency: null };
+                        const vendorName = getVendorName(storeKey);
+                        const vData = vendorsData[storeKey];
+                        const sSettings = vData?.shipping_settings || {};
+                        
+                        const isCostLoading = dacShippingLoading && (selection.method === 'dac_home' || selection.method === 'dac_agency');
+                        const packageCost = vendorShippingCosts[storeKey];
+                        const hasCostError = !!dacShippingError && packageCost === undefined && (selection.method === 'dac_home' || selection.method === 'dac_agency');
+                        
+                        return (
+                          <div key={storeKey} className="space-y-4">
+                            <PackageCard
+                              packageIndex={idx + 1}
+                              totalPackages={uniqueStoreKeys.length}
+                              storeKey={storeKey}
+                              vendorName={vendorName}
+                              vendorLogo={vData?.default_address?.address ? null : null}
+                              items={groupItems.map(gi => ({
+                                id: gi.product_id || (gi as any).id || (gi as any).variant_id || '',
+                                title: gi.title,
+                                image_url: getProductImage(gi),
+                                price: gi.price,
+                                quantity: gi.quantity
+                              }))}
+                              groupTotal={groupTotal}
+                              freeShippingThreshold={freeShippingThreshold}
+                              vendorFreeShippingMin={Number(sSettings.free_shipping?.min_amount || 0)}
+                              vendorFreeShippingActive={!!sSettings.free_shipping?.active}
+                              shippingOptions={options}
+                              selectedMethodId={selection.method}
+                              onSelectMethod={(methodId) => {
+                                userSelectedMethodsRef.current.add(storeKey);
+                                setShippingMethodNotices(prev => {
+                                  if (!prev[storeKey]) return prev;
+                                  const next = { ...prev };
+                                  delete next[storeKey];
+                                  return next;
+                                });
+                                setSubordersShipping(prev => ({
+                                  ...prev,
+                                  [storeKey]: {
+                                    method: methodId as any,
+                                    selectedAgency: methodId === 'dac_agency' ? prev[storeKey]?.selectedAgency : null
+                                  }
+                                }));
+                              }}
+                            />
+
+                            {shippingMethodNotices[storeKey] && (
+                              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-start gap-2">
+                                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                                <span>{shippingMethodNotices[storeKey]}</span>
+                              </div>
+                            )}
+
+                            {/* Specific agency selector for this package if Retiro en agencia DAC is chosen */}
+                            {selection.method === 'dac_agency' && (
+                              <div className="mt-4 pt-4 border-t border-white/10 space-y-3">
+                                <div className="space-y-1.5">
+                                  <label className="form-label text-xs flex items-center gap-1.5 text-slate-300">
+                                    <MapPin className="w-3.5 h-3.5 text-amber-500" />
+                                    Departamento para retiro en agencia DAC ({vendorName})
+                                  </label>
+                                  <select
+                                    className="form-input text-xs"
+                                    value={form.department && form.department !== 'Montevideo' ? form.department : ''}
+                                    onChange={(e) => {
+                                      const dep = e.target.value;
+                                      handleDepartmentChange(dep);
+                                      setSubordersShipping(prev => ({
+                                        ...prev,
+                                        [storeKey]: {
+                                          ...prev[storeKey],
+                                          selectedAgency: null,
+                                        }
+                                      }));
+                                    }}
+                                  >
+                                    <option value="">Seleccionar departamento del interior...</option>
+                                    {DEPARTAMENTOS.filter(d => d !== 'Montevideo').map(dep => (
+                                      <option key={dep} value={dep}>{dep}</option>
+                                    ))}
+                                  </select>
+                                </div>
+
+                                <label className="form-label text-xs flex items-center gap-1.5 text-slate-300">
+                                  <Building2 className="w-3.5 h-3.5 text-amber-500" />
+                                  Seleccioná una agencia DAC para {vendorName} {form.department && form.department !== 'Montevideo' ? `en ${form.department}` : ''}
+                                </label>
+
+                                {dacAgencies.length > 0 ? (
+                                  <>
+                                    {dacAgencies.length > 4 && (
+                                      <div className="relative">
+                                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-500" />
+                                        <input
+                                          type="text"
+                                          placeholder="Buscar agencia..."
+                                          className="form-input pl-9 text-xs"
+                                          value={agencySearchTerm}
+                                          onChange={e => setAgencySearchTerm(e.target.value)}
+                                        />
+                                      </div>
+                                    )}
+                                    <div className="max-h-48 overflow-y-auto space-y-2 pr-1 scrollbar-thin">
+                                      {dacAgencies
+                                        .filter(a => {
+                                          if (!agencySearchTerm.trim()) return true;
+                                          const term = agencySearchTerm.toLowerCase();
+                                          return (
+                                            a.office_name?.toLowerCase().includes(term) ||
+                                            a.city?.toLowerCase().includes(term) ||
+                                            a.locality?.toLowerCase().includes(term) ||
+                                            a.address?.toLowerCase().includes(term)
+                                          );
+                                        })
+                                        .map((agency) => {
+                                          const isAgencySelected = selection.selectedAgency?.id === agency.id;
+                                          return (
+                                            <button
+                                              key={agency.id}
+                                              type="button"
+                                              onClick={() => {
+                                                setSubordersShipping(prev => ({
+                                                  ...prev,
+                                                  [storeKey]: {
+                                                    ...prev[storeKey],
+                                                    selectedAgency: agency
+                                                  }
+                                                }));
+                                              }}
+                                              className={`w-full text-left p-3 rounded-lg border-2 transition-all ${
+                                                isAgencySelected
+                                                  ? 'border-amber-500 bg-amber-500/10'
+                                                  : 'border-white/10 bg-white/5 hover:border-amber-500/30 hover:bg-white/[0.07]'
+                                              }`}
+                                            >
+                                              <div className="flex items-center justify-between">
+                                                <div>
+                                                  <div className="font-bold text-sm text-white">{agency.office_name}</div>
+                                                  {agency.address && (
+                                                    <div className="text-[11px] text-slate-400 mt-0.5">{agency.address}</div>
+                                                  )}
+                                                  {agency.city && (
+                                                    <div className="text-[11px] text-slate-500 mt-0.5">
+                                                      {agency.city}{agency.locality ? `, ${agency.locality}` : ''}
+                                                    </div>
+                                                  )}
+                                                </div>
+                                                <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
+                                                  isAgencySelected
+                                                    ? 'bg-amber-500 text-white'
+                                                    : 'bg-white/10 text-slate-500'
+                                                }`}>
+                                                  K_{agency.k_oficina}
+                                                </span>
+                                              </div>
+                                            </button>
+                                          );
+                                        })}
+                                    </div>
+                                  </>
+                                ) : (
+                                  <div className="text-xs text-slate-500 p-3 bg-white/5 rounded-lg border border-white/10 text-center">
+                                    {form.department ? `No hay agencias DAC activas para retiro en ${form.department}.` : 'Seleccioná un departamento arriba para ver agencias disponibles.'}
+                                  </div>
+                                )}
+                                
+                                {step2Errors[`agency_${storeKey}`] && (
+                                  <p className="text-red-500 text-xs font-semibold">{step2Errors[`agency_${storeKey}`]}</p>
+                                )}
+                              </div>
+                            )}
+
+                            {/* Specific cost / loading status for this package */}
+                            <div className="px-1 text-xs">
+                              {isCostLoading && (
+                                <div className="text-amber-400 font-semibold flex items-center gap-1.5">
+                                  <span className="w-3 h-3 border-2 border-amber-400 border-t-transparent rounded-full animate-spin inline-block" />
+                                  <span>Calculando costo de envío...</span>
+                                </div>
+                              )}
+                              {hasCostError && (
+                                <div className="text-red-400 font-semibold leading-relaxed">
+                                  {dacShippingError || "No pudimos calcular el costo de envío para este paquete."}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  {(hasAnyDelivery || form.country === 'Argentina') && (
+                    <div className="space-y-4">
+                  {/* SECCIÓN 2: DIRECCIÓN DE ENTREGA (solo si hay envío a domicilio o internacional Argentina) */}
+                  {(hasAnyHomeDelivery || form.country === 'Argentina') && (
                   <div className="space-y-4">
                     <div className="flex items-center justify-between border-b border-neutral-800/80 pb-3">
                       <h3 className="font-bold text-base text-white flex items-center gap-2">
                         <MapPin className="w-4 h-4 text-primary-500" />
-                        1. Dirección de entrega
+                        2. Dirección de entrega
                       </h3>
                       <span className="text-xs text-slate-400 font-medium">
                         {form.country === 'Argentina' ? 'Envío internacional (MBE)' : 'Uruguay'}
                       </span>
                     </div>
 
-                    <div className="bg-blue-500/5 border border-blue-500/20 p-3.5 rounded-xl flex items-start gap-2.5 text-xs text-blue-300">
-                      <Info className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
-                      <span>Usaremos esta dirección para calcular cobertura, costos y métodos disponibles para cada tienda.</span>
-                    </div>
-
-                    {/* Excepción Retiro en Local para todos los paquetes */}
-                    {uniqueStoreKeys.length > 0 && uniqueStoreKeys.every(key => subordersShipping[key]?.method === 'pickup') && (
-                      <div className="bg-emerald-500/10 border border-emerald-500/30 p-3.5 rounded-xl text-xs text-emerald-300 flex items-start gap-2">
-                        <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                        <span>No necesitás ingresar dirección de calle porque seleccionaste retiro en local para todos los paquetes.</span>
+                    {savedAddresses.length > 0 && hasAnyHomeDelivery && form.country !== 'Argentina' && selectedAddress >= 0 && !isEditingAddress && isUruguayHomeAddressComplete(form) && (
+                      <div className="p-4 rounded-xl border border-primary-500/40 bg-primary-500/5 space-y-3" data-testid="compact-saved-address-card">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-bold text-sm text-white">
+                                {savedAddresses[selectedAddress]?.label || `Dirección ${selectedAddress + 1}`}
+                              </span>
+                              {selectedAddress === 0 && (
+                                <span className="text-[10px] font-bold uppercase bg-primary-500/20 text-primary-300 px-2 py-0.5 rounded-full">
+                                  Principal
+                                </span>
+                              )}
+                            </div>
+                            {(form.first_name || form.last_name) && (
+                              <p className="text-xs text-slate-300 font-medium">
+                                {[form.first_name, form.last_name].filter(Boolean).join(' ')}
+                              </p>
+                            )}
+                            <p className="text-xs text-slate-200">
+                              {form.street}{form.apartment ? `, ${form.apartment}` : ''}
+                            </p>
+                            <p className="text-xs text-slate-400">
+                              {[
+                                form.department === 'Montevideo' ? form.barrio : form.city,
+                                form.department,
+                                form.postal_code,
+                              ].filter(Boolean).join(', ')}
+                            </p>
+                            {form.phone && (
+                              <p className="text-xs text-slate-400">Tel: {form.phone}</p>
+                            )}
+                            {form.reference && (
+                              <p className="text-xs text-slate-400">Ref: {form.reference}</p>
+                            )}
+                          </div>
+                          <div className="flex flex-col sm:flex-row items-end sm:items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setShowAddressSelector(prev => !prev)}
+                              className="text-xs font-semibold text-primary-400 hover:text-primary-300 px-2.5 py-1.5 rounded-lg border border-primary-500/30 hover:bg-primary-500/10 transition-colors"
+                            >
+                              {showAddressSelector ? 'Cerrar' : 'Cambiar dirección'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsEditingAddress(true);
+                                setShowAddressSelector(false);
+                              }}
+                              className="text-xs font-semibold text-slate-300 hover:text-white px-2.5 py-1.5 rounded-lg border border-white/10 hover:bg-white/5 transition-colors"
+                            >
+                              Editar
+                            </button>
+                          </div>
+                        </div>
                       </div>
                     )}
 
-                    {savedAddresses.length > 0 && hasAnyHomeDelivery && (
+                    {savedAddresses.length > 0 && hasAnyHomeDelivery && form.country !== 'Argentina' && (showAddressSelector || selectedAddress === -2) && (
                       <div className="space-y-2 mb-4">
                         <label className="form-label text-xs">Elegir dirección guardada</label>
                         <div className="grid gap-2">
-                          {savedAddresses.map((address: any, index: number) => (
-                            <label key={index} className={`flex items-center gap-3 p-3 rounded-xl border-2 cursor-pointer transition-all ${selectedAddress === index ? 'border-primary-500 bg-primary-500/10' : 'border-white/10 hover:border-white/20 bg-white/5'}`}>
-                              <input
-                                type="radio"
-                                name="savedAddr"
-                                className="sr-only"
-                                checked={selectedAddress === index}
-                                onChange={() => {
-                                  setSelectedAddress(index);
-                                  setForm((current) => ({
-                                    ...current,
-                                    street: address.street || '',
-                                    apartment: address.apartment || '',
-                                    city: address.city || '',
-                                    department: address.department || '',
-                                    barrio: address.barrio || '',
-                                    reference: address.reference || '',
-                                    postal_code: address.postal_code || '',
-                                    country: address.country || 'Uruguay',
-                                    ci: address.ci || '',
-                                  }));
-                                }}
-                              />
-                              <div className={`p-1.5 rounded-lg ${selectedAddress === index ? 'bg-primary-500 text-white' : 'bg-white/10 text-slate-500'}`}>
-                                <Home className="w-4 h-4" />
-                              </div>
-                              <div className="flex-1 min-w-0">
-                                <span className="font-bold text-sm block text-white">{address.label || `Dirección ${index + 1}`}</span>
-                                <span className="text-xs text-slate-400 block truncate">{address.street}{address.apartment ? `, ${address.apartment}` : ''} - {address.city}, {address.department}</span>
-                              </div>
-                            </label>
-                          ))}
+                          {savedAddresses.map((rawAddress: any, index: number) => {
+                            const address = normalizeUruguayAddress(rawAddress);
+                            return (
+                              <label key={index} className={`flex items-center gap-3 p-3 rounded-xl border-2 cursor-pointer transition-all ${selectedAddress === index ? 'border-primary-500 bg-primary-500/10' : 'border-white/10 hover:border-white/20 bg-white/5'}`}>
+                                <input
+                                  type="radio"
+                                  name="savedAddr"
+                                  className="sr-only"
+                                  checked={selectedAddress === index}
+                                  onChange={() => {
+                                    setSelectedAddress(index);
+                                    setShowAddressSelector(false);
+                                    setIsEditingAddress(false);
+                                    setForm((current) => ({
+                                      ...current,
+                                      street: address.street || '',
+                                      apartment: address.apartment || '',
+                                      city: address.city || '',
+                                      department: address.department || '',
+                                      barrio: address.barrio || '',
+                                      reference: address.reference || '',
+                                      postal_code: address.postal_code || '',
+                                      country: address.country || 'Uruguay',
+                                      ci: address.ci || current.ci || '',
+                                    }));
+                                  }}
+                                />
+                                <div className={`p-1.5 rounded-lg ${selectedAddress === index ? 'bg-primary-500 text-white' : 'bg-white/10 text-slate-500'}`}>
+                                  <Home className="w-4 h-4" />
+                                </div>
+                                <div className="flex-1 min-w-0">
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-bold text-sm text-white">{address.label || `Dirección ${index + 1}`}</span>
+                                    {index === 0 && (
+                                      <span className="text-[10px] font-bold uppercase bg-primary-500/20 text-primary-300 px-1.5 py-0.5 rounded-full">
+                                        Principal
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span className="text-xs text-slate-400 block truncate">
+                                    {address.street}{address.apartment ? `, ${address.apartment}` : ''} - {address.department === 'Montevideo' ? (address.barrio || address.city) : address.city}, {address.department}
+                                  </span>
+                                </div>
+                              </label>
+                            );
+                          })}
                           <label className={`flex items-center gap-3 p-3 rounded-xl border-2 cursor-pointer transition-all ${selectedAddress === -2 ? 'border-primary-500 bg-primary-500/10' : 'border-white/10 border-dashed hover:border-white/20 bg-white/5'}`}>
                             <input
                               type="radio"
@@ -3710,6 +4057,8 @@ export default function Checkout() {
                               checked={selectedAddress === -2}
                               onChange={() => {
                                 setSelectedAddress(-2);
+                                setShowAddressSelector(false);
+                                setIsEditingAddress(true);
                                 setForm((current) => ({ ...current, street: '', apartment: '', city: '', department: '', barrio: '', reference: '', postal_code: '' }));
                               }}
                             />
@@ -3722,8 +4071,19 @@ export default function Checkout() {
                       </div>
                     )}
 
-                    {(savedAddresses.length === 0 || selectedAddress === -2 || !hasAnyHomeDelivery) && (
+                    {((hasAnyHomeDelivery && (savedAddresses.length === 0 || selectedAddress === -2 || isEditingAddress || !isUruguayHomeAddressComplete(form))) || form.country === 'Argentina') && (
                       <>
+                        {savedAddresses.length > 0 && selectedAddress >= 0 && isEditingAddress && isUruguayHomeAddressComplete(form) && (
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => setIsEditingAddress(false)}
+                              className="text-xs font-semibold text-primary-400 hover:text-primary-300 underline"
+                            >
+                              Listo, usar esta dirección
+                            </button>
+                          </div>
+                        )}
                         {form.country === 'Argentina' ? (
                           <div className="space-y-4">
                             <div>
@@ -4089,6 +4449,8 @@ export default function Checkout() {
                         )}
                       </>
                     )}
+                  </div>
+                  )}
 
                     {/* CI Input for DAC (visible when using DAC on any package) */}
                     {hasAnyDac && (
@@ -4119,12 +4481,11 @@ export default function Checkout() {
                         <p className="text-[10px] text-slate-500 leading-normal">Requerida para la facturación y despacho de la guía por DAC.</p>
                       </div>
                     )}
-                  </div>
 
                   {/* ═══════════════════════════════════════════════════════════ */}
                   {/* ESTADO DE COTIZACIÓN Y MENSAJES DE COBERTURA               */}
                   {/* ═══════════════════════════════════════════════════════════ */}
-                  {form.department && (
+                  {hasAnyDelivery && form.department && (
                     <div className="space-y-3 pt-2" id="shipping-calculation-block">
                       {isLocationSelected && logistics.providerName && (
                         <div className="p-4 rounded-xl border border-primary-500/30 bg-primary-500/5 flex items-start gap-3 shadow-lg">
@@ -4188,199 +4549,10 @@ export default function Checkout() {
                   )}
 
                   {/* ═══════════════════════════════════════════════════════════ */}
-                  {/* SECCIÓN 2: OPCIONES DE ENVÍO POR PAQUETE                   */}
-                  {/* ═══════════════════════════════════════════════════════════ */}
-                  <div className="space-y-4 pt-4 border-t border-neutral-800/80">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <h3 className="font-bold text-base text-white flex items-center gap-2">
-                          <Package className="w-4 h-4 text-primary-500" />
-                          2. Elegí cómo recibir cada paquete
-                        </h3>
-                        <p className="text-xs text-slate-400 mt-1">
-                          Cada tienda puede ofrecer métodos y costos diferentes según tu dirección.
-                        </p>
-                      </div>
+
                     </div>
+                  )}
 
-                    {/* Quick Multi-Vendor Shipping Summary Banner */}
-                    <div className="p-4 rounded-xl bg-neutral-950 border border-neutral-800 flex flex-wrap items-center justify-between gap-3 text-xs md:text-sm font-semibold text-neutral-200">
-                      <div className="flex items-center gap-2">
-                        <span className="w-2.5 h-2.5 rounded-full bg-[#f00856] animate-pulse" />
-                        <span>{uniqueStoreKeys.length} {uniqueStoreKeys.length === 1 ? 'paquete' : 'paquetes en total'}</span>
-                      </div>
-                      <div className="flex items-center gap-3 text-xs">
-                        <span className="text-emerald-400 font-bold">
-                          {uniqueStoreKeys.filter(key => {
-                            const method = subordersShipping[key]?.method;
-                            return method === 'pickup' || (Object.prototype.hasOwnProperty.call(vendorShippingCosts, key) && vendorShippingCosts[key] === 0);
-                          }).length} envíos gratis
-                        </span>
-                        <span className="text-neutral-500">·</span>
-                        <span className="text-white font-bold">
-                          Total de envío: {hasUnquotedShipping ? 'Por calcular' : formatCheckoutTotal(shipping)}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Package Cards list per vendor */}
-                    <div id="shipping-packages-block" className="space-y-6">
-                      {uniqueStoreKeys.map((storeKey, idx) => {
-                        const groupItems = items.filter(item => getStoreKey(item) === storeKey);
-                        const groupTotal = groupItems.reduce((sum, it) => sum + it.price * it.quantity, 0);
-                        const options = getVendorShippingOptions(storeKey, groupTotal);
-                        const selection = subordersShipping[storeKey] || { method: 'pickup', selectedAgency: null };
-                        const vendorName = getVendorName(storeKey);
-                        const vData = vendorsData[storeKey];
-                        const sSettings = vData?.shipping_settings || {};
-                        
-                        const isCostLoading = dacShippingLoading && (selection.method === 'dac_home' || selection.method === 'dac_agency');
-                        const packageCost = vendorShippingCosts[storeKey];
-                        const hasCostError = !!dacShippingError && packageCost === undefined && (selection.method === 'dac_home' || selection.method === 'dac_agency');
-                        
-                        return (
-                          <div key={storeKey} className="space-y-4">
-                            <PackageCard
-                              packageIndex={idx + 1}
-                              totalPackages={uniqueStoreKeys.length}
-                              storeKey={storeKey}
-                              vendorName={vendorName}
-                              vendorLogo={vData?.default_address?.address ? null : null}
-                              items={groupItems.map(gi => ({
-                                id: gi.product_id || (gi as any).id || (gi as any).variant_id || '',
-                                title: gi.title,
-                                image_url: getProductImage(gi),
-                                price: gi.price,
-                                quantity: gi.quantity
-                              }))}
-                              groupTotal={groupTotal}
-                              freeShippingThreshold={freeShippingThreshold}
-                              vendorFreeShippingMin={Number(sSettings.free_shipping?.min_amount || 0)}
-                              vendorFreeShippingActive={!!sSettings.free_shipping?.active}
-                              shippingOptions={options}
-                              selectedMethodId={selection.method}
-                              onSelectMethod={(methodId) => {
-                                setSubordersShipping(prev => ({
-                                  ...prev,
-                                  [storeKey]: {
-                                    method: methodId as any,
-                                    selectedAgency: methodId === 'dac_agency' ? prev[storeKey]?.selectedAgency : null
-                                  }
-                                }));
-                              }}
-                            />
-
-                            {/* Specific agency selector for this package if Retiro en agencia DAC is chosen */}
-                            {selection.method === 'dac_agency' && (
-                              <div className="mt-4 pt-4 border-t border-white/10 space-y-3">
-                                <label className="form-label text-xs flex items-center gap-1.5 text-slate-300">
-                                  <MapPin className="w-3.5 h-3.5 text-amber-500" />
-                                  Seleccioná una agencia DAC para {vendorName} en {form.department || 'tu departamento'}
-                                </label>
-
-                                {dacAgencies.length > 0 ? (
-                                  <>
-                                    {dacAgencies.length > 4 && (
-                                      <div className="relative">
-                                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-500" />
-                                        <input
-                                          type="text"
-                                          placeholder="Buscar agencia..."
-                                          className="form-input pl-9 text-xs"
-                                          value={agencySearchTerm}
-                                          onChange={e => setAgencySearchTerm(e.target.value)}
-                                        />
-                                      </div>
-                                    )}
-                                    <div className="max-h-48 overflow-y-auto space-y-2 pr-1 scrollbar-thin">
-                                      {dacAgencies
-                                        .filter(a => {
-                                          if (!agencySearchTerm.trim()) return true;
-                                          const term = agencySearchTerm.toLowerCase();
-                                          return (
-                                            a.office_name?.toLowerCase().includes(term) ||
-                                            a.city?.toLowerCase().includes(term) ||
-                                            a.locality?.toLowerCase().includes(term) ||
-                                            a.address?.toLowerCase().includes(term)
-                                          );
-                                        })
-                                        .map((agency) => {
-                                          const isAgencySelected = selection.selectedAgency?.id === agency.id;
-                                          return (
-                                            <button
-                                              key={agency.id}
-                                              type="button"
-                                              onClick={() => {
-                                                setSubordersShipping(prev => ({
-                                                  ...prev,
-                                                  [storeKey]: {
-                                                    ...prev[storeKey],
-                                                    selectedAgency: agency
-                                                  }
-                                                }));
-                                              }}
-                                              className={`w-full text-left p-3 rounded-lg border-2 transition-all ${
-                                                isAgencySelected
-                                                  ? 'border-amber-500 bg-amber-500/10'
-                                                  : 'border-white/10 bg-white/5 hover:border-amber-500/30 hover:bg-white/[0.07]'
-                                              }`}
-                                            >
-                                              <div className="flex items-center justify-between">
-                                                <div>
-                                                  <div className="font-bold text-sm text-white">{agency.office_name}</div>
-                                                  {agency.address && (
-                                                    <div className="text-[11px] text-slate-400 mt-0.5">{agency.address}</div>
-                                                  )}
-                                                  {agency.city && (
-                                                    <div className="text-[11px] text-slate-500 mt-0.5">
-                                                      {agency.city}{agency.locality ? `, ${agency.locality}` : ''}
-                                                    </div>
-                                                  )}
-                                                </div>
-                                                <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
-                                                  isAgencySelected
-                                                    ? 'bg-amber-500 text-white'
-                                                    : 'bg-white/10 text-slate-500'
-                                                }`}>
-                                                  K_{agency.k_oficina}
-                                                </span>
-                                              </div>
-                                            </button>
-                                          );
-                                        })}
-                                    </div>
-                                  </>
-                                ) : (
-                                  <div className="text-xs text-slate-500 p-3 bg-white/5 rounded-lg border border-white/10 text-center">
-                                    {form.department ? `No hay agencias DAC activas para retiro en ${form.department}.` : 'Seleccioná un departamento arriba para ver agencias disponibles.'}
-                                  </div>
-                                )}
-                                
-                                {step2Errors[`agency_${storeKey}`] && (
-                                  <p className="text-red-500 text-xs font-semibold">{step2Errors[`agency_${storeKey}`]}</p>
-                                )}
-                              </div>
-                            )}
-
-                            {/* Specific cost / loading status for this package */}
-                            <div className="px-1 text-xs">
-                              {isCostLoading && (
-                                <div className="text-amber-400 font-semibold flex items-center gap-1.5">
-                                  <span className="w-3 h-3 border-2 border-amber-400 border-t-transparent rounded-full animate-spin inline-block" />
-                                  <span>Calculando costo de envío...</span>
-                                </div>
-                              )}
-                              {hasCostError && (
-                                <div className="text-red-400 font-semibold leading-relaxed">
-                                  {dacShippingError || "No pudimos calcular el costo de envío para este paquete."}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
                 </div>
 
                 {/* Step 2 Nav */}
@@ -4637,7 +4809,8 @@ export default function Checkout() {
                     }, {})
                   ).map(([storeKey, group]) => {
                     // Calculate vendor group shipping cost dynamically
-                    const groupShippingCost = vendorShippingCosts[storeKey] ?? 0;
+                    const hasQuotedCost = Object.prototype.hasOwnProperty.call(vendorShippingCosts, storeKey);
+                    const groupShippingCost = hasQuotedCost ? vendorShippingCosts[storeKey] : null;
 
                     const v = vendorsData[storeKey];
                     const hasSD = isMontevideo && v && (v as any).has_soydelivery_byoc && globalProviders['soydelivery'] && isSoyDeliveryAvailableForVendor(
@@ -4695,6 +4868,8 @@ export default function Checkout() {
                             <span className="text-[10px] font-bold text-slate-400">
                               {sel.method === 'pickup' 
                                 ? 'Retiro en local: GRATIS'
+                                : groupShippingCost === null
+                                ? `Envío (${providerLabel}): Por calcular`
                                 : `Envío (${providerLabel}): ${groupShippingCost === 0 ? 'GRATIS' : formatCheckoutTotal(groupShippingCost)}`
                               }
                             </span>
@@ -5015,13 +5190,15 @@ export default function Checkout() {
                   </button>
 
                   {/* Blocking reason alerts */}
-                  {(selectedShippingMethod === 'dac' || selectedShippingMethod === 'dac_home' || selectedShippingMethod === 'dac_agency') && (
+                  {hasAnyDac && (
                     <div className="mt-3 space-y-1">
                       {!form.phone && <p className="text-[11px] text-orange-400 font-semibold">• Se requiere Teléfono para despacho por DAC.</p>}
-                      {selectedShippingMethod !== 'dac_agency' && !form.street && <p className="text-[11px] text-orange-400 font-semibold">• Se requiere Dirección para despacho por DAC.</p>}
+                      {hasAnyHomeDelivery && !form.street && <p className="text-[11px] text-orange-400 font-semibold">• Se requiere Dirección para despacho por DAC.</p>}
                       {!form.department && <p className="text-[11px] text-orange-400 font-semibold">• Se requiere Departamento.</p>}
-                      {selectedShippingMethod !== 'dac_agency' && !form.city && <p className="text-[11px] text-orange-400 font-semibold">• Se requiere Localidad.</p>}
-                      {selectedShippingMethod === 'dac_agency' && !selectedAgency && <p className="text-[11px] text-orange-400 font-semibold">• Seleccioná una agencia DAC para retiro.</p>}
+                      {hasAnyHomeDelivery && form.department !== 'Montevideo' && !form.city && <p className="text-[11px] text-orange-400 font-semibold">• Se requiere Localidad.</p>}
+                      {hasAnyDacAgency && uniqueStoreKeys.some(k => subordersShipping[k]?.method === 'dac_agency' && !subordersShipping[k]?.selectedAgency) && (
+                        <p className="text-[11px] text-orange-400 font-semibold">• Seleccioná una agencia DAC para retiro.</p>
+                      )}
                       {!form.ci && <p className="text-[11px] text-orange-400 font-semibold">• Se requiere Cédula de Identidad (CI) para despacho por DAC.</p>}
                       {form.ci && !validateUruguayanCI(form.ci) && <p className="text-[11px] text-red-400 font-semibold">• Cédula de Identidad (CI) inválida.</p>}
                       {dacShippingError && <p className="text-[11px] text-red-400 font-semibold">• Error en cálculo de envío DAC. Por favor use WhatsApp.</p>}
