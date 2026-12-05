@@ -262,9 +262,21 @@ export default function CustomerPortal() {
         .or(`customer_id.eq.${user.id},user_id.eq.${user.id}`)
         .order('created_at', { ascending: false });
 
-      if (error && (error.code === 'PGRST200' || error.code === '42P01' || error.code === '42703' || (error.message || '').toLowerCase().includes('schema cache') || (error.message || '').toLowerCase().includes('does not exist') || (error.message || '').toLowerCase().includes('refunds'))) {
+      const isPermissionError = (err: any) =>
+        err?.code === '42501' || (err?.message || '').toLowerCase().includes('permission denied');
+
+      if (
+        error &&
+        !isPermissionError(error) &&
+        (error.code === 'PGRST200' ||
+          error.code === '42P01' ||
+          error.code === '42703' ||
+          (error.message || '').toLowerCase().includes('schema cache') ||
+          (error.message || '').toLowerCase().includes('does not exist'))
+      ) {
         const orderSelectFallback = `
           *,
+          payments(id, status, payment_url, created_at, provider, amount),
           order_items (*, products (title, slug)),
           order_suborders (*)
         `;

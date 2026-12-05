@@ -404,7 +404,14 @@ export default function AdminOrders() {
         `)
         .eq('order_id', orderId);
 
-      if (itemsErr && (itemsErr.code === 'PGRST200' || (itemsErr.message || '').toLowerCase().includes('schema cache'))) {
+      const isPermissionError = (err: any) =>
+        err?.code === '42501' || (err?.message || '').toLowerCase().includes('permission denied');
+
+      if (
+        itemsErr &&
+        !isPermissionError(itemsErr) &&
+        (itemsErr.code === 'PGRST200' || (itemsErr.message || '').toLowerCase().includes('schema cache'))
+      ) {
         const retry = await supabase
           .from('order_items')
           .select('*, product:products(title)')
@@ -862,7 +869,13 @@ export default function AdminOrders() {
       query = query.not('ml_order_id', 'is', null);
     }
     let { data, error } = await query;
-    if (error && (error.code === 'PGRST200' || (error.message || '').toLowerCase().includes('schema cache'))) {
+    const isPermissionError =
+      error?.code === '42501' || (error?.message || '').toLowerCase().includes('permission denied');
+    if (
+      error &&
+      !isPermissionError &&
+      (error.code === 'PGRST200' || (error.message || '').toLowerCase().includes('schema cache'))
+    ) {
       let fallbackQuery = supabase.from('orders').select('*').order('created_at', { ascending: false });
       if (statusFilter !== 'all') fallbackQuery = fallbackQuery.eq('status', statusFilter);
       if (paymentFilter !== 'all') fallbackQuery = fallbackQuery.eq('payment_status', paymentFilter);
@@ -873,6 +886,14 @@ export default function AdminOrders() {
       }
       const retry = await fallbackQuery;
       data = retry.data;
+      error = retry.error;
+    }
+    if (error) {
+      console.error('Error loading orders:', error.message);
+      toast.error('No se pudieron cargar las órdenes.');
+      setOrders([]);
+      setLoading(false);
+      return;
     }
     const loadedOrders = data || [];
     setOrders(loadedOrders);

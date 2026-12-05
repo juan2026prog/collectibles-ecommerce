@@ -233,6 +233,40 @@ Durante la prueba E2E real contra Staging se detectaron y corrigieron errores de
 
 ### 10.4 Gate de validación posterior a los últimos ajustes
 - `npm run build` (`tsc --noEmit -p tsconfig.app.json && vite build`): **PASS** (0 errores).
-- `eslint` (`CustomerPortal.tsx`, `AdminOrders.tsx`, `orderPrint.ts`): **PASS** (0 errores).
+- `eslint` (`CustomerPortal.tsx`, `AdminOrders.tsx`, `orderPrint.ts`): **PASS** (0 errores, 22 warnings preexistentes).
 - `vitest` (`checkout_shipping_address_consistency.test.ts` + `logistics_labels_and_order_print.test.ts`): **12/12 PASS**.
 - `playwright` (`checkout_shipping_address_consistency.spec.ts`): **4/4 PASS**.
+
+---
+
+## 11. Fase 1.3 (Continuación) — Remediación de `create-payment` en Staging, blindaje de permisos en fallbacks y prueba integral sobre un único pedido `TEST`
+
+### 11.1 Resolución de `orders.payment_provider_reference` y paridad de `payments` en Staging
+- Se aplicó en Supabase Staging (`csnudufkpfzveoonjumy`, sin tocar Producción) la migración `staging_parity_payment_provider_ref_and_payments_rls`:
+  - `ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS payment_provider_reference TEXT;`
+  - `GRANT SELECT ON public.payments TO authenticated;` + RLS `Admins manage payments` y `Customers can view own payments` (espejo de Producción).
+- **Blindaje de permisos en fallbacks UI:**
+  - `CustomerPortal.tsx` (`loadOrders`) y `AdminOrders.tsx` (`fetchOrders`, `loadOrderDetails`): se agregó guarda explícita `isPermissionError` (`err.code === '42501'` o `'permission denied'`) para que ningún error de permisos active el fallback de schema cache, se mantuvo `payments(...)` dentro de `orderSelectFallback`, y `AdminOrders.tsx` propaga `retry.error` por consola/toast sin silenciarlo.
+
+### 11.2 Prueba integral sobre un mismo pedido `TEST` (`COL-20261205-0010`)
+Ejecutada en Chromium contra `vite --mode staging` (`http://localhost:5174` -> `csnudufkpfzveoonjumy`) con `TEST — CERTIFICACIÓN COLLECTIBLES` (`DAC a domicilio`, `Canelones / Tala`, CI `12345672`):
+
+1. **Checkout y creación de orden (`create-order`):** `COL-20261205-0010` (`pickupIsDefault: true`, subtotal `$5`, envío DAC `$260`, total `$265 UYU`).
+2. **Pasarela de pago (`create-payment` -> `dLocal Go` sandbox):** Superado el error `orders.payment_provider_reference`, `create-payment` invocó `https://api-sbx.dlocalgo.com/v1/checkout`, pero dLocal Go Sandbox respondió `{"url":"https://checkout-sbx.dlocalgo.com/validate/u1ekaV7ux4XWQ9QxiGeRDnnycgxnxpM6"}` (`HTTP 400 PAYMENT_START_FAILED` en `create-payment/index.ts`, que espera `redirect_url || checkout_url || link`). **La confirmación real de pasarela queda `BLOCKED` externamente.**
+3. **Mi Cuenta (`/account` antes de logística):** Pedido `COL-20261205-0010` visible, `permissionErrorVisible: false` (`payments` RLS operativo).
+4. **Logística en Admin (`/admin/orders`) sobre `COL-20261205-0010`** *(precondición `payment_status = 'approved'` fijada en test harness de Staging únicamente para habilitar el flujo logístico descendente; **no** constituye certificación de pasarela)*:
+   - **`Imprimir pedido`:** HTML A4 capturado (`DETALLE DE PEDIDO` + `CERTIFICACIÓN COLLECTIBLES`).
+   - **`Etiqueta / Remito` (`ShipmentLabelModal` sobre `COL-20261205-0010-S1`):** Modal abierto con vista A6 y código de barras, **`Reimprimir (v2)`** ejecutado (`1` solo registro en `shipments`, `label_version: 2`), y **`Descargar PDF`** descargó `label_COL-20261205-0010-S1.pdf`.
+   - **Tracking / Guía externa DAC (`dac-create-shipment`):** Permanece en simulador Staging (`staging-sim.local/dac`, `tracking_code: null`) por ausencia de credenciales UAT reales de DAC.
+5. **Mi Cuenta (`/account` post-logística):** Pedido `COL-20261205-0010` visible y actualizado (`PAGADO` / `CONFIRMADO`).
+- **Evidencias locales:** `docs/audits/screenshots/e2e_single_order_account.png`, `docs/audits/screenshots/e2e_single_order_admin_drawer.png`, `docs/audits/screenshots/e2e_single_order_label_modal.png` (registros sintéticos eliminados tras la captura).
+
+### 11.3 Bloqueos externos que requieren autorización del propietario
+
+| Bloqueo | Qué autorizar concretamente | Costo estimado | Efectos que genera |
+|---|---|---|---|
+| **DAC-001** (WebService externo) | Proveer credenciales UAT de DAC en Staging (`dac_user`, `dac_pass`, `api_url`) o autorizar consulta `wsObtieneCosto_Nuevo` / envío de prueba `TEST — NO ENTREGAR` en Producción | Cotización `$0`; guía de prueba solo si DAC factura etiquetas no anuladas (anulación/no despacho evita cargo) | Permite certificar tarifa real UYU, generación de guía/tracking y descarga PDF oficial del courier |
+| **PAY-001** (`dLocal Go` Sandbox / Pasarela) | Validar la cuenta sandbox de `dLocal Go` (`checkout-sbx.dlocalgo.com/validate/...`) o habilitar credenciales sandbox activas (`Mercado Pago` / `Handy` / `dLocal Go`) en Staging + revisar soporte de `result.url` en `create-payment` | `$0` (entorno sandbox/testing) | Permite completar el checkout interactivo sandbox y recibir webhook de aprobación real en Staging |
+
+### 11.4 Veredicto actualizado GO / NO-GO
+- **NO-GO para Producción** mientras persistan los bloqueos externos **DAC-001** (guía/tracking/etiqueta oficial DAC en vivo) y **PAY-001** (validación de cuenta sandbox `dLocal Go` para confirmar un pago real end-to-end sin intervención manual). Todo el código de aplicación (`Checkout`, `CustomerPortal`, `AdminOrders`, `ShipmentLabelModal`, `orderPrint.ts`, RLS y regresiones `build`/`eslint`/`vitest 12/12`/`playwright 4/4`) está verificado y aprobado.
