@@ -270,3 +270,42 @@ Ejecutada en Chromium contra `vite --mode staging` (`http://localhost:5174` -> `
 
 ### 11.4 Veredicto actualizado GO / NO-GO
 - **NO-GO para Producción** mientras persistan los bloqueos externos **DAC-001** (guía/tracking/etiqueta oficial DAC en vivo) y **PAY-001** (validación de cuenta sandbox `dLocal Go` para confirmar un pago real end-to-end sin intervención manual). Todo el código de aplicación (`Checkout`, `CustomerPortal`, `AdminOrders`, `ShipmentLabelModal`, `orderPrint.ts`, RLS y regresiones `build`/`eslint`/`vitest 12/12`/`playwright 4/4`) está verificado y aprobado.
+
+---
+
+## 12. Fase 1.3 — Cierre exclusivo de PAY-001 y DAC-001
+
+### 12.1 PAY-001 — Remediación de `create-payment` (`dLocal Go`) y despliegue en Staging
+- **Causa raíz interna corregida:** `supabase/functions/_shared/dlocalgo.ts` y `supabase/functions/create-payment/index.ts` ahora:
+  1. Soportan `result.url` además de `result.redirect_url`, `result.checkout_url`, `result.link` y `result.id`.
+  2. Validan estrictamente protocolo `https:` y hostname autorizado por entorno (`checkout-sbx.dlocalgo.com` / `pay-sbx.dlocalgo.com` / `api-sbx.dlocalgo.com` en sandbox; `checkout.dlocalgo.com` / `pay.dlocalgo.com` / `api.dlocalgo.com` en producción).
+  3. Interpretan respuestas HTTP y errores JSON/no-JSON mediante `parseDlocalApiResponse` (por ejemplo `dLocal Go Error (306): Merchant minimum amount per transaction not reached` para `$5 UYU`).
+  4. Previenen sesiones duplicadas al reintentar consultando `payment_attempts` por `idempotency_key` (`dlocalgo_${orderId}_${amount}_${currency}`) y devolviendo `{ checkout_url, reused: true }` sin invocar `/v1/checkout` nuevamente.
+- **Pruebas unitarias (`frontend/src/tests/dlocalgo_checkout_contract.test.ts`):** **4/4 PASS**.
+- **Despliegue exclusivo en Staging (`csnudufkpfzveoonjumy`):** `npx supabase functions deploy create-payment --remote=csnudufkpfzveoonjumy --yes` (**PASS**).
+- **Prueba en vivo contra Staging (`COL-20261207-0003`, `$265 UYU` y E2E `COL-20261207-0005`):**
+  - `cp1`: HTTP `200` -> `{"checkout_url": "https://checkout-sbx.dlocalgo.com/validate/LhAT25W79VwCn2rfZTBPDgSdzxSuIJhZ"}`.
+  - `cp2` (reintento): HTTP `200` -> misma URL con `"reused": true`.
+  - Al abrir `checkout_url` en Chromium (`docs/audits/screenshots/pay001_dlocalgo_sandbox_url.png`), renderiza el checkout oficial de dLocal Go Sandbox (`"Estás en un ambiente de prueba."`, `UYU 265,00`, `CONFIRMAR PAGO`), pero presenta **reCAPTCHA** en la esquina inferior derecha.
+  - **Estado PAY-001:** Incompatibilidad interna **RESUELTA Y DESPLEGADA EN STAGING**; la confirmación interactiva del pago y recepción en vivo del webhook (`dlocalgo-webhook/index.ts`, con verificación `V2-HMAC-SHA256`) queda **BLOCKED_BY_RECAPTCHA** para automatización y requiere ejecución humana interactiva en navegador por el titular/tester.
+
+### 12.2 DAC-001 — Desglose de operaciones y estado en Producción (solo lectura)
+En Producción (`cobtsgkwcftvexaarwmo`), `shipping_providers` tiene configurado DAC activo contra `https://altis-ws.grupoagencia.com:444/GAgencia/GAgencia.asmx` (`environment: "production"`). No se copiaron credenciales a Staging ni se ejecutaron operaciones productivas.
+
+| Operación | Función / SOAP | Efectos / Riesgo | Estado actual |
+|---|---|---|---|
+| **Consulta de cotización** | `dac-get-cost` (`wsLogin` + `wsObtieneCosto_Nuevo`) | Solo lectura, no destructiva, `$0` | Requiere autorización expresa para consultar desde Prod o credenciales UAT en Staging |
+| **Generación de guía** | `dac-create-shipment` (`wsNuevaGuia`) | **Mutante:** emite guía real en DAC, puede facturar y disparar recolección automática según cuenta del remitente | **NO ejecutar sin autorización expresa** |
+| **Asignación de tracking** | `dac-track-shipment` (`wsRastreoGuia`) + `dac-webhook` | Solo lectura sobre `K_Guia` existente | Dependiente de guía emitida |
+| **Obtención de etiqueta oficial** | `dac-get-label` (`wsGetPegoteJson`) | Solo lectura sobre `K_Guia` existente; devuelve PDF oficial Base64 del courier (distinto de la etiqueta térmica interna A6 de `ShipmentLabelModal.tsx`) | Dependiente de guía emitida |
+| **Cancelación de guía de prueba** | *No implementada en el repo* | Requeriría anulación manual directa con DAC | Gap operativo si se emite guía real en Producción |
+
+### 12.3 Migración versionada y verificación final sobre un mismo pedido `TEST`
+- **Migración versionada en repo:** `supabase/migrations/20261207000000_payment_provider_reference_and_payments_rls_parity.sql` (idempotente con `ADD COLUMN IF NOT EXISTS` y `DROP POLICY IF EXISTS` + `CREATE POLICY`, compatible con Producción).
+- **Verificación E2E final (`COL-20261207-0005` y `COL-20261205-0010`):**
+  - Checkout `DAC a domicilio` (`Canelones / Tala`, `$265 UYU`, `pickupIsDefault: true`) -> `create-payment` HTTP `200` (redirección real a `checkout-sbx.dlocalgo.com`) -> `/account` visible sin error de permisos -> `/admin/orders` `Imprimir pedido` A4 (`DETALLE DE PEDIDO` + `CERTIFICACIÓN COLLECTIBLES`) -> `Etiqueta / Remito` (etiqueta interna A6 Collectibles, `Reimprimir (v2)` sin duplicar envío, `Descargar PDF` `label_COL-20261205-0010-S1.pdf`) -> `/account` actualizado.
+
+### 12.4 Veredicto definitivo GO / NO-GO
+- **NO-GO para Producción** mientras el propietario no complete/autorice:
+  1. **PAY-001 (acción humana en navegador):** Completar manualmente un pago sandbox en `checkout-sbx.dlocalgo.com` (pasando reCAPTCHA) contra Staging para verificar en vivo el webhook `dlocalgo-webhook` y la aprobación automática del pedido.
+  2. **DAC-001 (autorización del propietario):** Proveer credenciales UAT de DAC para Staging o autorizar expresamente una consulta de solo lectura `wsObtieneCosto_Nuevo` (`$0`) en Producción (y definir si se autoriza o no emitir/anular una guía de prueba real).
