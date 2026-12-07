@@ -9,7 +9,6 @@ import ShipmentLabelModal from '../../components/ShipmentLabelModal';
 import { printOrderDetail } from '../../lib/orderPrint';
 import ResponsiveDataList from '../../components/admin/ResponsiveDataList';
 import FilterDrawer from '../../components/admin/FilterDrawer';
-import ShipmentLabelModal from '../../components/ShipmentLabelModal';
 import { BackofficePageHeader, BackofficeSearch, BackofficeTabs, BackofficeStatusBadge, BackofficeActionMenu } from '../../components/backoffice';
 
 const SUPABASE_URL = 'https://cobtsgkwcftvexaarwmo.supabase.co';
@@ -144,7 +143,6 @@ export default function AdminOrders() {
   const [soyDeliveryShipment, setSoyDeliveryShipment] = useState<any | null>(null);
   const [soyDeliveryEvents, setSoyDeliveryEvents] = useState<any[]>([]);
   const [isSyncingSoyDelivery, setIsSyncingSoyDelivery] = useState(false);
-  const [labelModalSuborderId, setLabelModalSuborderId] = useState<string | null>(null);
 
   // MBE Shipping Logs & International Tracking States
   const [mbeLogs, setMbeLogs] = useState<any[]>([]);
@@ -2476,13 +2474,6 @@ export default function AdminOrders() {
                         <RefreshCw className={`w-3.5 h-3.5 ${isSyncingSoyDelivery ? 'animate-spin' : ''}`} />
                         {isSyncingSoyDelivery ? 'Sincronizando contingencia...' : 'Reintentar Contratación SoyDelivery (Contingencia)'}
                       </button>
-                    )}
-
-                    {labelModalSuborderId && (
-                      <ShipmentLabelModal
-                        suborderId={labelModalSuborderId}
-                        onClose={() => setLabelModalSuborderId(null)}
-                      />
                     )}
                   </div>
                 );
