@@ -235,7 +235,7 @@ export const PackageCard: React.FC<PackageCardProps> = ({
                     : undefined
                 }
                 estimatedTime={estimatedTime}
-                cost={option.cost ?? 0}
+                cost={option.cost}
                 isFree={isFree}
                 isSelected={selectedMethodId === option.id}
                 isDisabled={!option.available}

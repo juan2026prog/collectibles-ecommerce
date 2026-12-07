@@ -6,19 +6,57 @@ import {
   Truck, Store, Package, FileText, ChevronRight, Eye 
 } from 'lucide-react';
 
+export function extractShippingLabelsStoragePath(refValue: string | null | undefined): string | null {
+  if (!refValue || typeof refValue !== 'string') return null;
+  const trimmed = refValue.trim();
+  if (!trimmed) return null;
+  if (!/^https?:\/\//i.test(trimmed)) {
+    return trimmed.replace(/^\/+/, '');
+  }
+  const match = trimmed.match(/\/storage\/v1\/object\/(?:sign|public|authenticated)\/shipping-labels\/([^?]+)/i);
+  if (match && match[1]) {
+    try {
+      return decodeURIComponent(match[1]);
+    } catch {
+      return match[1];
+    }
+  }
+  return null;
+}
+
+export async function resolveShippingLabelSignedUrl(refValue: string | null | undefined): Promise<{ url: string | null; storagePath: string | null; error?: string }> {
+  const storagePath = extractShippingLabelsStoragePath(refValue);
+  if (!storagePath) {
+    return { url: refValue || null, storagePath: null };
+  }
+  const { data, error } = await supabase.storage
+    .from('shipping-labels')
+    .createSignedUrl(storagePath, 3600);
+  if (error || !data?.signedUrl) {
+    return { url: null, storagePath, error: error?.message || 'No se pudo generar URL firmada' };
+  }
+  return { url: data.signedUrl, storagePath };
+}
+
 interface ShipmentLabelModalProps {
   suborderId: string;
   onClose: () => void;
   initialTab?: 'label' | 'slip';
+  previewOverride?: {
+    suborder: any;
+    shipment: any;
+    orderItems?: any[];
+  };
 }
 
-export default function ShipmentLabelModal({ suborderId, onClose, initialTab = 'label' }: ShipmentLabelModalProps) {
+export default function ShipmentLabelModal({ suborderId, onClose, initialTab = 'label', previewOverride }: ShipmentLabelModalProps) {
   const [activeTab, setActiveTab] = useState<'official' | 'label' | 'slip'>(initialTab as any);
   const [suborder, setSuborder] = useState<any>(null);
   
   const [shipments, setShipments] = useState<any[]>([]);
   const [selectedShipmentIndex, setSelectedShipmentIndex] = useState<number>(0);
   const [shipmentEvents, setShipmentEvents] = useState<any[]>([]);
+  const [storageError, setStorageError] = useState<string | null>(null);
   
   const shipment = shipments[selectedShipmentIndex] || null;
   const setShipment = (val: any) => {
@@ -68,10 +106,18 @@ export default function ShipmentLabelModal({ suborderId, onClose, initialTab = '
   const slipRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    if (previewOverride) {
+      setSuborder(previewOverride.suborder);
+      setShipments([previewOverride.shipment]);
+      setOrderItems(previewOverride.orderItems || []);
+      setShipmentEvents([]);
+      setLoading(false);
+      return;
+    }
     if (suborderId) {
       loadDetails();
     }
-  }, [suborderId]);
+  }, [suborderId, previewOverride]);
 
   async function loadDetails() {
     setLoading(true);
@@ -159,12 +205,39 @@ export default function ShipmentLabelModal({ suborderId, onClose, initialTab = '
         .order('package_number', { ascending: true });
 
       if (shipData && shipData.length > 0) {
-        setShipments(shipData);
-        const activeShip = shipData[0];
+        const enrichedShips = await Promise.all(
+          shipData.map(async (s: any) => {
+            const next = { ...s };
+            const officialRef = s.shipping_label_path || s.shipping_label_url;
+            if (officialRef) {
+              const resolvedOfficial = await resolveShippingLabelSignedUrl(officialRef);
+              if (resolvedOfficial.url) {
+                next.shipping_label_url = resolvedOfficial.url;
+              }
+            }
+            if (s.internal_label_url) {
+              const resolvedInternal = await resolveShippingLabelSignedUrl(s.internal_label_url);
+              next.internal_label_storage_path = resolvedInternal.storagePath || s.internal_label_url;
+              if (resolvedInternal.url) {
+                next.internal_label_signed_url = resolvedInternal.url;
+              }
+            }
+            if (s.packing_slip_url) {
+              const resolvedSlip = await resolveShippingLabelSignedUrl(s.packing_slip_url);
+              next.packing_slip_storage_path = resolvedSlip.storagePath || s.packing_slip_url;
+              if (resolvedSlip.url) {
+                next.packing_slip_signed_url = resolvedSlip.url;
+              }
+            }
+            return next;
+          })
+        );
+        setShipments(enrichedShips);
+        const activeShip = enrichedShips[0];
         if (activeShip.shipping_label_url) {
           setActiveTab('official');
         }
-        
+
         // Load events for the first shipment
         const { data: evData } = await supabase
           .from('shipment_events')
@@ -173,19 +246,18 @@ export default function ShipmentLabelModal({ suborderId, onClose, initialTab = '
           .order('created_at', { ascending: false });
         setShipmentEvents(evData || []);
       } else {
-        // Create a shipment row on-the-fly
+        // Read-only in-memory preview only: NEVER auto-create shipments rows on modal open
         const addr = subData.parentOrder?.shipping_address || {};
         const customerName = `${addr.first_name || ''} ${addr.last_name || ''}`.trim() || 'Cliente';
         const customerPhone = subData.parentOrder?.customer_phone || addr.phone || '';
         const customerAddress = addr.street || '';
-        const customerCity = addr.city || '';
+        const customerCity = addr.barrio || addr.city || '';
         const customerDepartment = addr.department || '';
 
         const provider = (subData.shipping_provider || subData.shipping_method || 'manual').toLowerCase();
         const tracking = subData.tracking_number || null;
         const internalRef = `COL-${subData.suborder_number}`;
 
-        // Determine label type
         let labelType = 'courier';
         if (provider === 'soydelivery' || provider === 'flex' || subData.shipping_method === 'express') {
           labelType = 'flex';
@@ -193,7 +265,9 @@ export default function ShipmentLabelModal({ suborderId, onClose, initialTab = '
           labelType = 'pickup';
         }
 
-        const newShipment = {
+        setShipments([{
+          id: null,
+          isReadOnlyPreview: true,
           order_id: subData.parent_order_id,
           suborder_id: suborderId,
           provider_key: provider,
@@ -205,25 +279,15 @@ export default function ShipmentLabelModal({ suborderId, onClose, initialTab = '
           customer_address: customerAddress,
           customer_city: customerCity,
           customer_department: customerDepartment,
+          package_quantity: 1,
+          package_weight: 1.0,
           barcode_value: internalRef,
           qr_value: internalRef,
           label_type: labelType,
           label_version: 1,
           label_generated_at: new Date().toISOString()
-        };
-
-        const { data: createdShip, error: createErr } = await supabase
-          .from('shipments')
-          .insert(newShipment)
-          .select()
-          .single();
-
-        if (createErr) {
-          console.error("Error creating shipment automatically:", createErr.message);
-        } else {
-          setShipments([createdShip]);
-          setShipmentEvents([]);
-        }
+        }]);
+        setShipmentEvents([]);
       }
     } catch (err: any) {
       console.error("Error loading label details:", err.message);
@@ -235,12 +299,19 @@ export default function ShipmentLabelModal({ suborderId, onClose, initialTab = '
   // Get active template name
   const resolvedTemplate = templateOverride || shipment?.label_type || 'courier';
 
-  // Format Date utility
+  // Format real delivery date sent to carrier (never a mocked date)
   function formatDeliveryDate() {
-    const d = new Date();
-    d.setDate(d.getDate() + 1); // Mock delivery tomorrow
-    const months = ['ENE', 'FEB', 'MAR', 'ABR', 'MAY', 'JUN', 'JUL', 'AGO', 'SEP', 'OCT', 'NOV', 'DIC'];
-    return `${d.getDate()} ${months[d.getMonth()]}`;
+    const rawDate = shipment?.provider_response?.Fecha_entrega || suborder?.estimated_delivery_date;
+    if (!rawDate) return 'Según horario de corte';
+    const parts = String(rawDate).slice(0, 10).split('-');
+    if (parts.length === 3) {
+      const months = ['ENE', 'FEB', 'MAR', 'ABR', 'MAY', 'JUN', 'JUL', 'AGO', 'SEP', 'OCT', 'NOV', 'DIC'];
+      const monthIdx = Number(parts[1]) - 1;
+      if (monthIdx >= 0 && monthIdx < 12) {
+        return `${Number(parts[2])} ${months[monthIdx]} ${parts[0]}`;
+      }
+    }
+    return String(rawDate);
   }
 
   // Print function
@@ -257,8 +328,8 @@ export default function ShipmentLabelModal({ suborderId, onClose, initialTab = '
     let targetElement = activeTab === 'label' ? labelRef.current : slipRef.current;
     if (!targetElement) return;
 
-    // Increment label version if re-printing
-    if (isRePrint) {
+    // Increment label version if re-printing (only for persisted shipments)
+    if (isRePrint && shipment.id) {
       setSaving(true);
       const nextVersion = (shipment.label_version || 1) + 1;
       const { data: updatedShip, error: updateErr } = await supabase
@@ -357,36 +428,47 @@ export default function ShipmentLabelModal({ suborderId, onClose, initialTab = '
 
       // Upload to Supabase Storage
       const nextVersion = (shipment.label_version || 1);
-      const storagePath = `${activeTab === 'label' ? 'internal' : 'slips'}/${suborderId}-v${nextVersion}.pdf`;
-      
-      const { error: uploadErr } = await supabase.storage
-        .from('shipping-labels')
-        .upload(storagePath, pdfBlob, {
-          contentType: 'application/pdf',
-          upsert: true
-        });
+      if (shipment.id) {
+        const storagePath = `${activeTab === 'label' ? 'internal' : 'slips'}/${suborderId}-v${nextVersion}.pdf`;
 
-      if (uploadErr) {
-        console.error("Storage upload failed:", uploadErr.message);
-      } else {
-        const { data: { publicUrl } } = supabase.storage
+        const { error: uploadErr } = await supabase.storage
           .from('shipping-labels')
-          .getPublicUrl(storagePath);
+          .upload(storagePath, pdfBlob, {
+            contentType: 'application/pdf',
+            upsert: true
+          });
 
-        const updateFields: any = {};
-        if (activeTab === 'label') {
-          updateFields.internal_label_url = publicUrl;
+        if (uploadErr) {
+          console.error("Storage upload failed:", uploadErr.message);
+          setStorageError(`No se pudo guardar el PDF en Storage privado: ${uploadErr.message}`);
         } else {
-          updateFields.packing_slip_url = publicUrl;
+          setStorageError(null);
+          // Persist ONLY the stable Storage object path in DB (never an expiring signed URL)
+          const dbUpdateFields: any = {};
+          if (activeTab === 'label') {
+            dbUpdateFields.internal_label_url = storagePath;
+          } else {
+            dbUpdateFields.packing_slip_url = storagePath;
+          }
+
+          const { error: dbErr } = await supabase
+            .from('shipments')
+            .update(dbUpdateFields)
+            .eq('id', shipment.id);
+
+          if (dbErr) {
+            console.error("DB update failed:", dbErr.message);
+          }
+
+          const resolved = await resolveShippingLabelSignedUrl(storagePath);
+          setShipment((prev: any) => ({
+            ...prev,
+            ...dbUpdateFields,
+            ...(activeTab === 'label'
+              ? { internal_label_storage_path: storagePath, internal_label_signed_url: resolved.url }
+              : { packing_slip_storage_path: storagePath, packing_slip_signed_url: resolved.url })
+          }));
         }
-
-        await supabase
-          .from('shipments')
-          .update(updateFields)
-          .eq('id', shipment.id);
-
-        // Update local state
-        setShipment((prev: any) => ({ ...prev, ...updateFields }));
       }
 
       // Download file to client
@@ -399,10 +481,19 @@ export default function ShipmentLabelModal({ suborderId, onClose, initialTab = '
     }
   }
 
-  // Resolve vendor dispatch address fields
-  const senderName = vendorStore?.display_name || vendorStore?.name || vendorStore?.store_name || vendor?.company_name || vendor?.store_name || 'Tienda';
-  const senderAddress = dispatchAddress ? `${dispatchAddress.address}, ${dispatchAddress.city}` : 'Despacho principal';
-  const senderPhone = dispatchAddress?.phone || '';
+  // Resolve real sender dispatch address fields (Collectibles platform vs vendor)
+  const isPlatformOrder = !suborder?.vendor_id;
+  const senderName = isPlatformOrder
+    ? 'Collectibles.com.uy'
+    : (vendorStore?.display_name || vendorStore?.name || vendorStore?.store_name || vendor?.company_name || vendor?.store_name || 'Vendedor');
+  const senderAddress = isPlatformOrder
+    ? 'Vázquez 1418, Cordón, Montevideo'
+    : (dispatchAddress ? `${dispatchAddress.address}, ${dispatchAddress.city}${dispatchAddress.department ? `, ${dispatchAddress.department}` : ''}` : 'Dirección de despacho pendiente');
+  const senderPhone = isPlatformOrder ? '096889596' : (dispatchAddress?.phone || '');
+  const isTestShipment =
+    String(shipment?.internal_reference || '').toUpperCase().includes('TEST') ||
+    String(suborder?.suborder_number || '').toUpperCase().includes('TEST') ||
+    String(shipment?.customer_name || '').toUpperCase().includes('TEST');
 
   // Get shipping service label (Flex service)
   const serviceLabel = suborder?.shipping_method === 'express' ? 'EXPRESS' : 'FLEX';
@@ -475,48 +566,65 @@ export default function ShipmentLabelModal({ suborderId, onClose, initialTab = '
                   style={{ contentVisibility: 'auto' }}
                 >
                   {resolvedTemplate === 'flex' && (
-                    /* FLEX TEMPLATE */
+                    /* FLEX TEMPLATE (ETIQUETA INTERNA COLLECTIBLES — NO OFICIAL SOYDELIVERY) */
                     <div className="h-full flex flex-col justify-between text-xs font-sans gap-2">
+                      {/* Aviso de etiqueta interna y estado de prueba */}
+                      <div className="bg-amber-100 border border-amber-400 text-amber-950 px-2 py-1 rounded text-center font-black text-[9px] uppercase tracking-wide">
+                        ETIQUETA INTERNA COLLECTIBLES (USO INTERNO — NO OFICIAL SOYDELIVERY)
+                      </div>
+                      {isTestShipment && (
+                        <div className="bg-red-600 text-white px-2 py-1 rounded text-center font-black text-[10px] uppercase tracking-widest">
+                          PRUEBA — NO ENTREGAR
+                        </div>
+                      )}
+
                       {/* Encabezado */}
-                      <div className="border-b-2 border-black pb-2 flex justify-between items-start">
+                      <div className="border-b-2 border-black pb-2 flex justify-between items-start gap-2">
                         <div>
-                          {vendor?.logo_url ? (
+                          {vendor?.logo_url && !isPlatformOrder ? (
                             <img src={vendor.logo_url} alt={senderName} className="h-8 max-w-[120px] object-contain mb-1" />
                           ) : (
                             <div className="font-black text-sm uppercase tracking-wide">{senderName}</div>
                           )}
-                          <div className="text-[10px] text-gray-600">Despacho: {senderAddress}</div>
+                          <div className="text-[10px] text-gray-700">Remitente: {senderAddress}</div>
+                          {senderPhone && <div className="text-[10px] text-gray-700">Tel: {senderPhone}</div>}
                         </div>
-                        <div className="text-right">
-                          <div className="font-bold">Pedido: #{suborder?.suborder_number}</div>
-                          <div className="text-[10px] text-gray-500">Pack ID: {suborder?.parent_order_id?.slice(0, 8).toUpperCase()}</div>
+                        <div className="text-right shrink-0">
+                          <div className="text-[9px] font-bold text-gray-500 uppercase">Ref. Interna</div>
+                          <div className="font-mono font-bold text-[11px]">{shipment?.internal_reference || suborder?.suborder_number}</div>
                         </div>
                       </div>
 
-                      {/* Fila destacada servicio */}
-                      <div className="bg-black text-white p-3 rounded text-center flex flex-col justify-center items-center">
-                        <span className="text-xl font-black tracking-widest">{serviceLabel}</span>
-                        <span className="text-xs font-bold mt-0.5">FECHA ENTREGA: {formatDeliveryDate()}</span>
+                      {/* Fila destacada servicio + Pedido_id real */}
+                      <div className="bg-black text-white p-2.5 rounded text-center flex flex-col justify-center items-center">
+                        <span className="text-lg font-black tracking-widest">SOY DELIVERY / {serviceLabel}</span>
+                        <span className="text-xs font-mono font-bold mt-0.5">
+                          PEDIDO_ID TRANSPORTISTA: {shipment?.tracking_code || 'PENDIENTE'}
+                        </span>
+                        <span className="text-[11px] font-bold mt-0.5">FECHA ENTREGA: {formatDeliveryDate()}</span>
                       </div>
 
-                      {/* QR Grande */}
-                      <div className="flex justify-center py-2">
-                        <img 
-                          src={`https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(shipment?.qr_value || suborderId)}`}
-                          alt="QR Logistics"
-                          className="w-40 h-40 border border-gray-200 p-1 bg-white"
-                        />
+                      {/* Código de barras interno (no se genera QR/barcode oficial sin especificación del courier) */}
+                      <div className="flex flex-col items-center py-1">
+                        <div className="text-[9px] uppercase font-bold text-gray-500 mb-1">
+                          Referencia Interna Collectibles (Uso Interno)
+                        </div>
+                        <Barcode value={shipment?.internal_reference || suborder?.suborder_number || 'COL-INT'} height={48} />
                       </div>
 
-                      {/* Zona logística y Tipo destino */}
-                      <div className="border-y-2 border-black py-2 grid grid-cols-2 text-center divide-x-2 divide-black">
+                      {/* Zona logística y Bultos/Peso */}
+                      <div className="border-y-2 border-black py-1.5 grid grid-cols-2 text-center divide-x-2 divide-black">
                         <div>
-                          <div className="text-[9px] uppercase font-bold text-gray-500">Zona Logística</div>
-                          <div className="text-base font-black uppercase tracking-wider">{suborder?.parentOrder?.shipping_address?.city?.toUpperCase() || 'CENTRO'}</div>
+                          <div className="text-[9px] uppercase font-bold text-gray-500">Zona / Localidad</div>
+                          <div className="text-sm font-black uppercase tracking-wider">
+                            {shipment?.customer_city || suborder?.parentOrder?.shipping_address?.city || 'MONTEVIDEO'}
+                          </div>
                         </div>
                         <div>
-                          <div className="text-[9px] uppercase font-bold text-gray-500">Destino</div>
-                          <div className="text-base font-black uppercase tracking-wider">RESIDENCIAL</div>
+                          <div className="text-[9px] uppercase font-bold text-gray-500">Bultos / Peso</div>
+                          <div className="text-sm font-black uppercase tracking-wider">
+                            {shipment?.package_quantity || 1} Bulto · {shipment?.package_weight || 1} kg
+                          </div>
                         </div>
                       </div>
 
@@ -533,17 +641,17 @@ export default function ShipmentLabelModal({ suborderId, onClose, initialTab = '
                             <span className="font-bold">Ref:</span> {suborder.parentOrder.shipping_address.reference}
                           </div>
                         )}
-                        {suborder?.parentOrder?.shipping_address?.observations && (
+                        {(suborder?.observations || suborder?.parentOrder?.shipping_address?.observations) && (
                           <div className="text-[10px] text-red-600 font-semibold mt-0.5">
-                            Obs: {suborder.parentOrder.shipping_address.observations}
+                            Obs: {suborder?.observations || suborder?.parentOrder?.shipping_address?.observations}
                           </div>
                         )}
                       </div>
 
                       {/* Footer */}
-                      <div className="border-t-2 border-black pt-2 text-[9px] font-mono text-gray-500 flex justify-between">
-                        <span>Marketplace Collectibles</span>
-                        <span>Cod: {shipment?.id?.slice(0, 8).toUpperCase()}</span>
+                      <div className="border-t-2 border-black pt-1.5 text-[9px] font-mono text-gray-600 flex justify-between">
+                        <span>Collectibles.com.uy (Uso Interno)</span>
+                        <span>v{shipment?.label_version || 1}</span>
                       </div>
                     </div>
                   )}
@@ -889,18 +997,51 @@ export default function ShipmentLabelModal({ suborderId, onClose, initialTab = '
             </button>
 
             {/* Cloud Storage URLs info */}
+            {storageError && (
+              <div className="text-[10px] text-red-600 bg-red-50 border border-red-200 rounded p-2 mt-2">
+                {storageError}
+              </div>
+            )}
             {shipment && (
               <div className="text-[10px] text-gray-400 mt-2 space-y-1 border-t pt-3">
                 {shipment.internal_label_url && (
                   <div className="flex justify-between items-center">
                     <span>Etiqueta PDF:</span>
-                    <a href={shipment.internal_label_url} target="_blank" rel="noreferrer" className="text-indigo-600 hover:underline">Ver en Nube</a>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setStorageError(null);
+                        const res = await resolveShippingLabelSignedUrl(shipment.internal_label_storage_path || shipment.internal_label_url);
+                        if (!res.url) {
+                          setStorageError(res.error || 'No se pudo acceder al PDF en Storage privado.');
+                          return;
+                        }
+                        window.open(res.url, '_blank', 'noopener,noreferrer');
+                      }}
+                      className="text-indigo-600 hover:underline font-medium"
+                    >
+                      Ver en Nube
+                    </button>
                   </div>
                 )}
                 {shipment.packing_slip_url && (
                   <div className="flex justify-between items-center">
                     <span>Packing Slip PDF:</span>
-                    <a href={shipment.packing_slip_url} target="_blank" rel="noreferrer" className="text-indigo-600 hover:underline">Ver en Nube</a>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setStorageError(null);
+                        const res = await resolveShippingLabelSignedUrl(shipment.packing_slip_storage_path || shipment.packing_slip_url);
+                        if (!res.url) {
+                          setStorageError(res.error || 'No se pudo acceder al Packing Slip en Storage privado.');
+                          return;
+                        }
+                        window.open(res.url, '_blank', 'noopener,noreferrer');
+                      }}
+                      className="text-indigo-600 hover:underline font-medium"
+                    >
+                      Ver en Nube
+                    </button>
                   </div>
                 )}
                 <div className="text-[9px] text-gray-500 font-mono flex justify-between mt-2 bg-slate-50 p-1.5 rounded border border-slate-100">

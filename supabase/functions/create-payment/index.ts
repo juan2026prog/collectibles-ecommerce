@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
+import { extractDlocalCheckoutUrl, parseDlocalApiResponse, validateDlocalCheckoutUrl } from "../_shared/dlocalgo.ts";
 import { verifyOptionalAuth } from "../_shared/auth.ts";
 import { handleOptions, getCorsHeaders, resolveTrustedReturnOrigin } from "../_shared/cors.ts";
 import { isUntrustedEmailAddress } from "../_shared/email-guard.ts";
@@ -184,6 +185,37 @@ serve(async (req: Request) => {
 
       const isSandbox = config.payments_dlocal_go_sandbox === "true";
       const apiBaseUrl = isSandbox ? "https://api-sbx.dlocalgo.com" : "https://api.dlocalgo.com";
+      const idempotencyKey = `dlocalgo_${orderId}_${amount.toFixed(2)}_${currency}`;
+
+      // Reuse existing active dLocal Go session if already created for the exact same order/amount/currency
+      try {
+        const { data: existingAttempts } = await supabaseAdmin
+          .from("payment_attempts")
+          .select("id, metadata, normalized_status")
+          .eq("order_id", orderId)
+          .eq("provider", "dlocalgo")
+          .eq("idempotency_key", idempotencyKey)
+          .in("normalized_status", ["created", "redirected", "pending"])
+          .order("initiated_at", { ascending: false })
+          .limit(1);
+
+        const existingMeta = existingAttempts?.[0]?.metadata as Record<string, unknown> | undefined;
+        const existingUrl = typeof existingMeta?.checkout_url === "string" ? existingMeta.checkout_url : null;
+        if (existingUrl) {
+          const validatedExisting = validateDlocalCheckoutUrl(existingUrl, isSandbox);
+          return new Response(
+            JSON.stringify({
+              checkout_url: validatedExisting,
+              payment_id: typeof existingMeta?.payment_id === "string" ? existingMeta.payment_id : undefined,
+              reused: true,
+            }),
+            { headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } }
+          );
+        }
+      } catch (reuseErr) {
+        console.warn("dLocal Go existing session check skipped:", reuseErr);
+      }
+
       const requestBody = JSON.stringify({
         amount: amount.toFixed(2),
         currency,
@@ -209,45 +241,57 @@ serve(async (req: Request) => {
         body: requestBody,
       });
 
-      const result = await response.json();
-      if (!response.ok || result.errorCode) {
-        const errorMessage = result.errorMessage || result.message || JSON.stringify(result);
-        throw new Error(`dLocal Go Error (${result.errorCode || response.status}): ${errorMessage}`);
+      const rawText = await response.text();
+      const { data: result, errorMessage } = parseDlocalApiResponse(response.ok, response.status, rawText);
+      if (errorMessage) {
+        throw new Error(errorMessage);
       }
 
-      const checkoutUrl = result.redirect_url || result.checkout_url || result.link;
-      if (checkoutUrl) {
-        await supabaseAdmin
-          .from("orders")
-          .update({
-            payment_status: "redirected",
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", orderId);
+      const extracted = extractDlocalCheckoutUrl(result, isSandbox);
+      if (!extracted) {
+        throw new Error(`dLocal Go no devolvio URL de checkout. Response: ${JSON.stringify(result)}`);
+      }
 
-        return new Response(JSON.stringify({ checkout_url: checkoutUrl }), {
-          headers: { ...getCorsHeaders(req), "Content-Type": "application/json" },
+      const { checkoutUrl, paymentId } = extracted;
+
+      await supabaseAdmin
+        .from("orders")
+        .update({
+          payment_status: "redirected",
+          ...(paymentId ? { payment_provider_reference: paymentId } : {}),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", orderId);
+
+      try {
+        await supabaseAdmin.from("payment_attempts").insert({
+          order_id: orderId,
+          user_id: order.customer_id || null,
+          provider: "dlocalgo",
+          payment_method_type: "checkout",
+          attempt_number: 1,
+          amount: Number(amount.toFixed(2)),
+          currency,
+          normalized_status: "redirected",
+          provider_status: typeof result.status === "string" ? result.status : "PENDING",
+          idempotency_key: idempotencyKey,
+          metadata: {
+            checkout_url: checkoutUrl,
+            payment_id: paymentId,
+            environment: isSandbox ? "sandbox" : "production",
+          },
         });
+      } catch (attemptErr) {
+        console.warn("dLocal Go payment_attempts insert skipped:", attemptErr);
       }
 
-      if (result.id) {
-        await supabaseAdmin
-          .from("orders")
-          .update({
-            payment_status: "redirected",
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", orderId);
-
-        return new Response(JSON.stringify({
-          checkout_url: `https://checkout.dlocalgo.com/collect/${result.id}`,
-          payment_id: result.id,
-        }), {
-          headers: { ...getCorsHeaders(req), "Content-Type": "application/json" },
-        });
-      }
-
-      throw new Error(`dLocal Go no devolvio URL de checkout. Response: ${JSON.stringify(result)}`);
+      return new Response(
+        JSON.stringify({
+          checkout_url: checkoutUrl,
+          ...(paymentId ? { payment_id: paymentId } : {}),
+        }),
+        { headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } }
+      );
     }
 
     if (provider === "paypal") {

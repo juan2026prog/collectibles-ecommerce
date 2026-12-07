@@ -24,6 +24,12 @@ import CustomerRequestsTab from '../components/customer/CustomerRequestsTab';
 import OrderResolutionModal from '../components/customer/OrderResolutionModal';
 import { MessageSquare } from 'lucide-react';
 import { useSiteSettings } from '../hooks/useSiteSettings';
+import {
+  normalizeUruguayAddress,
+  promotePrimaryAddress,
+  removeAddressAtIndex,
+} from '../lib/addressNormalization';
+import { printOrderDetail } from '../lib/orderPrint';
 
 function getOrderItemImage(item: any): string {
   const img = item.products?.images?.[0];
@@ -38,12 +44,17 @@ interface SavedAddress {
   apartment: string;
   city: string;
   department: string;
+  barrio?: string;
+  reference?: string;
   postal_code: string;
   country: string;
+  ci?: string;
+  phone?: string;
+  recipient_name?: string;
 }
 
 const EMPTY_ADDRESS: SavedAddress = {
-  label: '', street: '', apartment: '', city: '', department: '', postal_code: '', country: 'Uruguay'
+  label: '', street: '', apartment: '', city: '', department: '', barrio: '', reference: '', postal_code: '', country: 'Uruguay'
 };
 
 export default function CustomerPortal() {
@@ -139,6 +150,8 @@ export default function CustomerPortal() {
   // Addresses (up to 3)
   const [addresses, setAddresses] = useState<SavedAddress[]>([]);
   const [editingAddr, setEditingAddr] = useState<number | null>(null);
+  const [addressActionError, setAddressActionError] = useState<string | null>(null);
+  const [savingPrimaryIdx, setSavingPrimaryIdx] = useState<number | null>(null);
 
   // Password change
   const [currentPw, setCurrentPw] = useState('');
@@ -188,132 +201,14 @@ export default function CustomerPortal() {
       !['cancelled', 'cancelada', 'refunded', 'expired'].includes(String(order?.status || '').toLowerCase())
     );
     if (!isApproved) {
-      alert('La factura está disponible únicamente para compras confirmadas y pagas.');
+      alert('El comprobante está disponible únicamente para compras confirmadas y pagas.');
       return;
     }
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
-
-    const orderDate = new Date(order.created_at).toLocaleDateString('es-UY', { year: 'numeric', month: 'long', day: 'numeric' });
-    const orderNumber = order.order_number || order.id.slice(0, 8).toUpperCase();
-    const hasIntl = order.order_items.some((item: any) => item.international_order_items && item.international_order_items.length > 0);
-    const courier = order.shipping_address?.international_courier_name || order.shipping_address?.international_courier || 'N/A';
-    const suite = order.shipping_address?.international_customer_code || order.shipping_address?.international_suite || '';
-
-    let itemsHtml = '';
-    order.order_items.forEach((item: any) => {
-      const isItemIntl = item.international_order_items && item.international_order_items.length > 0;
-      itemsHtml += `
-        <tr>
-          <td style="padding: 12px; border-bottom: 1px solid #eee;">
-            <div style="font-weight: bold; color: #1e293b;">${item.products?.title || 'Producto'}</div>
-            ${isItemIntl ? `<div style="font-size: 10px; color: #0284c7; font-weight: bold; margin-top: 2px;">PRODUCTO INTERNACIONAL</div>` : ''}
-          </td>
-          <td style="padding: 12px; border-bottom: 1px solid #eee; text-align: center;">${item.quantity}</td>
-          <td style="padding: 12px; border-bottom: 1px solid #eee; text-align: right;">${formatOrderAmount(item.unit_price, order.currency)}</td>
-          <td style="padding: 12px; border-bottom: 1px solid #eee; text-align: right; font-weight: bold;">${formatOrderAmount(item.total_price ?? (item.unit_price * item.quantity), order.currency)}</td>
-        </tr>
-      `;
+    printOrderDetail({
+      order,
+      formatAmount: formatOrderAmount,
+      paymentStatusLabel: order.payment_status,
     });
-
-    const htmlContent = `
-      <html>
-        <head>
-          <title>Factura - ${orderNumber}</title>
-          <style>
-            body { font-family: 'Inter', system-ui, sans-serif; color: #334155; margin: 0; padding: 40px; }
-            .header { display: flex; justify-content: space-between; border-bottom: 2px solid #f1f5f9; padding-bottom: 20px; margin-bottom: 30px; }
-            .logo { font-size: 24px; font-weight: 900; color: #f00856; text-transform: uppercase; }
-            .invoice-title { font-size: 20px; font-weight: 800; text-align: right; }
-            .details { display: flex; justify-content: space-between; margin-bottom: 30px; font-size: 13px; }
-            .details-col { width: 48%; }
-            .details-title { font-weight: bold; text-transform: uppercase; color: #64748b; font-size: 10px; letter-spacing: 1px; margin-bottom: 8px; }
-            .table { width: 100%; border-collapse: collapse; margin-bottom: 30px; }
-            .table th { background: #f8fafc; padding: 12px; text-align: left; font-size: 11px; font-weight: bold; text-transform: uppercase; color: #64748b; border-bottom: 2px solid #e2e8f0; }
-            .totals { display: flex; flex-direction: column; align-items: flex-end; font-size: 14px; margin-top: 20px; }
-            .total-row { display: flex; justify-content: space-between; width: 300px; padding: 6px 0; }
-            .total-row.grand { font-size: 18px; font-weight: bold; color: #f00856; border-top: 2px solid #f1f5f9; padding-top: 12px; margin-top: 6px; }
-            .footer { text-align: center; font-size: 11px; color: #94a3b8; border-top: 1px solid #f1f5f9; padding-top: 20px; margin-top: 50px; }
-          </style>
-        </head>
-        <body>
-          <div class="header">
-            <div>
-              <div class="logo">Collectibles.uy</div>
-              <div style="font-size: 12px; color: #64748b; margin-top: 4px;">Collectibles Uruguay S.R.L.</div>
-            </div>
-            <div class="invoice-title">
-              <div>COMPROBANTE DE COMPRA</div>
-              <div style="font-size: 14px; font-weight: normal; color: #64748b; margin-top: 4px;">Orden #${orderNumber}</div>
-            </div>
-          </div>
-          
-          <div class="details">
-            <div class="details-col">
-              <div class="details-title">DATOS DE COMPRA</div>
-              <div><b>Fecha:</b> ${orderDate}</div>
-              <div><b>Método de Pago:</b> ${order.payment_method?.toUpperCase()}</div>
-              <div><b>Email:</b> ${order.customer_email}</div>
-            </div>
-            <div class="details-col" style="text-align: right;">
-              <div class="details-title">INFORMACIÓN DE ENTREGA</div>
-              <div><b>Cliente:</b> ${order.shipping_address?.first_name || ''} ${order.shipping_address?.last_name || ''}</div>
-              ${hasIntl ? `
-                <div><b>Modalidad:</b> Entrega en courier de Miami</div>
-                <div><b>Courier:</b> ${courier.toUpperCase()}</div>
-                <div><b>Casilla / Suite:</b> ${suite || 'N/A'}</div>
-              ` : `
-                <div><b>Dirección:</b> ${order.shipping_address?.street || ''} ${order.shipping_address?.apartment || ''}</div>
-                <div><b>Localidad:</b> ${order.shipping_address?.city || ''}, ${order.shipping_address?.department || ''}</div>
-              `}
-            </div>
-          </div>
-
-          <table class="table">
-            <thead>
-              <tr>
-                <th>Descripción</th>
-                <th style="text-align: center; width: 80px;">Cant</th>
-                <th style="text-align: right; width: 120px;">Precio Unit.</th>
-                <th style="text-align: right; width: 120px;">Total</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${itemsHtml}
-            </tbody>
-          </table>
-
-          <div class="totals">
-            <div class="total-row">
-              <span style="color: #64748b;">Subtotal Productos:</span>
-              <span>${formatOrderAmount(Number(order.total_amount) - Number(order.total_shipping || 0), order.currency)}</span>
-            </div>
-            <div class="total-row">
-              <span style="color: #64748b;">Envío Local (Uruguay):</span>
-              <span>${formatOrderAmount(Number(order.total_shipping || 0), order.currency)}</span>
-            </div>
-            <div class="total-row grand">
-              <span>Total del Pedido:</span>
-              <span>${formatOrderAmount(order.total_amount, order.currency)}</span>
-            </div>
-          </div>
-
-          <div class="footer">
-            <p>Este documento es un comprobante oficial de compra emitido por Collectibles.uy.</p>
-            <p>Vázquez 1418, Montevideo, Uruguay · R.U.T. 219988220011</p>
-          </div>
-
-          <script>
-            window.onload = function() {
-              window.print();
-            };
-          </script>
-        </body>
-      </html>
-    `;
-
-    printWindow.document.write(htmlContent);
-    printWindow.document.close();
   };
 
   const [ordersLoading, setOrdersLoading] = useState<boolean>(false);
@@ -337,7 +232,7 @@ export default function CustomerPortal() {
           international_order_items (id, purchase_status, zinc_order_id, tracking_number, carrier, tracking_url, final_price_usd, estimated_delivery_to_courier)
         ),
         order_suborders (
-          id, suborder_number, status, is_collectibles_order, is_international, product_subtotal, vendor_policy_snapshot, vendor_id, shipping_method, shipping_provider, shipping_cost, tracking_number, tracking_url, exchange_rate_used,
+          id, suborder_number, status, is_collectibles_order, is_international, product_subtotal, vendor_policy_snapshot, vendor_id, shipping_method, shipping_provider, shipping_cost, tracking_number, tracking_url, estimated_delivery_date, exchange_rate_used,
           shipments(id, tracking_code, external_guide, shipping_status, package_number, total_packages),
           vendor:vendors(store_name, slug, logo_url),
           vendor_store:vendor_stores(store_name, slug, logo_url)
@@ -361,11 +256,38 @@ export default function CustomerPortal() {
       }
 
       // 2. Consultar exclusivamente por customer_id / user_id autenticado con políticas RLS activas
-      const { data: ordersData, error } = await supabase
+      let { data: ordersData, error } = await supabase
         .from('orders')
         .select(orderSelect)
         .or(`customer_id.eq.${user.id},user_id.eq.${user.id}`)
         .order('created_at', { ascending: false });
+
+      const isPermissionError = (err: any) =>
+        err?.code === '42501' || (err?.message || '').toLowerCase().includes('permission denied');
+
+      if (
+        error &&
+        !isPermissionError(error) &&
+        (error.code === 'PGRST200' ||
+          error.code === '42P01' ||
+          error.code === '42703' ||
+          (error.message || '').toLowerCase().includes('schema cache') ||
+          (error.message || '').toLowerCase().includes('does not exist'))
+      ) {
+        const orderSelectFallback = `
+          *,
+          payments(id, status, payment_url, created_at, provider, amount),
+          order_items (*, products (title, slug)),
+          order_suborders (*)
+        `;
+        const retry = await supabase
+          .from('orders')
+          .select(orderSelectFallback)
+          .eq('customer_id', user.id)
+          .order('created_at', { ascending: false });
+        ordersData = retry.data;
+        error = retry.error;
+      }
 
       if (error) {
         throw error;
@@ -667,36 +589,56 @@ export default function CustomerPortal() {
   useEffect(() => {
     if (!user) return;
     async function loadData() {
-      await loadOrders();
-      await loadCustomerRequests();
-
-      // Load profile
-      const { data: profileData } = await supabase
-        .from('profiles').select('first_name, last_name, phone, saved_addresses, is_vendor, collector_nickname, collector_avatar_url').eq('id', user!.id).single();
-      if (profileData) {
-        setFirstName(profileData.first_name || '');
-        setLastName(profileData.last_name || '');
-        setPhone(profileData.phone || '');
-        setCollectorNickname(profileData.collector_nickname || '');
-        setCollectorAvatarUrl(profileData.collector_avatar_url || '');
-        setAddresses(Array.isArray(profileData.saved_addresses) ? profileData.saved_addresses : []);
-        setIsVendor(!!profileData.is_vendor);
-      }
-
-      // Load international addresses
-      try {
-        const { data: intlData } = await supabase
-          .from('customer_international_addresses')
-          .select('*')
-          .order('is_default', { ascending: false });
-        if (intlData) {
-          setIntlAddresses(intlData);
+      const loadProfileData = async () => {
+        let { data: profileData, error: profileErr } = await supabase
+          .from('profiles').select('first_name, last_name, phone, saved_addresses, shipping_address, is_vendor, collector_nickname, collector_avatar_url').eq('id', user!.id).single();
+        if (profileErr && (profileErr.message?.includes('shipping_address') || profileErr.code === 'PGRST204' || profileErr.code === '42703')) {
+          const fallback = await supabase
+            .from('profiles').select('first_name, last_name, phone, saved_addresses, is_vendor, collector_nickname, collector_avatar_url').eq('id', user!.id).single();
+          profileData = fallback.data as any;
         }
-      } catch (err) {
-        console.error("Error loading international addresses in loadData:", err);
-      }
+        if (profileData) {
+          setFirstName(profileData.first_name || '');
+          setLastName(profileData.last_name || '');
+          setPhone(profileData.phone || '');
+          setCollectorNickname(profileData.collector_nickname || '');
+          setCollectorAvatarUrl(profileData.collector_avatar_url || '');
+          const rawAddresses = Array.isArray(profileData.saved_addresses) && profileData.saved_addresses.length > 0
+            ? profileData.saved_addresses
+            : (profileData.shipping_address && (profileData.shipping_address.street || profileData.shipping_address.department)
+                ? [{ label: 'Casa', ...profileData.shipping_address }]
+                : []);
+          setAddresses(rawAddresses.map((a: any) => normalizeUruguayAddress(a)));
+          setIsVendor(!!profileData.is_vendor);
+        }
+      };
 
-      setLoading(false);
+      const loadIntl = async () => {
+        try {
+          const { data: intlData } = await supabase
+            .from('customer_international_addresses')
+            .select('*')
+            .order('is_default', { ascending: false });
+          if (intlData) {
+            setIntlAddresses(intlData);
+          }
+        } catch (err) {
+          console.error("Error loading international addresses in loadData:", err);
+        }
+      };
+
+      try {
+        await Promise.allSettled([
+          loadOrders(),
+          loadCustomerRequests(),
+          loadProfileData(),
+          loadIntl(),
+        ]);
+      } catch (err) {
+        console.error("Error loading customer portal data:", err);
+      } finally {
+        setLoading(false);
+      }
     }
     loadData();
   }, [user]);
@@ -754,6 +696,25 @@ export default function CustomerPortal() {
     }
   }
 
+  async function persistProfileAddresses(
+    nextAddresses: SavedAddress[],
+    extraFields: Record<string, any> = {}
+  ) {
+    if (!user) return { error: null };
+    const payloadWithLegacy = {
+      ...extraFields,
+      saved_addresses: nextAddresses,
+      shipping_address: nextAddresses.length > 0 ? nextAddresses[0] : {},
+      updated_at: new Date().toISOString(),
+    };
+    const res = await supabase.from('profiles').update(payloadWithLegacy).eq('id', user.id);
+    if (res.error && (res.error.message?.includes('shipping_address') || res.error.code === 'PGRST204' || res.error.code === '42703')) {
+      const { shipping_address: _omit, ...payloadWithoutLegacy } = payloadWithLegacy;
+      return await supabase.from('profiles').update(payloadWithoutLegacy).eq('id', user.id);
+    }
+    return res;
+  }
+
   async function saveProfile() {
     if (!user) return;
     if (nicknameStatus === 'taken' || nicknameStatus === 'reserved' || nicknameStatus === 'invalid') {
@@ -763,22 +724,26 @@ export default function CustomerPortal() {
 
     setSavingProfile(true);
     setProfileSaved(false);
+    setAddressActionError(null);
 
     const cleanNick = collectorNickname.trim();
+    const normalizedAddresses = addresses.map((a) => normalizeUruguayAddress(a));
 
-    await supabase.from('profiles').update({
+    const { error } = await persistProfileAddresses(normalizedAddresses, {
       first_name: firstName,
       last_name: lastName,
       phone,
       collector_nickname: cleanNick || null,
       collector_avatar_url: collectorAvatarUrl.trim() || null,
-      saved_addresses: addresses,
-      // Keep shipping_address as the first address for backward compatibility
-      shipping_address: addresses.length > 0 ? addresses[0] : {},
-      updated_at: new Date().toISOString(),
-    }).eq('id', user.id);
+    });
 
     setSavingProfile(false);
+    if (error) {
+      setAddressActionError('No pudimos guardar tus datos y direcciones. Intentá nuevamente.');
+      return;
+    }
+
+    setAddresses(normalizedAddresses);
     setProfileSaved(true);
     setEditingAddr(null);
     setTimeout(() => setProfileSaved(false), 3000);
@@ -786,6 +751,7 @@ export default function CustomerPortal() {
 
   function addAddress() {
     if (addresses.length >= 3) return;
+    setAddressActionError(null);
     const labels = ['Casa', 'Trabajo', 'Otra'];
     const usedLabels = addresses.map(a => a.label);
     const nextLabel = labels.find(l => !usedLabels.includes(l)) || `Dirección ${addresses.length + 1}`;
@@ -793,9 +759,41 @@ export default function CustomerPortal() {
     setEditingAddr(addresses.length);
   }
 
-  function removeAddress(idx: number) {
-    setAddresses(addresses.filter((_, i) => i !== idx));
+  async function handleSetPrimaryAddress(idx: number) {
+    if (!user || idx <= 0 || idx >= addresses.length) return;
+    setAddressActionError(null);
+    setSavingPrimaryIdx(idx);
+    const previous = addresses;
+    const reordered = promotePrimaryAddress(addresses, idx).map((a) => normalizeUruguayAddress(a));
+    setAddresses(reordered);
+
+    const { error } = await persistProfileAddresses(reordered);
+
+    setSavingPrimaryIdx(null);
+    if (error) {
+      setAddresses(previous);
+      setAddressActionError('No pudimos actualizar tu dirección principal. Intentá nuevamente.');
+      return;
+    }
+
+    setProfileSaved(true);
+    setTimeout(() => setProfileSaved(false), 3000);
+  }
+
+  async function removeAddress(idx: number) {
+    setAddressActionError(null);
+    const previous = addresses;
+    const nextAddresses = removeAddressAtIndex(addresses, idx).map((a) => normalizeUruguayAddress(a));
+    setAddresses(nextAddresses);
     setEditingAddr(null);
+
+    if (!user) return;
+    const { error } = await persistProfileAddresses(nextAddresses);
+
+    if (error) {
+      setAddresses(previous);
+      setAddressActionError('No pudimos eliminar la dirección. Intentá nuevamente.');
+    }
   }
 
   function updateAddress(idx: number, field: keyof SavedAddress, value: string) {
@@ -1819,10 +1817,20 @@ export default function CustomerPortal() {
                           {idx === 0 && <span className="text-[10px] font-bold uppercase bg-primary-500/15 text-primary-600 px-2 py-0.5 rounded-full">Principal</span>}
                         </div>
                         <div className="flex items-center gap-1">
-                          <button onClick={() => setEditingAddr(editingAddr === idx ? null : idx)} className="p-1.5 text-slate-500 hover:text-primary-600 hover:bg-primary-500/10  transition-colors">
+                          {idx !== 0 && editingAddr === null && (
+                            <button
+                              type="button"
+                              disabled={savingPrimaryIdx !== null}
+                              className="text-xs font-semibold text-primary-500 hover:text-primary-400 px-2 py-1 rounded transition-colors disabled:opacity-50"
+                              onClick={() => handleSetPrimaryAddress(idx)}
+                            >
+                              {savingPrimaryIdx === idx ? 'Guardando...' : 'Hacer principal'}
+                            </button>
+                          )}
+                          <button type="button" onClick={() => setEditingAddr(editingAddr === idx ? null : idx)} className="p-1.5 text-slate-500 hover:text-primary-600 hover:bg-primary-500/10  transition-colors">
                             <Edit3 className="w-4 h-4" />
                           </button>
-                          <button onClick={() => removeAddress(idx)} className="p-1.5 text-slate-500 hover:text-red-600 hover:bg-red-50  transition-colors">
+                          <button type="button" onClick={() => removeAddress(idx)} className="p-1.5 text-slate-500 hover:text-red-600 hover:bg-red-50  transition-colors">
                             <Trash2 className="w-4 h-4" />
                           </button>
                         </div>
@@ -1838,13 +1846,15 @@ export default function CustomerPortal() {
                               onChange={val => updateAddress(idx, 'street', val)}
                               onSelect={(details) => {
                                 const updated = [...addresses];
-                                updated[idx] = {
+                                const normalized = normalizeUruguayAddress({
                                   ...updated[idx],
                                   street: details.street || updated[idx].street,
                                   city: details.city || updated[idx].city,
-                                  department: details.department ? (DEPARTAMENTOS.find((d: string) => d.toLowerCase() === details.department.toLowerCase()) || details.department) : updated[idx].department,
+                                  barrio: details.barrio || updated[idx].barrio,
+                                  department: details.department ? (DEPARTAMENTOS.find((d: string) => d.toLowerCase() === details.department!.toLowerCase()) || details.department) : updated[idx].department,
                                   postal_code: details.postal_code || updated[idx].postal_code,
-                                };
+                                });
+                                updated[idx] = normalized;
                                 setAddresses(updated);
                               }}
                             />
@@ -1856,22 +1866,52 @@ export default function CustomerPortal() {
                           <div className="grid grid-cols-2 gap-4">
                             <div>
                               <label className="form-label">Departamento</label>
-                              <select className="form-input" value={addr.department} onChange={e => { updateAddress(idx, 'department', e.target.value); updateAddress(idx, 'city', ''); }}>
+                              <select
+                                className="form-input"
+                                value={addr.department}
+                                onChange={e => {
+                                  const dep = e.target.value;
+                                  setAddresses(prev => prev.map((a, i) => i === idx ? {
+                                    ...a,
+                                    department: dep,
+                                    city: dep === 'Montevideo' ? 'Montevideo' : '',
+                                    barrio: '',
+                                  } : a));
+                                }}
+                              >
                                 <option value="">Seleccionar...</option>
                                 {DEPARTAMENTOS.map((dep: string) => <option key={dep} value={dep}>{dep}</option>)}
                               </select>
                             </div>
                             <div>
-                              <label className="form-label">Localidad / Barrio</label>
-                              <select className="form-input" value={addr.city} onChange={e => updateAddress(idx, 'city', e.target.value)} disabled={!addr.department}>
+                              <label className="form-label">{addr.department === 'Montevideo' ? 'Barrio' : 'Localidad'}</label>
+                              <select
+                                className="form-input"
+                                value={addr.department === 'Montevideo' ? (addr.barrio || (addr.city !== 'Montevideo' ? addr.city : '')) : addr.city}
+                                onChange={e => {
+                                  const val = e.target.value;
+                                  setAddresses(prev => prev.map((a, i) => i === idx ? {
+                                    ...a,
+                                    city: a.department === 'Montevideo' ? 'Montevideo' : val,
+                                    barrio: a.department === 'Montevideo' ? val : '',
+                                  } : a));
+                                }}
+                                disabled={!addr.department}
+                              >
                                 <option value="">Seleccionar...</option>
                                 {addr.department && URUGUAY_LOCATIONS[addr.department]?.map((loc: string) => <option key={loc} value={loc}>{loc}</option>)}
                               </select>
                             </div>
                           </div>
-                          <div className="w-1/2">
-                            <label className="form-label">Código Postal</label>
-                            <input className="form-input" value={addr.postal_code} onChange={e => updateAddress(idx, 'postal_code', e.target.value)} placeholder="11100" />
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div>
+                              <label className="form-label">Código Postal</label>
+                              <input className="form-input" value={addr.postal_code} onChange={e => updateAddress(idx, 'postal_code', e.target.value)} placeholder="11100" />
+                            </div>
+                            <div>
+                              <label className="form-label">Referencias de entrega (opcional)</label>
+                              <input className="form-input" value={addr.reference || ''} onChange={e => updateAddress(idx, 'reference', e.target.value)} placeholder="Portón negro, esquina..." />
+                            </div>
                           </div>
                         </div>
                       ) : (
@@ -1880,7 +1920,14 @@ export default function CustomerPortal() {
                           {addr.street ? (
                             <>
                               <p>{addr.street}{addr.apartment ? `, ${addr.apartment}` : ''}</p>
-                              <p className="text-slate-500">{[addr.city, addr.department, addr.postal_code].filter(Boolean).join(', ')}</p>
+                              <p className="text-slate-500">
+                                {[
+                                  addr.department === 'Montevideo' ? (addr.barrio || (addr.city !== 'Montevideo' ? addr.city : '')) : addr.city,
+                                  addr.department,
+                                  addr.postal_code,
+                                ].filter(Boolean).join(', ')}
+                              </p>
+                              {addr.reference && <p className="text-xs text-slate-500 mt-0.5">Ref: {addr.reference}</p>}
                             </>
                           ) : (
                             <p className="text-slate-500 italic">Dirección incompleta — hacé clic en el lápiz para editar.</p>
@@ -1895,6 +1942,11 @@ export default function CustomerPortal() {
           </div>
 
           {/* Save Button */}
+          {addressActionError && (
+            <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-sm text-red-400 font-medium">
+              {addressActionError}
+            </div>
+          )}
           <div className="flex items-center gap-4">
             <button onClick={saveProfile} disabled={savingProfile} className="btn-primary px-8 py-3 flex items-center gap-2">
               {savingProfile ? <>Guardando...</> : profileSaved ? <><Check className="w-4 h-4" /> Guardado</> : <><Save className="w-4 h-4" /> Guardar Todo</>}
@@ -2512,17 +2564,64 @@ export default function CustomerPortal() {
                 <div className="space-y-2">
                   {selectedDetailOrder.order_suborders.map((sub: any) => {
                     const storeName = sub.vendor_store?.store_name || sub.vendor?.store_name || 'Collectibles';
+                    const latestShip = Array.isArray(sub.shipments) ? sub.shipments[0] : null;
+                    const shipStatus = String(latestShip?.shipping_status || '').toLowerCase();
+                    const subStatus = String(sub.status || '').toLowerCase();
+                    const payStatus = String(selectedDetailOrder.payment_status || '').toLowerCase();
+                    const isPaid = payStatus === 'approved' || payStatus === 'paid' || selectedDetailOrder.status === 'confirmed';
+
+                    let stageLabel = 'Pendiente de pago';
+                    let stageClass = 'bg-slate-500/20 text-slate-300 border-slate-500/30';
+                    if (shipStatus === 'delivered' || subStatus === 'delivered') {
+                      stageLabel = 'Entregado';
+                      stageClass = 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30';
+                    } else if (shipStatus === 'in_transit') {
+                      stageLabel = 'En tránsito';
+                      stageClass = 'bg-blue-500/20 text-blue-300 border-blue-500/30';
+                    } else if (shipStatus === 'picked_up') {
+                      stageLabel = 'Retirado';
+                      stageClass = 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30';
+                    } else if (shipStatus === 'ready_to_ship') {
+                      stageLabel = 'Pendiente de retiro';
+                      stageClass = 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30';
+                    } else if (['failed', 'error', 'manual_reconciliation_required', 'incident'].includes(shipStatus)) {
+                      stageLabel = 'Incidencia';
+                      stageClass = 'bg-amber-500/20 text-amber-300 border-amber-500/30';
+                    } else if (['created', 'confirmed', 'label_generated'].includes(shipStatus) || Boolean(sub.tracking_number)) {
+                      stageLabel = 'Envío contratado';
+                      stageClass = 'bg-blue-500/20 text-blue-300 border-blue-500/30';
+                    } else if (isPaid && subStatus === 'preparing') {
+                      stageLabel = 'Preparando pedido';
+                      stageClass = 'bg-amber-500/20 text-amber-300 border-amber-500/30';
+                    } else if (isPaid) {
+                      stageLabel = 'Pago confirmado';
+                      stageClass = 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30';
+                    }
+
+                    const trackingId = sub.tracking_number || latestShip?.tracking_code || null;
+
                     return (
-                      <div key={sub.id} className="p-3.5 rounded-xl bg-white/5 border border-white/5 text-xs space-y-1">
-                        <div className="flex items-center justify-between">
+                      <div key={sub.id} className="p-3.5 rounded-xl bg-white/5 border border-white/5 text-xs space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
                           <span className="font-bold text-white">{storeName}</span>
-                          <span className="font-mono text-slate-400 text-[11px]">{sub.suborder_number}</span>
+                          <div className="flex items-center gap-2">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${stageClass}`}>
+                              {stageLabel}
+                            </span>
+                            <span className="font-mono text-slate-400 text-[11px]">{sub.suborder_number}</span>
+                          </div>
                         </div>
-                        <div className="flex flex-wrap items-center gap-x-4 text-slate-400 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-400 text-[11px]">
                           <span>Método: <b>{sub.shipping_method || 'Envío estándar'}</b></span>
                           {sub.shipping_provider && <span>Transportista: <b>{sub.shipping_provider}</b></span>}
-                          {sub.tracking_number && (
-                            <span>Guía: <b className="text-blue-400 font-mono">{sub.tracking_number}</b></span>
+                          {trackingId && (
+                            <span>
+                              {String(sub.shipping_provider || '').toLowerCase() === 'soydelivery' ? 'Pedido_id' : 'Guía'}:{' '}
+                              <b className="text-blue-400 font-mono">{trackingId}</b>
+                            </span>
+                          )}
+                          {sub.estimated_delivery_date && (
+                            <span>Entrega estimada: <b className="text-slate-200">{sub.estimated_delivery_date}</b></span>
                           )}
                         </div>
                         {sub.tracking_url && (

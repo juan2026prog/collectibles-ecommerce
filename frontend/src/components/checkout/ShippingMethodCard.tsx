@@ -6,7 +6,7 @@ export interface ShippingMethodCardProps {
   name: string;
   description?: string;
   estimatedTime?: string;
-  cost: number;
+  cost?: number;
   isFree?: boolean;
   isSelected: boolean;
   isDisabled?: boolean;
@@ -43,7 +43,8 @@ export const ShippingMethodCard: React.FC<ShippingMethodCardProps> = ({
     }
   };
 
-  const isActuallyFree = cost === 0 || isFree;
+  const validCost = typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? cost : undefined;
+  const isActuallyFree = validCost === 0 || (validCost !== undefined && isFree);
   const isIntlMethod = id === 'international_courier_direct';
 
   return (
@@ -145,6 +146,8 @@ export const ShippingMethodCard: React.FC<ShippingMethodCardProps> = ({
               <span className="text-xs md:text-sm font-extrabold text-emerald-400">SIN CARGO</span>
               <span className="text-[9px] text-slate-400 font-medium">En Collectibles</span>
             </div>
+          ) : validCost === undefined ? (
+            <span className="text-xs text-neutral-400">Por calcular</span>
           ) : isActuallyFree ? (
             <div className="flex flex-col items-end">
               <span className="text-sm md:text-base font-extrabold text-emerald-400">GRATIS</span>
@@ -152,7 +155,7 @@ export const ShippingMethodCard: React.FC<ShippingMethodCardProps> = ({
             </div>
           ) : (
             <span className="text-sm md:text-base font-extrabold text-white">
-              ${cost.toLocaleString('es-UY')}
+              ${validCost.toLocaleString('es-UY')}
             </span>
           )}
         </div>
