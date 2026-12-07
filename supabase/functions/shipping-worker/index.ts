@@ -12,6 +12,9 @@ import { verifyAdmin } from "../_shared/auth.ts";
 import { decryptData } from "../_shared/crypto.ts";
 import { resolveSoyDeliveryCredentials } from "../_shared/soydelivery.ts";
 
+const PAID_ORDER_STATUSES = new Set(["confirmed", "paid", "processing", "ready_to_ship", "in_transit", "delivered"]);
+const CANCELLED_ORDER_STATUSES = new Set(["cancelled", "cancelada", "expired", "refunded"]);
+
 serve(async (req) => {
   const optionsResponse = handleOptions(req);
   if (optionsResponse) return optionsResponse;
@@ -19,15 +22,30 @@ serve(async (req) => {
   const corsHeaders = getCorsHeaders(req);
 
   try {
-    const cronSecret = Deno.env.get("CRON_SECRET");
-    const reqCronSecret = req.headers.get("x-cron-secret");
-    if (!(cronSecret && reqCronSecret === cronSecret)) {
-      await verifyAdmin(req);
-    }
-
     const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
     const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+    const cronSecret = Deno.env.get("CRON_SECRET");
+    const collectiblesCronSecret = Deno.env.get("COLLECTIBLES_CRON_SECRET") || cronSecret;
+    const reqCronSecret = req.headers.get("x-cron-secret");
+    const reqCollectiblesSecret = req.headers.get("x-collectibles-cron-secret");
+    const bearerToken = (req.headers.get("Authorization") || "").replace("Bearer ", "").trim();
+
+    const isAuthorizedInternal =
+      (cronSecret && reqCronSecret === cronSecret) ||
+      (collectiblesCronSecret && reqCollectiblesSecret === collectiblesCronSecret) ||
+      (supabaseKey && bearerToken === supabaseKey);
+
     const supabase = createClient(supabaseUrl, supabaseKey);
+
+    let isVaultCronValid = false;
+    if (!isAuthorizedInternal && reqCollectiblesSecret && reqCollectiblesSecret.length >= 16) {
+      const { data: cronValid } = await supabase.rpc("verify_internal_cron_secret", { p_secret: reqCollectiblesSecret });
+      isVaultCronValid = cronValid === true;
+    }
+
+    if (!isAuthorizedInternal && !isVaultCronValid) {
+      await verifyAdmin(req);
+    }
 
     console.log("[Shipping Worker] Starting queue polling...");
 
@@ -72,14 +90,28 @@ serve(async (req) => {
 
         if (subErr || !suborder) throw new Error(`Suborder not found: ${subErr?.message}`);
 
-        // Fetch parent order shipping address
+        // Fetch parent order shipping address & payment state
         const { data: parentOrder, error: parentErr } = await supabase
           .from("orders")
-          .select("shipping_address")
+          .select("shipping_address, payment_status, status")
           .eq("id", suborder.parent_order_id)
           .single();
 
         if (parentErr || !parentOrder) throw new Error(`Parent order not found: ${parentErr?.message}`);
+
+        const orderStatusLower = String(parentOrder.status || "").toLowerCase();
+        const subStatusLower = String(suborder.status || "").toLowerCase();
+        if (CANCELLED_ORDER_STATUSES.has(orderStatusLower) || CANCELLED_ORDER_STATUSES.has(subStatusLower)) {
+          await supabase.from("shipping_queue").update({ status: "failed", last_error: "ORDER_CANCELLED", processed_at: new Date().toISOString() }).eq("id", item.id);
+          await supabase.from("shipments").update({ shipping_status: "cancelled", error_message: "Orden cancelada; contratación abortada." }).eq("id", item.shipment_id);
+          continue;
+        }
+        const isPaid = parentOrder.payment_status === "approved" || PAID_ORDER_STATUSES.has(orderStatusLower);
+        if (!isPaid) {
+          await supabase.from("shipping_queue").update({ status: "failed", last_error: "PAYMENT_NOT_CONFIRMED", processed_at: new Date().toISOString() }).eq("id", item.id);
+          await supabase.from("shipments").update({ shipping_status: "error", error_message: "Pago no confirmado; contratación bloqueada." }).eq("id", item.shipment_id);
+          continue;
+        }
 
         const resolvedAddress = parentOrder.shipping_address || {};
 
@@ -365,15 +397,17 @@ serve(async (req) => {
             .eq("id", shipment.id);
 
           // B. Update suborders table
-          await supabase
+          const { error: subUpdErr } = await supabase
             .from("order_suborders")
             .update({
               tracking_number: tracking,
               tracking_url: trackingUrl,
               shipping_status: "processing",
-              leg2_skypostal_tracking: isSkyPostal ? tracking : undefined,
-              leg2_skypostal_guide: isSkyPostal ? extGuide : undefined,
-              leg2_status: isSkyPostal ? (labelUrl ? 'LABEL_CREATED' : 'SHIPMENT_CREATED') : undefined,
+              ...(isSkyPostal ? {
+                leg2_skypostal_tracking: tracking,
+                leg2_skypostal_guide: extGuide,
+                leg2_status: labelUrl ? 'LABEL_CREATED' : 'SHIPMENT_CREATED',
+              } : {}),
               shipping_quote_to_customer: chargedToCustomer,
               shipping_charged_to_customer: chargedToCustomer,
               shipping_provider_cost_estimated: providerCost,
@@ -389,6 +423,17 @@ serve(async (req) => {
               updated_at: new Date().toISOString()
             })
             .eq("id", suborder.id);
+          if (subUpdErr) {
+            console.warn(`[Shipping Worker] Full suborder update warning (${subUpdErr.message}); applying core tracking update.`);
+            await supabase
+              .from("order_suborders")
+              .update({
+                tracking_number: tracking,
+                shipping_status: "processing",
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", suborder.id);
+          }
 
           // C. Add event history log
           await supabase.from("shipment_events").insert({

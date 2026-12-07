@@ -9,6 +9,7 @@ import ShipmentLabelModal from '../../components/ShipmentLabelModal';
 import { printOrderDetail } from '../../lib/orderPrint';
 import ResponsiveDataList from '../../components/admin/ResponsiveDataList';
 import FilterDrawer from '../../components/admin/FilterDrawer';
+import ShipmentLabelModal from '../../components/ShipmentLabelModal';
 import { BackofficePageHeader, BackofficeSearch, BackofficeTabs, BackofficeStatusBadge, BackofficeActionMenu } from '../../components/backoffice';
 
 const SUPABASE_URL = 'https://cobtsgkwcftvexaarwmo.supabase.co';
@@ -138,6 +139,12 @@ export default function AdminOrders() {
   const [uesShipment, setUesShipment] = useState<any | null>(null);
   const [loadingUes, setLoadingUes] = useState(false);
   const [isUesActive, setIsUesActive] = useState(false);
+
+  // SoyDelivery shipment details state
+  const [soyDeliveryShipment, setSoyDeliveryShipment] = useState<any | null>(null);
+  const [soyDeliveryEvents, setSoyDeliveryEvents] = useState<any[]>([]);
+  const [isSyncingSoyDelivery, setIsSyncingSoyDelivery] = useState(false);
+  const [labelModalSuborderId, setLabelModalSuborderId] = useState<string | null>(null);
 
   // MBE Shipping Logs & International Tracking States
   const [mbeLogs, setMbeLogs] = useState<any[]>([]);
@@ -469,9 +476,23 @@ export default function AdminOrders() {
       const shipments = data || [];
       const dac = shipments.find((s: any) => s.provider_key === 'dac') || null;
       const ues = shipments.find((s: any) => s.provider_key === 'ues') || null;
-      
+      const sd = shipments.find((s: any) => s.provider_key === 'soydelivery') || null;
+
       setDacShipment(dac);
       setUesShipment(ues);
+      setSoyDeliveryShipment(sd);
+
+      if (sd?.id) {
+        const { data: evs } = await supabase
+          .from('shipment_events')
+          .select('*')
+          .eq('shipment_id', sd.id)
+          .order('created_at', { ascending: false })
+          .limit(20);
+        setSoyDeliveryEvents(evs || []);
+      } else {
+        setSoyDeliveryEvents([]);
+      }
     } catch (err: any) {
       console.error("Error loading shipments:", err.message);
     } finally {
@@ -482,6 +503,27 @@ export default function AdminOrders() {
 
   async function loadDacShipmentForOrder(orderId: string) {
     await loadShipmentsForOrder(orderId);
+  }
+
+  async function handleContingencySoyDeliverySync(targetSuborderId: string) {
+    if (!selectedOrder || selectedOrder.payment_status !== 'approved') {
+      toast.error("No podés contratar SoyDelivery sin pago aprobado.");
+      return;
+    }
+    setIsSyncingSoyDelivery(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('soydelivery-sync', {
+        body: { order_id: targetSuborderId }
+      });
+      if (error) throw error;
+      if (data?.error) throw new Error(data.error);
+      toast.success(data?.trackingId ? `SoyDelivery sincronizado: Pedido_id ${data.trackingId}` : "SoyDelivery sincronizado");
+      await loadShipmentsForOrder(selectedOrder.id);
+    } catch (err: any) {
+      toast.error(`Error SoyDelivery: ${err.message}`);
+    } finally {
+      setIsSyncingSoyDelivery(false);
+    }
   }
 
   // Load MBE logs
@@ -2328,6 +2370,119 @@ export default function AdminOrders() {
                           <p className="text-xs text-gray-500 italic">No hay información de despacho registrada en UES para esta orden.</p>
                         )}
                       </>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* SOYDELIVERY (FLEX) SHIPPING MODULE */}
+              {!isArgentina && (() => {
+                const sdSuborder = orderSuborders.find((s: any) =>
+                  s.shipping_provider?.toLowerCase() === 'soydelivery' ||
+                  s.shipping_method?.toLowerCase() === 'soydelivery' ||
+                  s.shipping_method?.toLowerCase() === 'delivery'
+                );
+                const isSoyDeliveryOrder =
+                  selectedOrder.shipping_method?.toLowerCase() === 'soydelivery' ||
+                  Boolean(sdSuborder) ||
+                  soyDeliveryShipment !== null;
+
+                if (!isSoyDeliveryOrder) return null;
+
+                const isIncident =
+                  !soyDeliveryShipment?.tracking_code ||
+                  ['error', 'failed', 'manual_reconciliation_required'].includes(String(soyDeliveryShipment?.shipping_status || ''));
+
+                return (
+                  <div className="space-y-4 bg-white p-4 rounded-xl border border-blue-200 shadow-sm bg-blue-50/10 mt-4">
+                    <div className="flex items-center justify-between border-b border-blue-100 pb-2 mb-2">
+                      <h4 className="text-xs font-black text-blue-900 uppercase tracking-wider flex items-center gap-2">
+                        <Truck className="w-4 h-4 text-blue-600" /> Envíos Flex (SoyDelivery)
+                      </h4>
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                        selectedOrder.payment_status === 'approved'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}>
+                        Pago: {selectedOrder.payment_status || 'pending'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-x-4 gap-y-2 bg-gray-50 p-3 rounded-lg border border-gray-150 text-xs font-medium">
+                      <div>
+                        <span className="text-[9px] font-bold text-gray-400 uppercase block">Pedido_id / Seguimiento</span>
+                        <span className="font-mono text-gray-900 font-bold select-all">
+                          {soyDeliveryShipment?.tracking_code || 'Pendiente'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[9px] font-bold text-gray-400 uppercase block">Estado Contratación</span>
+                        <span className="font-bold text-blue-800">
+                          {soyDeliveryShipment?.shipping_status || 'queued'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[9px] font-bold text-gray-400 uppercase block">Fecha Prevista Entrega</span>
+                        <span className="text-gray-800">
+                          {soyDeliveryShipment?.provider_response?.Fecha_entrega || 'Según horario de corte'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[9px] font-bold text-gray-400 uppercase block">Etiqueta / Guía</span>
+                        <span className="text-gray-500 text-[11px]">No provista por API SoyDelivery</span>
+                      </div>
+                    </div>
+
+                    {soyDeliveryShipment?.error_message && (
+                      <div className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">
+                        <b>Objeción / Error:</b> {soyDeliveryShipment.error_message}
+                      </div>
+                    )}
+
+                    {soyDeliveryEvents.length > 0 && (
+                      <div className="space-y-1.5">
+                        <span className="text-[10px] font-bold text-gray-500 uppercase block">Historial de Actualizaciones</span>
+                        <div className="max-h-32 overflow-y-auto space-y-1 bg-gray-50 p-2 rounded-lg border border-gray-100 text-[11px]">
+                          {soyDeliveryEvents.map((ev: any) => (
+                            <div key={ev.id} className="flex justify-between gap-2 text-gray-700">
+                              <span><b>{ev.event_type}:</b> {ev.description || ev.provider_status || '-'}</span>
+                              <span className="text-gray-400 shrink-0">
+                                {ev.created_at ? new Date(ev.created_at).toLocaleString('es-UY', { timeZone: 'America/Montevideo' }) : ''}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {sdSuborder?.id && (
+                      <button
+                        type="button"
+                        onClick={() => setLabelModalSuborderId(sdSuborder.id)}
+                        className="w-full py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-lg flex items-center justify-center gap-1.5 text-xs"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        Ver / Descargar / Imprimir Etiqueta
+                      </button>
+                    )}
+
+                    {isIncident && sdSuborder?.id && (
+                      <button
+                        type="button"
+                        onClick={() => handleContingencySoyDeliverySync(sdSuborder.id)}
+                        disabled={isSyncingSoyDelivery || selectedOrder.payment_status !== 'approved'}
+                        className="w-full py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg flex items-center justify-center gap-1.5 text-xs disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isSyncingSoyDelivery ? 'animate-spin' : ''}`} />
+                        {isSyncingSoyDelivery ? 'Sincronizando contingencia...' : 'Reintentar Contratación SoyDelivery (Contingencia)'}
+                      </button>
+                    )}
+
+                    {labelModalSuborderId && (
+                      <ShipmentLabelModal
+                        suborderId={labelModalSuborderId}
+                        onClose={() => setLabelModalSuborderId(null)}
+                      />
                     )}
                   </div>
                 );
