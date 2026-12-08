@@ -1,4 +1,12 @@
-import { wsLogin, wsInGuiaPeso, wsGetPegoteJson, wsObtieneGuiasCliente } from "../dac-client.ts";
+import {
+  wsInGuiaPeso,
+  wsGetPegoteJson,
+  wsObtieneGuiasCliente,
+  resolveDacDeliveryCodes,
+  buildDacAccountKey,
+  getOrCreateDacSession,
+} from "../dac-client.ts";
+import { buildPhysicalPackages } from "../dac-package-engine.ts";
 import {
   resolveSoyDeliveryOrigin,
   validateSoyDeliveryRecipient,
@@ -60,72 +68,39 @@ export class DACAdapter implements ShippingAdapter {
     try {
       const username = creds.username;
       const password = creds.password || creds.password_encrypted;
-      const apiUrl = creds.apiUrl || creds.api_url || "http://ws01.dac.com.uy/ws_ecommerce_v4/ServiciosGenerales.asmx";
+      const apiUrl = creds.apiUrl || creds.api_url || "https://altis-ws.grupoagencia.com:444/GAgencia/GAgencia.asmx";
       
       let kOficinaOrigen = creds.kOficinaOrigen || "800";
-      let entregaDomicilio = 1;
-      let entregaAgencia = 2;
+      const deliveryCodes = resolveDacDeliveryCodes(creds.settings || {});
+      const entregaDomicilio = deliveryCodes.domicilio;
+      const entregaAgencia = deliveryCodes.agencia;
       let kTipoGuia = 4;
       let kTipoEnvio = 1;
       
       if (creds.settings) {
         if (creds.settings.k_oficina_origen !== undefined) kOficinaOrigen = String(creds.settings.k_oficina_origen);
-        if (creds.settings.entrega_domicilio !== undefined) entregaDomicilio = Number(creds.settings.entrega_domicilio);
-        if (creds.settings.entrega_agencia !== undefined) entregaAgencia = Number(creds.settings.entrega_agencia);
         if (creds.settings.k_tipo_guia !== undefined) kTipoGuia = Number(creds.settings.k_tipo_guia);
         if (creds.settings.k_tipo_envio !== undefined) kTipoEnvio = Number(creds.settings.k_tipo_envio);
       }
 
-      // Login or reuse session
-      let { data: activeSession } = await supabaseClient
-        .from('dac_sessions')
-        .select('*')
-        .gt('expires_at', new Date().toISOString())
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
+      const accountMode: 'standard' | 'byoc' = creds.accountMode === 'byoc' ? 'byoc' : 'standard';
+      const accountKey = buildDacAccountKey(username, creds.vendorId || null, accountMode);
+      const sessionParam = await getOrCreateDacSession(
+        supabaseClient,
+        apiUrl,
+        username,
+        password,
+        accountKey,
+        accountMode === 'byoc' ? (creds.vendorId || null) : null
+      );
 
-      let sessionObj = activeSession;
-      if (!sessionObj) {
-        console.log("[DAC Adapter] Logging in to DAC...");
-        const sessionData = await wsLogin(apiUrl, username, password);
-        const expiresAt = new Date();
-        expiresAt.setHours(expiresAt.getHours() + 12);
-        
-        const { data: storedSession, error: sessionErr } = await supabaseClient
-          .from('dac_sessions')
-          .insert({
-            session_id: sessionData.id_session,
-            k_cliente: sessionData.k_cliente,
-            k_usuario: sessionData.k_usuario,
-            rut: sessionData.rut,
-            expires_at: expiresAt.toISOString()
-          })
-          .select()
-          .single();
-        
-        if (sessionErr) throw new Error(`Failed to store new session: ${sessionErr.message}`);
-        sessionObj = storedSession;
-      }
-
-      const sessionParam = {
-        id_session: sessionObj.session_id,
-        k_cliente: sessionObj.k_cliente,
-        k_usuario: sessionObj.k_usuario,
-        rut: sessionObj.rut
-      };
-
-      // Construct packages
-      const packages = [];
-      const qty = Math.max(1, Math.round(quantity));
+      // Construct physical packages matching dac-get-cost weight consolidation
       const totalWt = Number(weight) || 1.0;
-      const weightPerPackage = totalWt / qty;
-      for (let i = 0; i < qty; i++) {
-        packages.push({
-          cantidad: 1,
-          peso: Number(weightPerPackage.toFixed(2))
-        });
-      }
+      const maxPkgKg = Number(creds.settings?.max_package_weight_kg) || 25;
+      const explicitPkgCount = quantity > 0 ? Math.round(quantity) : null;
+      const dacEntries = buildPhysicalPackages(totalWt, maxPkgKg, explicitPkgCount);
+      const packages = dacEntries.map((e) => ({ cantidad: e.Cantidad, peso: e.Peso }));
+      const qty = dacEntries.reduce((acc, e) => acc + e.Cantidad, 0);
 
       const dacDeliveryMode = shippingAddress.dac_delivery_mode || "home";
       const entrega = dacDeliveryMode === "agency" ? entregaAgencia : entregaDomicilio;
@@ -226,43 +201,17 @@ export class DACAdapter implements ShippingAdapter {
     try {
       const username = creds.username;
       const password = creds.password || creds.password_encrypted;
-      const apiUrl = creds.apiUrl || creds.api_url || "http://ws01.dac.com.uy/ws_ecommerce_v4/ServiciosGenerales.asmx";
-      
-      let { data: activeSession } = await supabaseClient
-        .from('dac_sessions')
-        .select('*')
-        .gt('expires_at', new Date().toISOString())
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      let sessionObj = activeSession;
-      if (!sessionObj) {
-        console.log("[DAC Adapter] Logging in to DAC for checkExistingShipment...");
-        const sessionData = await wsLogin(apiUrl, username, password);
-        const expiresAt = new Date();
-        expiresAt.setHours(expiresAt.getHours() + 12);
-        
-        const { data: storedSession } = await supabaseClient
-          .from('dac_sessions')
-          .insert({
-            session_id: sessionData.id_session,
-            k_cliente: sessionData.k_cliente,
-            k_usuario: sessionData.k_usuario,
-            rut: sessionData.rut,
-            expires_at: expiresAt.toISOString()
-          })
-          .select()
-          .single();
-        sessionObj = storedSession;
-      }
-
-      const sessionParam = {
-        id_session: sessionObj.session_id,
-        k_cliente: sessionObj.k_cliente,
-        k_usuario: sessionObj.k_usuario,
-        rut: sessionObj.rut
-      };
+      const apiUrl = creds.apiUrl || creds.api_url || "https://altis-ws.grupoagencia.com:444/GAgencia/GAgencia.asmx";
+      const accountMode: 'standard' | 'byoc' = creds.accountMode === 'byoc' ? 'byoc' : 'standard';
+      const accountKey = buildDacAccountKey(username, creds.vendorId || null, accountMode);
+      const sessionParam = await getOrCreateDacSession(
+        supabaseClient,
+        apiUrl,
+        username,
+        password,
+        accountKey,
+        accountMode === 'byoc' ? (creds.vendorId || null) : null
+      );
 
       const today = new Date();
       const yesterday = new Date();

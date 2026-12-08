@@ -84,35 +84,41 @@ serve(async (req) => {
       resolvedCustomerEmail = orderData.customer_email;
     }
 
-    // Weight and Quantity resolution
+    // Weight and Quantity resolution using the same package engine as dac-get-cost
     let totalWt = 1.0;
     let qty = 1;
 
-    if (isSuborder) {
-      const { data: items } = await supabase
+    const { resolveAuthoritativeItems, computePackagesFromItems } = await import("../_shared/dac-package-engine.ts");
+
+    if (package_weight !== undefined && package_weight !== null) {
+      totalWt = Number(package_weight);
+      qty = package_quantity !== undefined && package_quantity !== null ? Number(package_quantity) : 1;
+    } else {
+      let itemQuery = supabase
         .from('order_items')
-        .select('quantity, products(weight)')
-        .eq('vendor_id', resolvedVendorId)
+        .select('product_id, variant_id, quantity')
         .eq('order_id', parentOrderId);
+      if (isSuborder && resolvedVendorId) {
+        itemQuery = itemQuery.eq('vendor_id', resolvedVendorId);
+      }
+      const { data: items } = await itemQuery;
 
       if (items && items.length > 0) {
-        let totalItemsQty = 0;
-        let calculatedWeight = 0;
-        for (const item of items) {
-          const itemQty = Number(item.quantity) || 1;
-          totalItemsQty += itemQty;
-          const productWeight = Number((item.products as any)?.weight) || 0.5;
-          calculatedWeight += productWeight * itemQty;
+        const authItems = await resolveAuthoritativeItems(supabase, items);
+        const pkgCalc = computePackagesFromItems(authItems, {
+          fallbackWeightKg: 0.5,
+          maxPackageWeightKg: 25,
+        });
+        if (pkgCalc.ok) {
+          totalWt = pkgCalc.totalWeightKg;
+          qty = pkgCalc.paquetesAmpara;
         }
-        totalWt = calculatedWeight;
-        qty = totalItemsQty;
       }
     }
 
-    if (package_weight !== undefined && package_weight !== null) totalWt = Number(package_weight);
     if (package_quantity !== undefined && package_quantity !== null) qty = Number(package_quantity);
 
-    // Get connection info (BYOC)
+    // Get connection info (BYOC vs Platform Standard — NO silent fallback on BYOC failure)
     let dacCreds: any = null;
     let usedVendor = false;
 
@@ -122,28 +128,31 @@ serve(async (req) => {
         .select('*')
         .eq('vendor_id', resolvedVendorId)
         .eq('provider', 'dac')
-        .single();
+        .maybeSingle();
       
-      if (vConn && vConn.connection_status === 'connected' && vConn.credentials_encrypted) {
-        try {
-          const { decryptData } = await import("../_shared/crypto.ts");
-          const secret = Deno.env.get("SHIPPING_ENCRYPTION_KEY") || supabaseKey.substring(0, 32);
-          const decryptedJson = await decryptData(vConn.credentials_encrypted, secret);
-          const creds = JSON.parse(decryptedJson);
-          
-          dacCreds = {
-            username: creds.username,
-            password: creds.password,
-            apiUrl: creds.apiUrl || creds.api_url,
-            settings: vConn.settings || {}
-          };
-          if (vConn.settings?.agencyCode) {
-            dacCreds.settings.k_oficina_origen = vConn.settings.agencyCode;
-          }
-          usedVendor = true;
-        } catch (e) {
-          console.log("[DAC] Failed to decrypt vendor credentials, falling back to global.");
+      if (vConn && vConn.account_mode === 'byoc') {
+        if (vConn.connection_status !== 'connected' || !vConn.credentials_encrypted) {
+          throw new Error("La cuenta DAC propia (BYOC) del vendedor no está conectada.");
         }
+        const { decryptData } = await import("../_shared/crypto.ts");
+        const secret = Deno.env.get("SHIPPING_ENCRYPTION_KEY") || supabaseKey.substring(0, 32);
+        const decryptedJson = await decryptData(vConn.credentials_encrypted, secret);
+        const creds = JSON.parse(decryptedJson);
+        if (!creds.username || !creds.password) {
+          throw new Error("Credenciales BYOC del vendedor incompletas.");
+        }
+        dacCreds = {
+          username: creds.username,
+          password: creds.password,
+          apiUrl: creds.apiUrl || creds.api_url || "https://altis-ws.grupoagencia.com:444/GAgencia/GAgencia.asmx",
+          settings: vConn.settings || {},
+          accountMode: 'byoc',
+          vendorId: resolvedVendorId,
+        };
+        if (vConn.settings?.agencyCode) {
+          dacCreds.settings.k_oficina_origen = vConn.settings.agencyCode;
+        }
+        usedVendor = true;
       }
     }
 
@@ -162,7 +171,9 @@ serve(async (req) => {
         username: provider.username,
         password: provider.password_encrypted,
         apiUrl: provider.api_url,
-        settings: provider.settings || {}
+        settings: provider.settings || {},
+        accountMode: 'standard',
+        vendorId: resolvedVendorId,
       };
     }
 

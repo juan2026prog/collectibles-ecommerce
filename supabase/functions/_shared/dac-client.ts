@@ -10,6 +10,130 @@ export interface DacSession {
   rut: string;
 }
 
+export interface DacDeliveryCodes {
+  agencia: number;
+  domicilio: number;
+  normalizedFromLegacyInverted: boolean;
+}
+
+/**
+ * Official DAC delivery mode codes verified via wsTipodeEntrega and V9 docs:
+ *   1 = Retiro en agencia
+ *   2 = Entrega en domicilio
+ * Guards against the legacy inverted configuration { entrega_domicilio: 1, entrega_agencia: 2 }.
+ */
+export function resolveDacDeliveryCodes(settings: Record<string, any> = {}): DacDeliveryCodes {
+  if (settings?.allow_custom_entrega_codes === true) {
+    return {
+      agencia: settings.entrega_agencia !== undefined ? Number(settings.entrega_agencia) : 1,
+      domicilio: settings.entrega_domicilio !== undefined ? Number(settings.entrega_domicilio) : 2,
+      normalizedFromLegacyInverted: false,
+    };
+  }
+
+  const rawAgencia = settings?.entrega_agencia !== undefined ? Number(settings.entrega_agencia) : 1;
+  const rawDomicilio = settings?.entrega_domicilio !== undefined ? Number(settings.entrega_domicilio) : 2;
+
+  if (rawDomicilio === 1 && rawAgencia === 2) {
+    console.warn('[DAC] Detected legacy inverted entrega codes in settings (domicilio=1, agencia=2). Normalizing to official DAC codes (agencia=1, domicilio=2).');
+    return {
+      agencia: 1,
+      domicilio: 2,
+      normalizedFromLegacyInverted: true,
+    };
+  }
+
+  return {
+    agencia: rawAgencia || 1,
+    domicilio: rawDomicilio || 2,
+    normalizedFromLegacyInverted: false,
+  };
+}
+
+export function buildDacAccountKey(
+  username: string,
+  vendorId?: string | null,
+  accountMode: 'standard' | 'byoc' = 'standard'
+): string {
+  const cleanUser = (username || '').trim().toLowerCase();
+  if (accountMode === 'byoc' && vendorId) {
+    return `byoc:${vendorId}:${cleanUser}`;
+  }
+  return `platform:${cleanUser}`;
+}
+
+/**
+ * Resolves or creates a DAC session strictly isolated by accountKey (DAC-004).
+ * Never reuses another vendor's or platform's session.
+ */
+export async function getOrCreateDacSession(
+  supabase: any,
+  apiUrl: string,
+  username: string,
+  password: string,
+  accountKey: string,
+  vendorId?: string | null,
+  forceRefresh: boolean = false
+): Promise<DacSession> {
+  const nowIso = new Date().toISOString();
+
+  if (!forceRefresh && supabase) {
+    const { data: activeSession, error } = await supabase
+      .from('dac_sessions')
+      .select('session_id, k_cliente, k_usuario, rut, account_key')
+      .eq('account_key', accountKey)
+      .gt('expires_at', nowIso)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (!error && activeSession?.session_id) {
+      return {
+        id_session: activeSession.session_id,
+        k_cliente: activeSession.k_cliente,
+        k_usuario: activeSession.k_usuario,
+        rut: activeSession.rut,
+      };
+    }
+
+    if (error && error.code !== '42703') {
+      console.warn('[DAC Session] Error querying isolated session:', error.message);
+    }
+  }
+
+  const sessionData = await wsLogin(apiUrl, username, password);
+  if (supabase) {
+    const expiresAt = new Date();
+    expiresAt.setHours(expiresAt.getHours() + 12);
+
+    const payloadWithIsolation: Record<string, any> = {
+      session_id: sessionData.id_session,
+      k_cliente: sessionData.k_cliente,
+      k_usuario: sessionData.k_usuario,
+      rut: sessionData.rut,
+      account_key: accountKey,
+      vendor_id: vendorId || null,
+      expires_at: expiresAt.toISOString(),
+    };
+
+    const { error: insertErr } = await supabase.from('dac_sessions').insert(payloadWithIsolation);
+    if (insertErr && insertErr.code === '42703') {
+      // Fallback if account_key/vendor_id migration hasn't been applied yet
+      await supabase.from('dac_sessions').insert({
+        session_id: sessionData.id_session,
+        k_cliente: sessionData.k_cliente,
+        k_usuario: sessionData.k_usuario,
+        rut: sessionData.rut,
+        expires_at: expiresAt.toISOString(),
+      });
+    } else if (insertErr) {
+      console.warn('[DAC Session] Could not persist session (continuing with live session):', insertErr.message);
+    }
+  }
+
+  return sessionData;
+}
+
 export interface DacShipmentInput {
   celular: string;
   destinatario: string;
@@ -27,6 +151,11 @@ export interface DacShipmentInput {
   kTipoEnvio?: number;
   entrega?: number;
   kOficinaDestino?: string | number;
+  fRecoleccion?: string;
+  kDomicilioRecoleccion?: string | number;
+  telefonoRemitente?: string;
+  remitente?: string;
+  useWsInGuiaPeso?: boolean;
 }
 
 export function parseXmlTag(xml: string, tag: string): string {
@@ -144,23 +273,72 @@ export async function wsLogin(apiUrl: string, usuario: string, contrasenia: stri
 }
 
 /**
- * Create guide/shipment
+ * Create guide/shipment by weight (DAC-003)
+ * Uses wsInGuia_peso (V9 docs p. 22-23) with Detalle_Paquetes = [{"Cantidad": 1, "Peso": 5}],
+ * falling back to wsInGuia_Nuevo if the endpoint does not expose wsInGuia_peso.
  */
 export async function wsInGuiaPeso(
   apiUrl: string,
   session: DacSession,
   input: DacShipmentInput
-): Promise<{ kGuia: string; trackingCode: string; destinationOffice: string }> {
-  
-  let remitente = "Collectibles";
-  if (input.observaciones && input.observaciones.startsWith("REMITENTE: ")) {
+): Promise<{ kGuia: string; trackingCode: string; destinationOffice: string; methodUsed: string }> {
+  let remitente = input.remitente || "Collectibles";
+  if (!input.remitente && input.observaciones && input.observaciones.startsWith("REMITENTE: ")) {
     const match = input.observaciones.match(/REMITENTE:\s*([^(]+)/);
     if (match && match[1]) {
       remitente = match[1].trim();
     }
   }
 
-  const soapEnvelope = `<?xml version="1.0" encoding="utf-8"?>
+  const normalizedPackages = (input.packages && input.packages.length > 0
+    ? input.packages
+    : [{ cantidad: Math.max(1, Number(input.paquetesAmpara) || 1), peso: 1 }]
+  ).map((p) => ({
+    Cantidad: Math.max(1, Math.round(Number(p.cantidad) || 1)),
+    Peso: Math.max(1, Math.ceil(Number(p.peso) || 1)),
+  }));
+
+  const detallePaquetesJson = JSON.stringify(normalizedPackages);
+  const kOficinaDestinoStr =
+    input.kOficinaDestino !== undefined && input.kOficinaDestino !== null && input.kOficinaDestino !== ''
+      ? escapeXml(String(input.kOficinaDestino))
+      : '';
+
+  const callSoapMethod = async (methodName: 'wsInGuia_peso' | 'wsInGuia_Nuevo') => {
+    const soapEnvelope =
+      methodName === 'wsInGuia_peso'
+        ? `<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+  <soap:Body>
+    <wsInGuia_peso xmlns="http://www.dac.com.uy/">
+      <ID_Sesion>${escapeXml(session.id_session)}</ID_Sesion>
+      <K_Tipo_Guia>${input.kTipoGuia ?? 4}</K_Tipo_Guia>
+      <K_Tipo_Envio>${input.kTipoEnvio ?? 1}</K_Tipo_Envio>
+      <F_Recoleccion>${escapeXml(input.fRecoleccion || '')}</F_Recoleccion>
+      <K_Domicilio_Recoleccion>${input.kDomicilioRecoleccion ? escapeXml(String(input.kDomicilioRecoleccion)) : ''}</K_Domicilio_Recoleccion>
+      <D_Cliente_Remitente>${escapeXml(remitente)}</D_Cliente_Remitente>
+      <Telefono_Remitente>${escapeXml(input.telefonoRemitente || '')}</Telefono_Remitente>
+      <K_Cliente_Destinatario>5</K_Cliente_Destinatario>
+      <Cliente_Destinatario>${escapeXml(input.destinatario)}</Cliente_Destinatario>
+      <Direccion_Destinatario>${escapeXml(input.direccion)}</Direccion_Destinatario>
+      <Telefono>${escapeXml(input.telefono || input.celular)}</Telefono>
+      <RUT>${escapeXml(session.rut)}</RUT>
+      <K_Oficina_Destino>${kOficinaDestinoStr}</K_Oficina_Destino>
+      <Entrega>${input.entrega ?? 2}</Entrega>
+      <Paquetes_Ampara>${input.paquetesAmpara}</Paquetes_Ampara>
+      <Detalle_Paquetes>${escapeXml(detallePaquetesJson)}</Detalle_Paquetes>
+      <Observaciones>${escapeXml(input.observaciones)}</Observaciones>
+      <CostoMercaderia></CostoMercaderia>
+      <Referencia_Pago></Referencia_Pago>
+      <CodigoPedido>${escapeXml(input.codigoPedido)}</CodigoPedido>
+      <Serv_DDF></Serv_DDF>
+      <Serv_Cita></Serv_Cita>
+      <Latitud_Destino></Latitud_Destino>
+      <Longitud_Destino></Longitud_Destino>
+    </wsInGuia_peso>
+  </soap:Body>
+</soap:Envelope>`
+        : `<?xml version="1.0" encoding="utf-8"?>
 <soap:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
   <soap:Body>
     <wsInGuia_Nuevo xmlns="http://www.dac.com.uy/">
@@ -168,7 +346,7 @@ export async function wsInGuiaPeso(
       <K_Tipo_Guia>${input.kTipoGuia ?? 4}</K_Tipo_Guia>
       <K_Tipo_Envio>${input.kTipoEnvio ?? 1}</K_Tipo_Envio>
       <D_Cliente_Remitente>${escapeXml(remitente)}</D_Cliente_Remitente>
-      <K_Cliente_Destinatario>${escapeXml(session.k_cliente)}</K_Cliente_Destinatario>
+      <K_Cliente_Destinatario>5</K_Cliente_Destinatario>
       <Cliente_Destinatario>${escapeXml(input.destinatario)}</Cliente_Destinatario>
       <Direccion_Destinatario>${escapeXml(input.direccion)}</Direccion_Destinatario>
       <K_Barrio></K_Barrio>
@@ -178,10 +356,10 @@ export async function wsInGuiaPeso(
       <CP_Destinatario>${escapeXml(input.cp || "11100")}</CP_Destinatario>
       <Telefono>${escapeXml(input.telefono || input.celular)}</Telefono>
       <RUT>${escapeXml(session.rut)}</RUT>
-      <K_Oficina_Destino>${input.kOficinaDestino !== undefined && input.kOficinaDestino !== null && input.kOficinaDestino !== '' ? escapeXml(String(input.kOficinaDestino)) : ''}</K_Oficina_Destino>
+      <K_Oficina_Destino>${kOficinaDestinoStr}</K_Oficina_Destino>
       <Entrega>${input.entrega ?? 2}</Entrega>
       <Paquetes_Ampara>${input.paquetesAmpara}</Paquetes_Ampara>
-      <Detalle_Paquetes>${input.paquetesAmpara}</Detalle_Paquetes>
+      <Detalle_Paquetes>${escapeXml(detallePaquetesJson)}</Detalle_Paquetes>
       <Observaciones>${escapeXml(input.observaciones)}</Observaciones>
       <CostoMercaderia>0</CostoMercaderia>
       <Referencia_Pago></Referencia_Pago>
@@ -194,50 +372,54 @@ export async function wsInGuiaPeso(
   </soap:Body>
 </soap:Envelope>`;
 
-  const soapAction = 'http://www.dac.com.uy/wsInGuia_Nuevo';
-  if (isDebugEnabled()) {
-    console.log(`[DAC DEBUG] SOAP Action: ${soapAction}`);
-    console.log(`[DAC DEBUG] Request XML:\n${soapEnvelope}`);
-  }
-
-  const res = await fetch(apiUrl, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'text/xml; charset=utf-8',
-      'SOAPAction': soapAction
-    },
-    body: soapEnvelope
-  });
-
-  if (!res.ok) {
+    const soapAction = `http://www.dac.com.uy/${methodName}`;
     if (isDebugEnabled()) {
-      console.log(`[DAC DEBUG] Response HTTP Error Status: ${res.status}`);
+      console.log(`[DAC DEBUG] SOAP Action: ${soapAction}`);
     }
-    throw new Error(`DAC wsInGuia_Nuevo HTTP error: ${res.status} ${res.statusText}`);
+
+    const res = await fetch(apiUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/xml; charset=utf-8',
+        'SOAPAction': soapAction,
+      },
+      body: soapEnvelope,
+    });
+
+    const xml = await res.text();
+    if (!res.ok) {
+      if (
+        methodName === 'wsInGuia_peso' &&
+        (xml.includes('did not recognize the value of HTTP Header SOAPAction') || res.status === 500)
+      ) {
+        return { fallbackRequired: true, xml, status: res.status };
+      }
+      throw new Error(`DAC ${methodName} HTTP error: ${res.status} ${res.statusText}`);
+    }
+
+    checkSoapFault(xml);
+    return { fallbackRequired: false, xml, status: res.status };
+  };
+
+  let methodUsed = input.useWsInGuiaPeso === false ? 'wsInGuia_Nuevo' : 'wsInGuia_peso';
+  let response = await callSoapMethod(methodUsed as 'wsInGuia_peso' | 'wsInGuia_Nuevo');
+  if (response.fallbackRequired) {
+    console.warn('[DAC] wsInGuia_peso not recognized by endpoint, falling back to wsInGuia_Nuevo with Peso payload.');
+    methodUsed = 'wsInGuia_Nuevo';
+    response = await callSoapMethod('wsInGuia_Nuevo');
   }
 
-  const xml = await res.text();
-  if (isDebugEnabled()) {
-    console.log(`[DAC DEBUG] Response XML:\n${xml}`);
-  }
-
-  // Validate SOAP faults first
-  checkSoapFault(xml);
-
+  const xml = response.xml;
   const kGuia = parseXmlTag(xml, 'K_Guia');
   const trackingCode = parseXmlTag(xml, 'Codigo_Rastreo') || parseXmlTag(xml, 'Cod_Rastreo');
   const destinationOffice = parseXmlTag(xml, 'K_Oficina_Destino');
 
-  if (isDebugEnabled()) {
-    console.log(`[DAC DEBUG] Parsed Guide Result: kGuia="${kGuia}", trackingCode="${trackingCode}", destinationOffice="${destinationOffice}"`);
-  }
-
   if (!kGuia && !trackingCode) {
-    const errorMsg = parseXmlTag(xml, 'Error') || parseXmlTag(xml, 'Mensaje') || "Fallo al generar la guía en DAC";
+    const errorMsg = parseXmlTag(xml, 'Text') || parseXmlTag(xml, 'Error') || parseXmlTag(xml, 'Mensaje') || "Fallo al generar la guía en DAC";
     throw new Error(`DAC SOAP Create Shipment Failed: ${errorMsg}`);
   }
 
-  return { kGuia, trackingCode, destinationOffice };
+  return { kGuia, trackingCode, destinationOffice, methodUsed };
 }
 
 /**
