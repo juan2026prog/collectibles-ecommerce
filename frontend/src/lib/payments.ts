@@ -49,12 +49,14 @@ interface CreateOrderParams {
   whatsapp_opt_in?: boolean;
   suborders_shipping?: Record<string, {
     shipping_method: 'delivery' | 'soydelivery' | 'pickup' | 'dac' | 'dac_home' | 'dac_agency' | 'ues' | 'correo_uruguayo' | 'manual' | 'international_courier_direct';
+    shipping_cost?: number;
     dac_office_id?: string | null;
     dac_k_oficina_destino?: number | null;
     dac_office_name?: string;
     dac_office_address?: string;
     ci?: string;
   }>;
+  expected_shipping_cost?: number;
 }
 
 interface StartPaymentParams {

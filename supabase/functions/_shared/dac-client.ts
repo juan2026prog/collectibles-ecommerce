@@ -408,14 +408,29 @@ export async function wsObtieneCostoNuevo(
   console.log(`[DAC API Request] URL: ${url}`);
   console.log(`[DAC API Request] Payload JSON: ${JSON.stringify(safeInput)}`);
 
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Accept': 'application/json'
-    },
-    body: JSON.stringify(input)
-  });
+  const controller = new AbortController();
+  const timeoutMs = 12000;
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json'
+      },
+      body: JSON.stringify(input),
+      signal: controller.signal
+    });
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw new Error(`DAC wsObtieneCostoNuevo timeout after ${timeoutMs}ms`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+  }
 
   console.log(`[DAC API Response] Status HTTP: ${res.status}`);
 

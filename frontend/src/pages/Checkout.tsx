@@ -1507,6 +1507,13 @@ export default function Checkout() {
     const reqId = ++quoteRequestIdRef.current;
     const controller = new AbortController();
 
+    // Immediately invalidate stale quotes when address or shipping selection changes
+    setVendorShippingCosts({});
+    setDacShippingCost(null);
+    setDacShippingError(null);
+    setDacCalculationStatus('loading');
+    setDacShippingLoading(true);
+
     async function fetchDacCost() {
       setDacShippingLoading(true);
       setDacShippingError(null);
@@ -1555,7 +1562,10 @@ export default function Checkout() {
           const hasSD = v && sdSellerActive && globalProviders['soydelivery'] && isSoyDeliveryAvailableForVendor(
             v.default_address, 
             { department: form.department, city: resolvedCityForShipping },
-            { globalEnabled: settings['shipping_soydelivery_enabled'] !== 'false' }
+            {
+              globalEnabled: settings['shipping_soydelivery_enabled'] !== 'false',
+              enabledZones: parseEnabledSoyDeliveryZones(settings['shipping_soydelivery_zones']),
+            }
           ).available;
 
           if (method === 'pickup') {
@@ -2623,8 +2633,12 @@ export default function Checkout() {
       uniqueStoreKeys.forEach(key => {
         const sel = subordersShipping[key];
         if (sel) {
+          const verifiedCost = Object.prototype.hasOwnProperty.call(vendorShippingCosts, key)
+            ? vendorShippingCosts[key]
+            : undefined;
           subordersShippingPayload[key] = {
             shipping_method: sel.method,
+            ...(verifiedCost !== undefined ? { shipping_cost: verifiedCost } : {}),
             dac_office_id: sel.selectedAgency?.id || null,
             dac_k_oficina_destino: sel.selectedAgency?.k_oficina || null,
             dac_office_name: sel.selectedAgency?.office_name || null,
@@ -2735,6 +2749,7 @@ export default function Checkout() {
         email_opt_in: emailOptIn,
         whatsapp_opt_in: whatsappOptIn,
         suborders_shipping: subordersShippingPayload,
+        expected_shipping_cost: !hasUnquotedShipping && form.country !== 'Argentina' ? shipping : undefined,
         logistics_consent: form.country === 'Argentina' ? form.consent : undefined,
       });
 

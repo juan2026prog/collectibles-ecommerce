@@ -373,6 +373,7 @@ Intentos Cola: ${qItem?.attempts || 0}
   const [dacCutoff, setDacCutoff] = useState('14:00');
   const [saturdayActive, setSaturdayActive] = useState(true);
   const [sundayActive, setSundayActive] = useState(false);
+  const [flexHolidays, setFlexHolidays] = useState('');
   const [maxOrders, setMaxOrders] = useState('50');
 
   const [interiorPrice, setInteriorPrice] = useState('280');
@@ -442,6 +443,34 @@ Intentos Cola: ${qItem?.attempts || 0}
         setSettings(map);
         if (map['shipping_soydelivery_enabled'] === 'false') setFlexActive(false);
         if (map['shipping_soydelivery_cutoff_time']) setWeekdayCutoff(map['shipping_soydelivery_cutoff_time']);
+        if (map['shipping_soydelivery_cutoff_saturday'] || map['shipping_soydelivery_cutoff_time_saturday']) {
+          setSaturdayCutoff(map['shipping_soydelivery_cutoff_saturday'] || map['shipping_soydelivery_cutoff_time_saturday']);
+        }
+        if (map['shipping_soydelivery_operating_weekdays']) {
+          try {
+            const parsedDays = JSON.parse(map['shipping_soydelivery_operating_weekdays']);
+            if (Array.isArray(parsedDays)) {
+              setSaturdayActive(parsedDays.includes(6));
+              setSundayActive(parsedDays.includes(0));
+            }
+          } catch {
+            const parts = map['shipping_soydelivery_operating_weekdays'].split(',').map((s: string) => Number(s.trim()));
+            setSaturdayActive(parts.includes(6));
+            setSundayActive(parts.includes(0));
+          }
+        }
+        if (map['shipping_soydelivery_holidays']) {
+          try {
+            const parsedHolidays = JSON.parse(map['shipping_soydelivery_holidays']);
+            if (Array.isArray(parsedHolidays)) {
+              setFlexHolidays(parsedHolidays.join(', '));
+            } else {
+              setFlexHolidays(map['shipping_soydelivery_holidays']);
+            }
+          } catch {
+            setFlexHolidays(map['shipping_soydelivery_holidays']);
+          }
+        }
         if (map['shipping_dac_cutoff_time']) setDacCutoff(map['shipping_dac_cutoff_time']);
         if (map['shipping_soydelivery_zones']) {
           try {
@@ -759,6 +788,9 @@ Intentos Cola: ${qItem?.attempts || 0}
         'shipping_soydelivery_negocio_clave',
         'shipping_soydelivery_sandbox',
         'shipping_soydelivery_cutoff_time',
+        'shipping_soydelivery_cutoff_saturday',
+        'shipping_soydelivery_operating_weekdays',
+        'shipping_soydelivery_holidays',
         'shipping_soydelivery_price_near',
         'shipping_soydelivery_price_medium',
         'shipping_soydelivery_price_far',
@@ -766,8 +798,19 @@ Intentos Cola: ${qItem?.attempts || 0}
         'shipping_dac_cutoff_time'
       ];
       
+      const operatingWeekdays = [1, 2, 3, 4, 5];
+      if (saturdayActive) operatingWeekdays.push(6);
+      if (sundayActive) operatingWeekdays.push(0);
+      const normalizedHolidays = flexHolidays
+        .split(',')
+        .map((d) => d.trim())
+        .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
+
       settings['shipping_soydelivery_enabled'] = flexActive ? 'true' : 'false';
       settings['shipping_soydelivery_cutoff_time'] = weekdayCutoff;
+      settings['shipping_soydelivery_cutoff_saturday'] = saturdayCutoff;
+      settings['shipping_soydelivery_operating_weekdays'] = JSON.stringify(operatingWeekdays);
+      settings['shipping_soydelivery_holidays'] = JSON.stringify(normalizedHolidays);
       settings['shipping_soydelivery_price_near'] = String(zonesData.near.price);
       settings['shipping_soydelivery_price_medium'] = String(zonesData.medium.price);
       settings['shipping_soydelivery_price_far'] = String(zonesData.far.price);
@@ -1799,6 +1842,19 @@ Intentos Cola: ${qItem?.attempts || 0}
                        <input type="number" disabled value={maxOrders} className="border border-gray-300 border-dashed bg-transparent rounded-lg px-3 py-2 text-sm w-full outline-none font-bold text-gray-400" />
                     </div>
                   </div>
+                </div>
+
+                <div className="mt-4 max-w-3xl">
+                  <label className="block text-xs font-bold text-gray-600 uppercase mb-1.5">
+                    Feriados / días no operativos Flex (YYYY-MM-DD, separados por coma)
+                  </label>
+                  <input
+                    type="text"
+                    value={flexHolidays}
+                    onChange={(e) => setFlexHolidays(e.target.value)}
+                    placeholder="Ej: 2026-12-25, 2027-01-01"
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500 font-medium bg-white"
+                  />
                 </div>
               </div>
             </div>

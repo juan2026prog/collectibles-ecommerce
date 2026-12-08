@@ -160,8 +160,7 @@ export function calculateSoyDeliveryRate(
   freeShippingThreshold = 0,
   zonePrices?: { near?: number; medium?: number; far?: number; fallback?: number }
 ): { cost: number; zone: "near" | "medium" | "far" | "covered_fallback"; freeShippingApplied: boolean } {
-  const normDept = normalizeLocationString(department);
-  const normCity = normalizeLocationString(city);
+  const resolvedZone = getSoyDeliveryZoneForLocation(department, city);
 
   const nearPrice = zonePrices?.near ?? 169;
   const mediumPrice = zonePrices?.medium ?? 200;
@@ -171,19 +170,13 @@ export function calculateSoyDeliveryRate(
   let zone: "near" | "medium" | "far" | "covered_fallback" = "covered_fallback";
   let price = fallbackPrice;
 
-  if (FLEX_NEAR.has(normCity)) {
+  if (resolvedZone === "near") {
     zone = "near";
     price = nearPrice;
-  } else if (FLEX_MEDIUM.has(normCity)) {
+  } else if (resolvedZone === "medium") {
     zone = "medium";
     price = mediumPrice;
-  } else if (FLEX_FAR.has(normCity)) {
-    zone = "far";
-    price = farPrice;
-  } else if (normDept === "montevideo") {
-    zone = "medium";
-    price = mediumPrice;
-  } else if (normDept === "san jose" && normCity === "ciudad del plata") {
+  } else if (resolvedZone === "far") {
     zone = "far";
     price = farPrice;
   }
@@ -193,6 +186,42 @@ export function calculateSoyDeliveryRate(
   }
 
   return { cost: price, zone, freeShippingApplied: false };
+}
+
+export function parseFlexHolidaysSetting(raw?: string | null): string[] {
+  if (!raw || !raw.trim()) return [];
+  const trimmed = raw.trim();
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (Array.isArray(parsed)) {
+      return parsed.map((d) => String(d).trim()).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
+    }
+  } catch {
+    // Comma-separated fallback
+  }
+  return trimmed
+    .split(",")
+    .map((s) => s.trim())
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
+}
+
+export function parseFlexOperatingWeekdays(raw?: string | null): number[] {
+  const defaultWeekdays = [1, 2, 3, 4, 5, 6];
+  if (!raw || !raw.trim()) return defaultWeekdays;
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      const valid = parsed.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6);
+      return valid.length > 0 ? valid : defaultWeekdays;
+    }
+  } catch {
+    const valid = raw
+      .split(",")
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n) && n >= 0 && n <= 6);
+    if (valid.length > 0) return valid;
+  }
+  return defaultWeekdays;
 }
 
 /**

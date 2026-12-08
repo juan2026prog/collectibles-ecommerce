@@ -406,6 +406,8 @@ serve(async (req: Request) => {
           title = "Envío DAC a domicilio";
         } else if (shippingMethod === "dac_agency") {
           title = "Retiro en agencia DAC";
+        } else if (shippingMethod === "soydelivery") {
+          title = "Envío rápido a domicilio — Flex";
         }
         mpItems.push({
           id: "shipping",

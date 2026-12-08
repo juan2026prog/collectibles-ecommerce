@@ -16,8 +16,13 @@ describe('Dynamic Flex coverage & address completeness', () => {
     expect(isLocationInSoyDeliveryZone('Canelones', 'Ciudad de la Costa')).toBe(true);
     expect(isLocationInSoyDeliveryZone('Canelones', 'Las Piedras')).toBe(true);
     expect(isLocationInSoyDeliveryZone('Canelones', 'Pando')).toBe(true);
+    expect(isLocationInSoyDeliveryZone('San José', 'Ciudad del Plata')).toBe(true);
+    expect(isLocationInSoyDeliveryZone('San José', 'San José de Mayo')).toBe(false);
     expect(isLocationInSoyDeliveryZone('Canelones', 'Tala')).toBe(false);
     expect(isLocationInSoyDeliveryZone('Maldonado', 'Punta del Este')).toBe(false);
+    // Homonymous or inconsistent department/locality combinations must be rejected
+    expect(isLocationInSoyDeliveryZone('Colonia', 'La Paz')).toBe(false);
+    expect(isLocationInSoyDeliveryZone('Canelones', 'Pocitos')).toBe(false);
   });
 
   it('requires complete address before evaluating home delivery methods', () => {
@@ -62,9 +67,15 @@ describe('Flex cutoff schedule (America/Montevideo)', () => {
     expect(friExact.cutoffPassed).toBe(true);
     expect(friExact.deliveryDateIso).toBe('2026-12-05'); // Saturday
     expect(friExact.estimatedLabel).toBe('Entrega estimada mañana');
+
+    // Friday 2026-12-04 15:01 America/Montevideo (UTC-3 -> 18:01Z)
+    const friAfter = computeFlexSchedule({ now: new Date('2026-12-04T18:01:00Z') });
+    expect(friAfter.canDeliverToday).toBe(false);
+    expect(friAfter.cutoffPassed).toBe(true);
+    expect(friAfter.deliveryDateIso).toBe('2026-12-05');
   });
 
-  it('allows same-day before 13:00 on Saturday and shifts to Monday at 13:00', () => {
+  it('allows same-day before 13:00 on Saturday and shifts to Monday at 13:00 and 13:01', () => {
     // Saturday 2026-12-05 12:59 America/Montevideo (UTC-3 -> 15:59Z)
     const satBefore = computeFlexSchedule({ now: new Date('2026-12-05T15:59:00Z') });
     expect(satBefore.canDeliverToday).toBe(true);
@@ -77,6 +88,38 @@ describe('Flex cutoff schedule (America/Montevideo)', () => {
     expect(satExact.cutoffPassed).toBe(true);
     expect(satExact.deliveryDateIso).toBe('2026-12-07'); // Monday
     expect(satExact.estimatedLabel).toBe('Entrega estimada el lunes');
+
+    // Saturday 2026-12-05 13:01 America/Montevideo (UTC-3 -> 16:01Z)
+    const satAfter = computeFlexSchedule({ now: new Date('2026-12-05T16:01:00Z') });
+    expect(satAfter.canDeliverToday).toBe(false);
+    expect(satAfter.cutoffPassed).toBe(true);
+    expect(satAfter.deliveryDateIso).toBe('2026-12-07');
+  });
+
+  it('respects admin cutoff overrides regardless of UTC/browser timezone', () => {
+    // Friday 15:30 America/Montevideo (18:30Z) with admin weekday cutoff extended to 16:30
+    const extended = computeFlexScheduleFromSettings(
+      {
+        shipping_soydelivery_cutoff_time: '16:30',
+        shipping_soydelivery_cutoff_saturday: '12:00',
+      },
+      new Date('2026-12-04T18:30:00Z')
+    );
+    expect(extended.canDeliverToday).toBe(true);
+    expect(extended.activeCutoffTime).toBe('16:30');
+    expect(extended.estimatedLabel).toBe('Entrega estimada hoy');
+
+    // Saturday 12:15 America/Montevideo (15:15Z) with admin Saturday cutoff tightened to 12:00
+    const tightenedSat = computeFlexScheduleFromSettings(
+      {
+        shipping_soydelivery_cutoff_time: '16:30',
+        shipping_soydelivery_cutoff_saturday: '12:00',
+      },
+      new Date('2026-12-05T15:15:00Z')
+    );
+    expect(tightenedSat.canDeliverToday).toBe(false);
+    expect(tightenedSat.cutoffPassed).toBe(true);
+    expect(tightenedSat.activeCutoffTime).toBe('12:00');
   });
 
   it('handles Sundays and configured holidays without disabling Flex', () => {
