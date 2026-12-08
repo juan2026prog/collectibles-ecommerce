@@ -35,7 +35,7 @@ function resolveDeliveryLabel(method?: string | null): string {
       return 'DAC a domicilio';
     case 'soydelivery':
     case 'delivery':
-      return 'Soy Delivery / Flex';
+      return 'Envío rápido a domicilio — Flex';
     case 'ues':
       return 'UES';
     case 'correo_uruguayo':

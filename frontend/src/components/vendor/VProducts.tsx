@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { supabase } from '../../lib/supabase';
-import { Plus, Pencil, Trash2, Search, Eye, X, Upload, Download, Save, AlertCircle, Check, Loader2, ImageIcon, ChevronUp, ChevronDown, Trash, Copy } from 'lucide-react';
+import { Plus, Pencil, Trash2, Search, Eye, X, Upload, Download, Save, AlertCircle, AlertTriangle, Check, Loader2, ImageIcon, ChevronUp, ChevronDown, Trash, Copy } from 'lucide-react';
+import { classifyProductLogisticsHealth } from '../../lib/logisticsHealth';
 import { MediaPickerModal } from '../../components/MediaPickerModal';
 import ImportModal from '../../components/admin/ImportModal';
 import ExportModal from '../../components/admin/ExportModal';
@@ -152,6 +153,7 @@ export default function VProducts() {
     vendor_store_id: '',
     condition: '',
     condition_notes: '',
+    weight_kg: '',
     image_url: '', video_url: '',
     card_details: {
       sport: '', player_character: '', team: '', set_collection: '', year_season: '',
@@ -192,6 +194,9 @@ export default function VProducts() {
   };
 
   const [totalProductsCount, setTotalProductsCount] = useState<number>(0);
+  const [vendorShippingProfile, setVendorShippingProfile] = useState<any>(null);
+  const [vendorLogisticsIssues, setVendorLogisticsIssues] = useState<any[]>([]);
+  const [showLogisticsList, setShowLogisticsList] = useState(false);
   const [debouncedSearch, setDebouncedSearch] = useState<string>(search);
   const lastRequestId = useRef<number>(0);
 
@@ -212,8 +217,41 @@ export default function VProducts() {
   useEffect(() => {
     if (user?.id) {
       fetchMeta();
+      fetchVendorLogisticsHealth();
     }
   }, [user?.id]);
+
+  async function fetchVendorLogisticsHealth() {
+    if (!user?.id) return;
+    try {
+      const [{ data: vendorRow }, { data: ownProducts }] = await Promise.all([
+        supabase.from('vendors').select('shipping_settings').eq('id', user.id).maybeSingle(),
+        supabase
+          .from('products')
+          .select('id, title, weight_kg, status, is_active, vendor_id, metadata, variants:product_variants(sku)')
+          .eq('vendor_id', user.id)
+          .eq('status', 'published')
+          .neq('is_active', false),
+      ]);
+      const vSettings = vendorRow?.shipping_settings || {};
+      setVendorShippingProfile(vSettings);
+      const issues = (ownProducts || [])
+        .map((p: any) => {
+          const health = classifyProductLogisticsHealth(p, vSettings);
+          return health.hasIssue
+            ? {
+                ...p,
+                sku: p.variants?.[0]?.sku || '-',
+                health,
+              }
+            : null;
+        })
+        .filter(Boolean);
+      setVendorLogisticsIssues(issues);
+    } catch (err) {
+      console.error('[VPRODUCTS_LOGISTICS_HEALTH]', err);
+    }
+  }
 
   async function fetchProducts() {
     if (!user?.id) return;
@@ -318,6 +356,7 @@ export default function VProducts() {
       vendor_store_id: activeStores.length === 1 ? activeStores[0].id : '',
       condition: '',
       condition_notes: '',
+      weight_kg: '',
       image_url: '', video_url: '',
       card_details: {
         sport: '', player_character: '', team: '', set_collection: '', year_season: '',
@@ -340,6 +379,14 @@ export default function VProducts() {
 
     const existingCardDetails = (product as any).metadata?.card_details || {};
 
+    const { data: prodWeightRow } = await supabase
+      .from('products')
+      .select('weight_kg')
+      .eq('id', product.id)
+      .eq('vendor_id', user?.id)
+      .maybeSingle();
+    const resolvedWeight = prodWeightRow?.weight_kg ?? (product as any).weight_kg;
+
     setForm({
       title: product.title, 
       slug: product.slug, 
@@ -359,6 +406,7 @@ export default function VProducts() {
       vendor_store_id: (product as any).vendor_store_id || '',
       condition: (product as any).condition || '',
       condition_notes: (product as any).condition_notes || '',
+      weight_kg: resolvedWeight !== null && resolvedWeight !== undefined ? String(resolvedWeight) : '',
       image_url: product.images?.[0]?.url || '', 
       video_url: '',
       card_details: {
@@ -490,6 +538,7 @@ export default function VProducts() {
       };
 
       const basePriceParsed = form.base_price !== '' && form.base_price !== null && form.base_price !== undefined ? parseFloat(String(form.base_price)) : null;
+      const weightParsed = form.weight_kg !== '' && form.weight_kg !== null && form.weight_kg !== undefined ? parseFloat(String(form.weight_kg)) : null;
 
       const payload = {
         title: form.title.trim(),
@@ -508,6 +557,7 @@ export default function VProducts() {
         vendor_store_id: form.vendor_store_id || null,
         condition: normalizedCondition,
         condition_notes: form.condition_notes ? form.condition_notes.trim() : null,
+        weight_kg: weightParsed !== null && Number.isFinite(weightParsed) ? weightParsed : null,
         metadata: updatedMetadata
       };
 
@@ -1206,6 +1256,68 @@ export default function VProducts() {
         </div>
       </div>
 
+      {/* Vendor Logistics Health Warning */}
+      {vendorLogisticsIssues.length > 0 && (
+        <div className="mb-6 rounded-xl border border-amber-300 bg-amber-50 p-4 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="text-sm font-bold text-amber-950">
+                  Tenés productos que necesitan completar sus datos logísticos para habilitar correctamente los envíos.
+                </p>
+                <p className="text-xs text-amber-800 mt-0.5">
+                  {vendorLogisticsIssues.length} producto(s) publicado(s) con peso logístico faltante o inválido.
+                  {vendorLogisticsIssues.some((i: any) => i.health?.noDeliveryMethods) && (
+                    <span className="font-bold"> Algunos productos no tienen métodos de envío disponibles hasta completar su peso real.</span>
+                  )}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowLogisticsList((prev) => !prev)}
+              className="px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 text-xs font-bold hover:bg-amber-100"
+            >
+              {showLogisticsList ? 'Ocultar listado' : `Ver ${vendorLogisticsIssues.length} producto(s)`}
+            </button>
+          </div>
+
+          {showLogisticsList && (
+            <div className="mt-3 pt-3 border-t border-amber-200 space-y-2 max-h-64 overflow-y-auto">
+              {vendorLogisticsIssues.map((item: any) => (
+                <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 bg-white border border-amber-200 rounded-lg px-3 py-2 text-xs">
+                  <div className="min-w-0">
+                    <p className="font-bold text-gray-900 truncate">{item.title}</p>
+                    <p className="text-[11px] text-gray-600">
+                      SKU: <span className="font-mono">{item.sku}</span> · Motivo: {item.health.reason}
+                      {item.health.affectedMethods?.length > 0 && (
+                        <> · Afecta: <span className="font-semibold">{item.health.affectedMethods.join(', ')}</span></>
+                      )}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${item.health.noDeliveryMethods ? 'bg-red-100 text-red-800' : 'bg-amber-100 text-amber-800'}`}>
+                      {item.health.noDeliveryMethods ? 'Sin envíos disponibles' : 'Pendiente'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const match = products.find((p) => p.id === item.id) || item;
+                        openEdit(match);
+                      }}
+                      className="px-2.5 py-1 rounded bg-blue-600 text-white font-bold hover:bg-blue-700"
+                    >
+                      Completar peso
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Main Table */}
       <div className="bg-white rounded-xl border shadow-sm min-h-[calc(100vh-160px)] flex flex-col overflow-hidden">
          <div className="p-4 border-b bg-gray-50/50 flex gap-4 items-center">
@@ -1721,6 +1833,24 @@ export default function VProducts() {
                                   </p>
                                 )}
                              </div>
+                          </div>
+
+                          <div className="bg-amber-50/50 border border-amber-200/80 rounded-lg p-3.5 space-y-1.5">
+                             <label className="text-[10px] font-black text-amber-900 uppercase tracking-widest block">
+                               Peso logístico del paquete preparado (kg)
+                             </label>
+                             <input
+                               type="number"
+                               step="0.01"
+                               min="0.01"
+                               placeholder="Ej: 0.45"
+                               className="w-full p-2.5 border border-amber-300 rounded-lg text-sm bg-white outline-none focus:border-blue-500 font-bold"
+                               value={form.weight_kg}
+                               onChange={e => setForm({ ...form, weight_kg: e.target.value })}
+                             />
+                             <p className="text-[11px] text-amber-800">
+                               Ingresá el peso real del paquete listo para envío (caja/sobre + embalaje), distinto al peso neto del producto. Es obligatorio para cotizar envíos DAC.
+                             </p>
                           </div>
 
                          {/* 🃏 CARD DETAILS (TCG STORE & SPECIALIZED CATEGORIES) */}

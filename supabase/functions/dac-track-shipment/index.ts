@@ -2,7 +2,11 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
 import { getCorsHeaders, handleOptions } from "../_shared/cors.ts";
-import { wsRastreoGuia, wsLogin } from "../_shared/dac-client.ts";
+import {
+  wsRastreoGuia,
+  buildDacAccountKey,
+  getOrCreateDacSession,
+} from "../_shared/dac-client.ts";
 
 serve(async (req) => {
   const optionsResponse = handleOptions(req);
@@ -41,56 +45,65 @@ serve(async (req) => {
       throw new Error("Could not resolve tracking code or guide ID to track.");
     }
 
-    // 2. Fetch DAC provider
-    const { data: provider, error: providerErr } = await supabase
-      .from('delivery_providers')
-      .select('*')
-      .eq('provider_key', 'dac')
-      .single();
+    // 2. Fetch DAC provider (BYOC if shipment belongs to BYOC vendor, else shipping_providers -> delivery_providers)
+    let username = "";
+    let password_encrypted = "";
+    let api_url = "";
+    let accountMode: 'standard' | 'byoc' = 'standard';
 
-    if (providerErr || !provider) {
-      throw new Error("DAC provider configuration not found");
+    if (shipment?.vendor_id) {
+      const { data: vConn } = await supabase
+        .from('vendor_shipping_connections')
+        .select('*')
+        .eq('vendor_id', shipment.vendor_id)
+        .eq('provider', 'dac')
+        .maybeSingle();
+      if (vConn && vConn.account_mode === 'byoc' && vConn.connection_status === 'connected' && vConn.credentials_encrypted) {
+        const { decryptData } = await import("../_shared/crypto.ts");
+        const secret = Deno.env.get("SHIPPING_ENCRYPTION_KEY") || supabaseKey.substring(0, 32);
+        const creds = JSON.parse(await decryptData(vConn.credentials_encrypted, secret));
+        username = creds.username;
+        password_encrypted = creds.password;
+        api_url = creds.apiUrl || creds.api_url || "https://altis-ws.grupoagencia.com:444/GAgencia/GAgencia.asmx";
+        accountMode = 'byoc';
+      }
     }
 
-    const { username, password_encrypted, api_url } = provider;
-
-    // 3. Resolve active session
-    let { data: activeSession } = await supabase
-      .from('dac_sessions')
-      .select('*')
-      .gt('expires_at', new Date().toISOString())
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    let sessionObj = activeSession;
-    if (!sessionObj) {
-      const sessionData = await wsLogin(api_url, username, password_encrypted);
-      const expiresAt = new Date();
-      expiresAt.setHours(expiresAt.getHours() + 12);
-      
-      const { data: storedSession, error: sessionErr } = await supabase
-        .from('dac_sessions')
-        .insert({
-          session_id: sessionData.id_session,
-          k_cliente: sessionData.k_cliente,
-          k_usuario: sessionData.k_usuario,
-          rut: sessionData.rut,
-          expires_at: expiresAt.toISOString()
-        })
-        .select()
-        .single();
-      
-      if (sessionErr) throw new Error("Failed to store new session");
-      sessionObj = storedSession;
+    if (!username) {
+      const { data: sp } = await supabase
+        .from('shipping_providers')
+        .select('*')
+        .eq('code', 'dac')
+        .maybeSingle();
+      if (sp) {
+        username = sp.username || sp.settings?.username || "";
+        password_encrypted = sp.password_encrypted || sp.settings?.password_encrypted || "";
+        api_url = sp.api_url || sp.settings?.api_url || "";
+      } else {
+        const { data: provider, error: providerErr } = await supabase
+          .from('delivery_providers')
+          .select('*')
+          .eq('provider_key', 'dac')
+          .single();
+        if (providerErr || !provider) {
+          throw new Error("DAC provider configuration not found");
+        }
+        username = provider.username;
+        password_encrypted = provider.password_encrypted;
+        api_url = provider.api_url;
+      }
     }
 
-    const sessionParam = {
-      id_session: sessionObj.session_id,
-      k_cliente: sessionObj.k_cliente,
-      k_usuario: sessionObj.k_usuario,
-      rut: sessionObj.rut
-    };
+    // 3. Resolve isolated active session (DAC-004)
+    const accountKey = buildDacAccountKey(username, shipment?.vendor_id || null, accountMode);
+    const sessionParam = await getOrCreateDacSession(
+      supabase,
+      api_url,
+      username,
+      password_encrypted,
+      accountKey,
+      accountMode === 'byoc' ? shipment?.vendor_id : null
+    );
 
     // 4. Call SOAP tracking
     const trackResult = await wsRastreoGuia(api_url, sessionParam, activeKGuia, activeTrackingCode);

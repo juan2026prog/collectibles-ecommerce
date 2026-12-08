@@ -11,6 +11,9 @@ import {
   calculateSoyDeliveryRate,
   resolveSoyDeliveryCredentials,
   parseEnabledSoyDeliveryZones,
+  computeSoyDeliverySchedule,
+  parseFlexHolidaysSetting,
+  parseFlexOperatingWeekdays,
 } from "../_shared/soydelivery.ts";
 
 const itemSchema = z.object({
@@ -33,7 +36,7 @@ const checkoutSchema = z.object({
   affiliate_code: z.string().trim().min(1).optional(),
   payment_method: z.enum(["dlocalgo", "mercadopago", "paypal", "handy"]),
   currency: z.string().default("UYU"),
-  shipping_method: z.enum(["delivery", "soydelivery", "pickup", "dac", "dac_home", "dac_agency", "ues", "correo_uruguayo", "manual", "international_courier_direct"]).default("delivery"),
+  shipping_method: z.enum(["delivery", "soydelivery", "pickup", "collectibles_pickup", "dac", "dac_home", "dac_agency", "ues", "correo_uruguayo", "manual", "international_courier_direct"]).default("delivery"),
   shipping_address: z.object({
     first_name: z.string().trim().min(1),
     last_name: z.string().trim().min(1),
@@ -67,7 +70,9 @@ const checkoutSchema = z.object({
   whatsapp_opt_in: z.boolean().optional().default(false),
   logistics_consent: z.boolean().optional().default(false),
   suborders_shipping: z.record(z.object({
-    shipping_method: z.enum(["delivery", "soydelivery", "pickup", "dac", "dac_home", "dac_agency", "ues", "correo_uruguayo", "manual", "international_courier_direct"]),
+    shipping_method: z.enum(["delivery", "soydelivery", "pickup", "collectibles_pickup", "dac", "dac_home", "dac_agency", "ues", "correo_uruguayo", "manual", "international_courier_direct"]),
+    shipping_cost: z.number().finite().nonnegative().optional(),
+    collectibles_pickup_carrier: z.enum(["dac", "soydelivery"]).nullable().optional(),
     dac_office_id: z.string().uuid().nullable().optional(),
     dac_k_oficina_destino: z.number().int().nullable().optional(),
     dac_office_name: z.string().nullable().optional(),
@@ -75,10 +80,11 @@ const checkoutSchema = z.object({
     ci: z.string().nullable().optional(),
     dispatch_address_id: z.string().uuid().nullable().optional(),
     seller_type: z.enum(["platform", "vendor"]).optional(),
-    shipping_mode: z.enum(["home", "agency", "pickup"]).optional(),
+    shipping_mode: z.enum(["home", "agency", "pickup", "collectibles_pickup"]).optional(),
     pickup_type: z.string().nullable().optional(),
     internal_reference: z.string().optional(),
   })).optional(),
+  expected_shipping_cost: z.number().finite().nonnegative().optional(),
   checkout_request_key: z.string().trim().min(8).max(128).optional(),
 });
 
@@ -1116,6 +1122,13 @@ function sanitizePayloadForLogging(data: any) {
         'shipping_soydelivery_price_medium',
         'shipping_soydelivery_price_far',
         'shipping_soydelivery_zones',
+        'shipping_soydelivery_cutoff_time',
+        'shipping_soydelivery_cutoff_saturday',
+        'shipping_soydelivery_cutoff_time_saturday',
+        'shipping_soydelivery_operating_weekdays',
+        'shipping_soydelivery_holidays',
+        'shipping_holidays',
+        'collectibles_pickup_point',
       ]);
 
     const settingsMap = Object.fromEntries((settingsList || []).map(s => [s.key, s.value]));
@@ -1131,6 +1144,17 @@ function sanitizePayloadForLogging(data: any) {
       near: settingsMap['shipping_soydelivery_price_near'] ? Number(settingsMap['shipping_soydelivery_price_near']) : undefined,
       medium: settingsMap['shipping_soydelivery_price_medium'] ? Number(settingsMap['shipping_soydelivery_price_medium']) : undefined,
       far: settingsMap['shipping_soydelivery_price_far'] ? Number(settingsMap['shipping_soydelivery_price_far']) : undefined,
+    };
+    const flexScheduleOptions = {
+      cutoffWeekday: settingsMap['shipping_soydelivery_cutoff_time'] || '15:00',
+      cutoffSaturday:
+        settingsMap['shipping_soydelivery_cutoff_saturday'] ||
+        settingsMap['shipping_soydelivery_cutoff_time_saturday'] ||
+        '13:00',
+      operatingWeekdays: parseFlexOperatingWeekdays(settingsMap['shipping_soydelivery_operating_weekdays']),
+      holidays: parseFlexHolidaysSetting(
+        settingsMap['shipping_soydelivery_holidays'] ?? settingsMap['shipping_holidays']
+      ),
     };
 
     // Fetch global active status of shipping providers
@@ -1181,7 +1205,8 @@ function sanitizePayloadForLogging(data: any) {
     }
 
     const totalDiscounts = discountAmount + autoDiscountAmount + bankDiscount;
-    const subordersList = [];
+    const subordersList: any[] = [];
+    let lastFlexScheduleSnapshot: any = null;
     let totalShippingCost = 0;
 
     // Process each vendor store group
@@ -1331,11 +1356,14 @@ function sanitizePayloadForLogging(data: any) {
           .eq('vendor_id', vendorId)
           .eq('provider', 'soydelivery')
           .maybeSingle();
-        hasSoyDeliverySellerEligibility = !!(
-          sdConn &&
-          sdConn.connection_status === 'connected' &&
-          sdConn.enabled &&
-          sdConn.credentials_encrypted
+        hasSoyDeliverySellerEligibility = Boolean(
+          shippingSettings.soydelivery?.active === true ||
+          (
+            sdConn &&
+            sdConn.connection_status === 'connected' &&
+            sdConn.enabled &&
+            sdConn.credentials_encrypted
+          )
         );
       }
 
@@ -1358,6 +1386,49 @@ function sanitizePayloadForLogging(data: any) {
       const suborderDacOfficeName = selection?.dac_office_name || payload.shipping_address.dac_office_name || null;
       const suborderDacOfficeAddress = selection?.dac_office_address || payload.shipping_address.dac_office_address || null;
 
+      const hasCompleteAddress = !!(
+        (payload.shipping_address.department || '').trim() &&
+        (shippingCity || '').trim() &&
+        (payload.shipping_address.street || '').trim()
+      );
+
+      const isSuborderIntl = groupKey === "international" || groupItems.some((i: any) => {
+        const p = productsList.find(prod => prod.id === i.product_id);
+        return p?.is_international === true;
+      });
+
+      // International restriction: external vendor items cannot be purchased with international destination
+      const suborderCountryCheck = validateAndResolveOrderCountry(payload.shipping_address, payload.currency);
+      const isInternationalDestination = suborderCountryCheck.isArgentina || !suborderCountryCheck.isUruguay;
+      if (isInternationalDestination && vendorId !== null) {
+        throw new Error(`Los envíos internacionales son exclusivos de Collectibles. El vendedor ${vendorName} solo despacha dentro de Uruguay.`);
+      }
+
+      // Resolve centralized Collectibles pickup point config
+      let cpPoint = {
+        is_active: true,
+        name: "Local Collectibles",
+        address: "Vázquez 1418",
+        department: "Montevideo",
+        city: "Montevideo",
+        barrio: "Cordón",
+      };
+      if (settingsMap['collectibles_pickup_point']) {
+        try {
+          const parsedCp = JSON.parse(settingsMap['collectibles_pickup_point']);
+          cpPoint = {
+            is_active: parsedCp.is_active !== false,
+            name: String(parsedCp.name || cpPoint.name),
+            address: String(parsedCp.address || cpPoint.address),
+            department: String(parsedCp.department || cpPoint.department),
+            city: String(parsedCp.city || cpPoint.city),
+            barrio: String(parsedCp.barrio || cpPoint.barrio),
+          };
+        } catch {
+          // keep defaults
+        }
+      }
+
       // Strict backend validation of explicit selection
       if (selectedMethod === "pickup") {
         if (vendorId !== null) {
@@ -1367,25 +1438,75 @@ function sanitizePayloadForLogging(data: any) {
             throw new Error(`El método de envío 'pickup' no está disponible para el vendedor ${vendorName}.`);
           }
         }
-      } else if (selectedMethod === "dac" || selectedMethod === "dac_home" || selectedMethod === "dac_agency") {
-        if (vendorId !== null && shippingSettings.dac?.active !== true) {
-          throw new Error(`El método de envío 'dac' no está disponible para el vendedor ${vendorName}.`);
+      } else if (selectedMethod === "collectibles_pickup") {
+        if (vendorId === null) {
+          throw new Error("Para productos propios de Collectibles, seleccioná Retiro en local.");
+        }
+        if (shippingSettings.collectibles_pickup?.active !== true) {
+          throw new Error(`El método 'Retiro en Collectibles' no está habilitado por el vendedor ${vendorName}.`);
+        }
+        if (!cpPoint.is_active || !cpPoint.address) {
+          throw new Error("El punto de retiro de Collectibles no está disponible actualmente.");
+        }
+      } else if (selectedMethod === "dac" || selectedMethod === "dac_home") {
+        if (!hasCompleteAddress) {
+          throw new Error("Completá tu dirección (departamento, localidad y calle) para cotizar DAC a domicilio.");
+        }
+        if (globalProvidersMap['dac'] !== true) {
+          throw new Error("DAC no está habilitado actualmente en la plataforma.");
+        }
+        if (vendorId !== null && (shippingSettings.dac?.active !== true || shippingSettings.dac?.allow_home_delivery === false)) {
+          throw new Error(`DAC a domicilio no está disponible para el vendedor ${vendorName}.`);
+        }
+      } else if (selectedMethod === "dac_agency") {
+        if (globalProvidersMap['dac'] !== true) {
+          throw new Error("DAC no está habilitado actualmente en la plataforma.");
+        }
+        if (vendorId !== null && (shippingSettings.dac?.active !== true || shippingSettings.dac?.allow_pickup_agency === false)) {
+          throw new Error(`Retiro en agencia DAC no está disponible para el vendedor ${vendorName}.`);
+        }
+        if (!suborderDacOfficeId && !suborderDacKOficinaDestino) {
+          throw new Error("Debés seleccionar una agencia DAC válida para retirar tu pedido.");
+        }
+        let agencyQuery = supabase.from('dac_offices').select('id, k_oficina, department, is_active').eq('is_active', true);
+        if (suborderDacOfficeId) {
+          agencyQuery = agencyQuery.eq('id', suborderDacOfficeId);
+        } else {
+          agencyQuery = agencyQuery.eq('k_oficina', Number(suborderDacKOficinaDestino));
+        }
+        const { data: validAgency, error: agencyErr } = await agencyQuery.maybeSingle();
+        if (agencyErr || !validAgency) {
+          throw new Error("La agencia DAC seleccionada no existe o no está activa.");
+        }
+        if (
+          payload.shipping_address.department &&
+          validAgency.department &&
+          validAgency.department.toLowerCase().trim() !== payload.shipping_address.department.toLowerCase().trim()
+        ) {
+          throw new Error("La agencia DAC seleccionada no corresponde al departamento de destino.");
         }
       } else if (selectedMethod === "soydelivery") {
+        if (!hasCompleteAddress) {
+          throw new Error("Completá tu dirección para consultar la cobertura de Envío rápido a domicilio — Flex.");
+        }
         if (!isSoyDeliveryAvailable) {
-          throw new Error(`SoyDelivery no está disponible para la dirección seleccionada o el vendedor ${vendorName}. Selecciona otro método de envío.`);
+          throw new Error(`Envío rápido a domicilio — Flex no está disponible para la dirección seleccionada o el vendedor ${vendorName}. Selecciona otro método de envío.`);
         }
       } else if (selectedMethod === "ues") {
-        if (vendorId !== null && shippingSettings.ues?.active !== true) {
+        if (vendorId === null || shippingSettings.ues?.active !== true) {
           throw new Error(`El método de envío 'ues' no está disponible para el vendedor ${vendorName}.`);
         }
       } else if (selectedMethod === "correo_uruguayo") {
-        if (vendorId !== null && shippingSettings.correo_uruguayo?.active !== true) {
+        if (vendorId === null || shippingSettings.correo_uruguayo?.active !== true) {
           throw new Error(`El método de envío 'correo_uruguayo' no está disponible para el vendedor ${vendorName}.`);
         }
       } else if (selectedMethod === "manual") {
-        if (vendorId !== null && shippingSettings.manual?.active !== true) {
+        if (vendorId === null || shippingSettings.manual?.active !== true) {
           throw new Error(`El método de envío 'manual' no está disponible para el vendedor ${vendorName}.`);
+        }
+      } else if (selectedMethod === "international_courier_direct") {
+        if (!isSuborderIntl) {
+          throw new Error(`El método 'international_courier_direct' solo aplica a productos internacionales.`);
         }
       }
 
@@ -1401,13 +1522,72 @@ function sanitizePayloadForLogging(data: any) {
       if (selectedMethod === "pickup") {
         shippingProvider = "pickup";
         groupShippingCost = 0;
+      } else if (selectedMethod === "collectibles_pickup") {
+        const canCpFlex =
+          isSoyDeliveryEnabledGlobally &&
+          isSoyDeliveryGlobalProviderActive &&
+          isVendorCovered &&
+          isLocationInSoyDeliveryZone(cpPoint.department, cpPoint.barrio || cpPoint.city, enabledSoyDeliveryZones);
+        const canCpDac = globalProvidersMap['dac'] === true;
+
+        const requestedCarrier = selection?.collectibles_pickup_carrier;
+        const resolvedCarrier =
+          requestedCarrier === "soydelivery" && canCpFlex
+            ? "soydelivery"
+            : requestedCarrier === "dac" && canCpDac
+            ? "dac"
+            : canCpFlex
+            ? "soydelivery"
+            : canCpDac
+            ? "dac"
+            : null;
+
+        if (!resolvedCarrier) {
+          throw new Error(`No hay operadores logísticos disponibles para trasladar el pedido de ${vendorName} a Collectibles.`);
+        }
+
+        shippingProvider = resolvedCarrier;
+        if (isGroupFreeShipping) {
+          groupShippingCost = 0;
+        } else if (resolvedCarrier === "soydelivery") {
+          const sdRate = calculateSoyDeliveryRate(
+            cpPoint.barrio || cpPoint.city,
+            cpPoint.department,
+            groupSubtotal,
+            freeShippingThreshold,
+            sdZonePrices
+          );
+          groupShippingCost = sdRate.cost;
+        } else {
+          const dacCostResponse = await fetch(`${supabaseUrl}/functions/v1/dac-get-cost`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${supabaseServiceKey}`
+            },
+            body: JSON.stringify({
+              vendor_id: vendorId,
+              mode: "home",
+              department: cpPoint.department,
+              city: cpPoint.city,
+              locality: cpPoint.barrio,
+              address: cpPoint.address,
+              cart_total: groupSubtotal,
+              items: groupItems
+            })
+          });
+          const dacCostResult = await dacCostResponse.json();
+          if (!dacCostResult || !dacCostResult.success || typeof dacCostResult.cost !== 'number' || !Number.isFinite(dacCostResult.cost) || dacCostResult.cost < 0) {
+            throw new Error(dacCostResult?.error || `No pudimos cotizar el traslado DAC a Collectibles para ${vendorName}.`);
+          }
+          groupShippingCost = dacCostResult.cost;
+        }
       } else if (
         selectedMethod === "soydelivery" ||
-        (selectedMethod === "delivery" && isSoyDeliveryAvailable) ||
-        (vendorId === null && isSoyDeliveryAvailable && (selectedMethod === "dac_home" || selectedMethod === "dac"))
+        (selectedMethod === "delivery" && isSoyDeliveryAvailable)
       ) {
         if (selectedMethod === "soydelivery" && !isSoyDeliveryAvailable) {
-          throw new Error(`SoyDelivery no está disponible para la dirección seleccionada o el vendedor ${vendorName}. Selecciona otro método de envío.`);
+          throw new Error(`Envío rápido a domicilio — Flex no está disponible para la dirección seleccionada o el vendedor ${vendorName}. Selecciona otro método de envío.`);
         }
         shippingProvider = "soydelivery";
         const sdRate = calculateSoyDeliveryRate(
@@ -1440,21 +1620,20 @@ function sanitizePayloadForLogging(data: any) {
                 'Authorization': `Bearer ${supabaseServiceKey}`
               },
               body: JSON.stringify({
+                vendor_id: vendorId,
                 mode: dacMode,
                 department: payload.shipping_address.department,
                 city: payload.shipping_address.department === "Montevideo" ? "Montevideo" : payload.shipping_address.city,
                 address: payload.shipping_address.street || '',
                 dac_office_id: suborderDacOfficeId,
                 k_oficina_destino: suborderDacKOficinaDestino,
-                package_quantity: 1,
-                package_type: 1,
                 cart_total: groupSubtotal,
                 items: groupItems
               })
             });
             const dacCostResult = await dacCostResponse.json();
             
-            if (!dacCostResult || !dacCostResult.success) {
+            if (!dacCostResult || !dacCostResult.success || typeof dacCostResult.cost !== 'number' || !Number.isFinite(dacCostResult.cost) || dacCostResult.cost < 0) {
               const dacError = dacCostResult?.error || `No pudimos calcular el costo de envío DAC para el vendedor ${vendorName}.`;
               console.error(`[Create Order] DAC cost failed for ${vendorName}:`, dacError);
               throw new Error(dacError);
@@ -1462,11 +1641,7 @@ function sanitizePayloadForLogging(data: any) {
             
             groupShippingCost = dacCostResult.cost;
           }
-        } else if (selectedMethod === "soydelivery") {
-        if (!isSoyDeliveryAvailable) {
-          throw new Error(`SoyDelivery no está disponible para la dirección seleccionada o el vendedor ${vendorName}. Selecciona otro método de envío.`);
-        }
-      } else if (selectedMethod === "ues") {
+        } else if (selectedMethod === "ues") {
           if (vendorId !== null && !isUesActive) {
             throw new Error(`UES no está disponible para el vendedor ${vendorName}.`);
           }
@@ -1495,6 +1670,22 @@ function sanitizePayloadForLogging(data: any) {
         }
       }
 
+      if (selection?.shipping_cost !== undefined && Math.abs(Number(selection.shipping_cost) - groupShippingCost) > 0.01) {
+        throw new Error(`SHIPPING_COST_MISMATCH: La cotización de envío para ${vendorName} no coincide con la tarifa autorizada (recibido ${selection.shipping_cost}, autorizado ${groupShippingCost}).`);
+      }
+
+      if (shippingProvider === 'soydelivery') {
+        lastFlexScheduleSnapshot = computeSoyDeliverySchedule(new Date(), {
+          cutoffTime: flexScheduleOptions.cutoffWeekday,
+          cutoffSaturday: flexScheduleOptions.cutoffSaturday,
+          operatingWeekdays: flexScheduleOptions.operatingWeekdays,
+          holidays: flexScheduleOptions.holidays,
+          vendorCutoffTime: vendorId !== null ? shippingSettings.cutoff_time : null,
+          vendorDispatchDays: vendorId !== null ? shippingSettings.dispatch_days : null,
+          vendorPreparationDays: vendorId !== null ? shippingSettings.preparation_days : 0,
+        });
+      }
+
       totalShippingCost += groupShippingCost;
 
       // Commission Rate & Fee
@@ -1511,21 +1702,32 @@ function sanitizePayloadForLogging(data: any) {
         marketplaceFee = groupSubtotal * (commissionRate / 100);
       }
 
-      const isCollectiblesEnvios = shippingProvider === 'dac' || shippingProvider === 'soydelivery';
-      const billingMode = isCollectiblesEnvios ? 'collectibles_envios' : 'vendor_own_account';
-      const paidBy = isCollectiblesEnvios ? 'collectibles' : 'vendor';
-      
-      const suborderGross = isCollectiblesEnvios ? groupSubtotal : (groupSubtotal + groupShippingCost);
-      const suborderNet = isCollectiblesEnvios ? (groupSubtotal - marketplaceFee) : (groupSubtotal + groupShippingCost - marketplaceFee);
+      // Policy (Sections 2 & 10): External vendors prepare, dispatch and pay their own transport;
+      // buyer-paid shipping is credited 100% to the responsible vendor with 0% marketplace commission.
+      const isVendorResponsible = vendorId !== null;
+      const billingMode = isVendorResponsible ? 'vendor_direct_transport' : 'collectibles_envios';
+      const paidBy = isVendorResponsible ? 'vendor' : 'collectibles';
+
+      const suborderGross = isVendorResponsible ? (groupSubtotal + groupShippingCost) : groupSubtotal;
+      const suborderNet = isVendorResponsible ? (groupSubtotal + groupShippingCost - marketplaceFee) : (groupSubtotal - marketplaceFee);
 
       const sellerType = vendorId === null ? 'platform' : 'vendor';
-      const shippingMode = selectedMethod === 'pickup' ? 'pickup' : (selectedMethod === 'dac_agency' ? 'agency' : 'home');
-      const pickupType = selectedMethod === 'pickup' ? 'local' : (selectedMethod === 'dac_agency' ? 'agency' : null);
-
-      const isSuborderIntl = groupKey === "international" || groupItems.some((i: any) => {
-        const p = productsList.find(prod => prod.id === i.product_id);
-        return p?.is_international === true;
-      });
+      const shippingMode =
+        selectedMethod === 'pickup'
+          ? 'pickup'
+          : selectedMethod === 'collectibles_pickup'
+          ? 'collectibles_pickup'
+          : selectedMethod === 'dac_agency'
+          ? 'agency'
+          : 'home';
+      const pickupType =
+        selectedMethod === 'pickup'
+          ? 'local'
+          : selectedMethod === 'collectibles_pickup'
+          ? 'collectibles'
+          : selectedMethod === 'dac_agency'
+          ? 'agency'
+          : null;
 
       const groupKeyStr = String(groupKey ?? 'null');
       subordersList.push({
@@ -1538,13 +1740,17 @@ function sanitizePayloadForLogging(data: any) {
         is_collectibles_order: vendorId === null,
         is_international: isSuborderIntl,
         product_subtotal: groupSubtotal,
+        subtotal: groupSubtotal,
         shipping_method: selectedMethod,
         shipping_provider: shippingProvider,
         shipping_cost: groupShippingCost,
         marketplace_commission_rate: commissionRate,
+        commission_rate: commissionRate,
         marketplace_fee: marketplaceFee,
+        commission_amount: marketplaceFee,
         vendor_gross_amount: suborderGross,
         vendor_net_amount: suborderNet,
+        vendor_payout: suborderNet,
         discount_total: groupDiscount,
         // Collectibles Envíos financial tracking fields
         shipping_charged_to_customer: groupShippingCost,
@@ -1922,6 +2128,21 @@ function sanitizePayloadForLogging(data: any) {
       };
     }
 
+    if (!isArgentinaOrder && payload.expected_shipping_cost !== undefined && Math.abs(Number(payload.expected_shipping_cost) - totalShippingCost) > 0.01) {
+      throw new Error(`SHIPPING_COST_MISMATCH: La cotización total de envío cambió o es inválida (recibido ${payload.expected_shipping_cost}, autorizado ${totalShippingCost}).`);
+    }
+
+    const flexScheduleSnapshot = lastFlexScheduleSnapshot || (
+      subordersList.some((s: any) => s.shipping_provider === 'soydelivery')
+        ? computeSoyDeliverySchedule(new Date(), {
+            cutoffTime: flexScheduleOptions.cutoffWeekday,
+            cutoffSaturday: flexScheduleOptions.cutoffSaturday,
+            operatingWeekdays: flexScheduleOptions.operatingWeekdays,
+            holidays: flexScheduleOptions.holidays,
+          })
+        : null
+    );
+
     const orderShippingAddress = {
       ...payload.shipping_address,
       shipping_method: isArgentinaOrder ? "mbe_international" : payload.shipping_method,
@@ -1934,7 +2155,8 @@ function sanitizePayloadForLogging(data: any) {
       dac_k_oficina_destino: payload.shipping_address.dac_k_oficina_destino || null,
       dac_office_name: payload.shipping_address.dac_office_name || null,
       dac_office_address: payload.shipping_address.dac_office_address || null,
-      shipping_provider: isArgentinaOrder ? "mbe" : (hasInternationalItems ? "international_courier_direct" : "dac"),
+      shipping_provider: isArgentinaOrder ? "mbe" : (hasInternationalItems ? "international_courier_direct" : (subordersList.length === 1 ? subordersList[0].shipping_provider : "dac")),
+      ...(flexScheduleSnapshot ? { flex_schedule: flexScheduleSnapshot } : {}),
       ...(resolvedMiamiAddress || {})
     };
 
@@ -2155,18 +2377,31 @@ function sanitizePayloadForLogging(data: any) {
       });
     }
 
-    // Persist resolved carrier/routing metadata on order_suborders when RPC omits logistics v2 columns
+    // Persist resolved carrier/routing/financial metadata on order_suborders when RPC omits v2 columns
     if (orderResult?.order_id && subordersList.length > 0) {
       for (const sub of subordersList) {
         let q = supabase
           .from("order_suborders")
           .update({
+            subtotal: sub.product_subtotal,
+            shipping_cost: sub.shipping_cost,
+            commission_rate: sub.marketplace_commission_rate,
+            commission_amount: sub.marketplace_fee,
+            vendor_payout: sub.vendor_net_amount,
             shipping_provider: sub.shipping_provider,
             shipping_mode: sub.shipping_mode,
             pickup_type: sub.pickup_type,
             agency_id: sub.agency_id,
             agency_name: sub.agency_name,
             dispatch_address_id: sub.dispatch_address_id,
+            shipping_charged_to_customer: sub.shipping_charged_to_customer,
+            shipping_provider_cost: sub.shipping_provider_cost,
+            shipping_paid_by: sub.shipping_paid_by,
+            shipping_billing_mode: sub.shipping_billing_mode,
+            shipping_margin: sub.shipping_margin,
+            shipping_provider_invoice_status: sub.shipping_provider_invoice_status,
+            vendor_policy_snapshot: sub.vendor_policy_snapshot,
+            collectibles_reception_status: sub.shipping_mode === "collectibles_pickup" ? "awaiting_vendor_dispatch" : null,
             updated_at: new Date().toISOString(),
           })
           .eq("parent_order_id", orderResult.order_id);

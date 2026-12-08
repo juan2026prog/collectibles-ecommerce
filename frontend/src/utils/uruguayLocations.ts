@@ -209,11 +209,14 @@ export function resolveCollectiblesNationalCarrier(input: NationalRoutingInput):
   suppressDacInCheckout: boolean;
 } {
   if (input.requestedMethod === 'pickup') {
-    return { provider: 'pickup', suppressDacInCheckout: input.isPlatform && input.isSoyDeliveryEnabled && input.isSoyDeliveryCovered };
+    return { provider: 'pickup', suppressDacInCheckout: false };
   }
   if (input.isPlatform) {
+    if (input.requestedMethod === 'dac_home' || input.requestedMethod === 'dac_agency' || input.requestedMethod === 'dac') {
+      return { provider: input.isDacEnabled ? 'dac' : 'none', suppressDacInCheckout: false };
+    }
     if (input.isSoyDeliveryEnabled && input.isSoyDeliveryCovered) {
-      return { provider: 'soydelivery', suppressDacInCheckout: true };
+      return { provider: 'soydelivery', suppressDacInCheckout: false };
     }
     if (input.isDacEnabled) {
       return { provider: 'dac', suppressDacInCheckout: false };

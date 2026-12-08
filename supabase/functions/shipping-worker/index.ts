@@ -202,7 +202,18 @@ serve(async (req) => {
           }
         } 
         else if (providerCode === "soydelivery") {
-          const sdRes = await resolveSoyDeliveryCredentials(supabase, suborder.vendor_id ?? null, supabaseKey);
+          let allowCollectiblesManaged = false;
+          if (suborder.vendor_id) {
+            const { data: vRow } = await supabase
+              .from("vendors")
+              .select("shipping_settings")
+              .eq("id", suborder.vendor_id)
+              .maybeSingle();
+            allowCollectiblesManaged = vRow?.shipping_settings?.soydelivery?.active === true;
+          }
+          const sdRes = await resolveSoyDeliveryCredentials(supabase, suborder.vendor_id ?? null, supabaseKey, {
+            allowCollectiblesManaged,
+          });
           if (!sdRes.ok || !sdRes.credentials) {
             throw new Error(sdRes.error || "Credenciales de SoyDelivery no disponibles.");
           }
@@ -346,7 +357,8 @@ serve(async (req) => {
             trackingUrl = `https://www.skypostal.com/tracking?track=${tracking}`;
           }
 
-          const isCollectiblesEnvios = providerCode === 'dac' || providerCode === 'soydelivery';
+          const isVendorDirect = Boolean(suborder.vendor_id) && suborder.shipping_method !== 'collectibles_pickup';
+          const isCollectiblesEnvios = !isVendorDirect && (providerCode === 'dac' || providerCode === 'soydelivery');
           const isSkyPostal = providerCode === 'skypostal';
           const chargedToCustomer = Number(suborder.shipping_cost) || 0.00;
           
@@ -362,8 +374,16 @@ serve(async (req) => {
             margin = Number((chargedToCustomer - providerCost).toFixed(2));
           }
 
-          const billingMode = isCollectiblesEnvios ? 'collectibles_envios' : isSkyPostal ? 'skypostal_direct' : 'vendor_own_account';
-          const paidBy = isCollectiblesEnvios || isSkyPostal ? 'collectibles' : 'vendor';
+          const billingMode = isVendorDirect
+            ? (suborder.shipping_billing_mode || 'vendor_direct_transport')
+            : isCollectiblesEnvios
+            ? 'collectibles_envios'
+            : isSkyPostal
+            ? 'skypostal_direct'
+            : 'vendor_own_account';
+          const paidBy = isVendorDirect
+            ? (suborder.shipping_paid_by || 'vendor')
+            : (isCollectiblesEnvios || isSkyPostal ? 'collectibles' : 'vendor');
 
           const sanitizedRawResponse = sanitizeProviderPayload(result.rawResponse || null);
 
