@@ -232,10 +232,19 @@ export async function resolveAuthoritativeItems(
   );
   if (productIds.length === 0) return rawItems;
 
-  const { data: products, error } = await supabase
+  let { data: products, error } = await supabase
     .from('products')
     .select('id, title, weight_kg, dimensions, metadata, is_digital')
     .in('id', productIds);
+
+  if (error && (error.code === '42703' || String(error.message || '').includes('does not exist'))) {
+    const fallbackRes = await supabase
+      .from('products')
+      .select('id, title, weight_kg, dimensions, metadata')
+      .in('id', productIds);
+    products = fallbackRes.data;
+    error = fallbackRes.error;
+  }
 
   if (error || !products) {
     console.warn('[DAC Package Engine] Failed to load products for weight resolution:', error?.message);

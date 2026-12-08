@@ -51,12 +51,37 @@ serve(async (req) => {
       k_oficina_destino,
     });
 
-    // 1. Resolve credentials (BYOC vs Standard) — NEVER silently fall back on BYOC failure
+    // 1. Load platform DAC provider config first (commercial policy: BYOC disabled by default unless allow_byoc=true)
+    const { data: provider, error: providerErr } = await supabase
+      .from('shipping_providers')
+      .select('*')
+      .eq('code', 'dac')
+      .single();
+
+    if (providerErr || !provider) {
+      throw new Error("No se encontró la configuración del proveedor DAC en la base de datos.");
+    }
+
+    if (!provider.is_active || provider.status !== 'active') {
+      return new Response(JSON.stringify({
+        success: false,
+        error: "El servicio DAC no está activo.",
+        technical_error: "Provider inactive in database"
+      }), {
+        status: 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" }
+      });
+    }
+
+    const platformSettings = provider.settings || {};
+    const allowByoc = platformSettings.allow_byoc === true;
+
+    // Resolve credentials (BYOC only when explicitly enabled in platform policy, else platform general account)
     let dacCreds: { username: string; password_encrypted: string; api_url: string; settings: any } | null = null;
     let account_mode: 'standard' | 'byoc' = 'standard';
     let pricing_source: 'platform_standard' | 'vendor_account' = 'platform_standard';
 
-    if (vendor_id) {
+    if (vendor_id && allowByoc) {
       const { data: vConn } = await supabase
         .from('vendor_shipping_connections')
         .select('*')
@@ -64,7 +89,7 @@ serve(async (req) => {
         .eq('provider', 'dac')
         .maybeSingle();
 
-      if (vConn && vConn.account_mode === 'byoc') {
+      if (vConn && vConn.account_mode === 'byoc' && vConn.enabled !== false) {
         if (vConn.connection_status !== 'connected' || !vConn.credentials_encrypted) {
           return new Response(JSON.stringify({
             success: false,
@@ -90,7 +115,7 @@ serve(async (req) => {
             username: creds.username,
             password_encrypted: creds.password,
             api_url: creds.apiUrl || creds.api_url || "https://altis-ws.grupoagencia.com:444/GAgencia/GAgencia.asmx",
-            settings: vConn.settings || {}
+            settings: { ...platformSettings, ...(vConn.settings || {}) }
           };
           account_mode = 'byoc';
           pricing_source = 'vendor_account';
@@ -111,36 +136,14 @@ serve(async (req) => {
     }
 
     if (!dacCreds) {
-      const { data: provider, error: providerErr } = await supabase
-        .from('shipping_providers')
-        .select('*')
-        .eq('code', 'dac')
-        .single();
-
-      if (providerErr || !provider) {
-        throw new Error("No se encontró la configuración del proveedor DAC en la base de datos.");
-      }
-
-      if (!provider.is_active || provider.status !== 'active') {
-        return new Response(JSON.stringify({ 
-          success: false, 
-          error: "El servicio DAC no está activo.",
-          technical_error: "Provider inactive in database" 
-        }), {
-          status: 200,
-          headers: { ...corsHeaders, "Content-Type": "application/json" }
-        });
-      }
-
-      const settings = provider.settings || {};
-      const username = provider.username || settings.username || "";
-      const password_encrypted = provider.password_encrypted || settings.password_encrypted || settings.password || "";
-      const api_url = provider.api_url || settings.api_url || "";
+      const username = provider.username || platformSettings.username || "";
+      const password_encrypted = provider.password_encrypted || platformSettings.password_encrypted || platformSettings.password || "";
+      const api_url = provider.api_url || platformSettings.api_url || "";
       if (!username || !password_encrypted || !api_url) {
         throw new Error("Credenciales de DAC incompletas en shipping_providers.");
       }
 
-      dacCreds = { username, password_encrypted, api_url, settings };
+      dacCreds = { username, password_encrypted, api_url, settings: platformSettings };
       account_mode = 'standard';
       pricing_source = 'platform_standard';
     }
@@ -250,36 +253,6 @@ serve(async (req) => {
 
     console.log("[DAC Get Cost] Resolved destination office:", selectedOffice);
 
-    // Fail-closed Staging-only simulation (never active in production)
-    let runtimeHostname = "";
-    try {
-      runtimeHostname = new URL(supabaseUrl).hostname.toLowerCase();
-    } catch {
-      runtimeHostname = "";
-    }
-    const isStagingSim =
-      runtimeHostname === "csnudufkpfzveoonjumy.supabase.co" &&
-      runtimeHostname !== "cobtsgkwcftvexaarwmo.supabase.co" &&
-      Deno.env.get("ENVIRONMENT") === "staging" &&
-      Deno.env.get("SOYDELIVERY_SIMULATION_MODE") === "true" &&
-      username === "staging_sim_dac";
-
-    if (isStagingSim) {
-      const simCost = mode === "agency" ? 210 : 260;
-      return new Response(JSON.stringify({
-        success: true,
-        cost: simCost,
-        simulated: true,
-        mode,
-        office: selectedOffice,
-        account_mode,
-        pricing_source,
-      }), {
-        status: 200,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
-    }
-
     // 2.5 Calculate real package weights & counts (authoritative DB resolution when items are provided)
     const fallbackWeightKg =
       settings.fallback_weight_kg !== undefined && Number(settings.fallback_weight_kg) > 0
@@ -316,6 +289,39 @@ serve(async (req) => {
       }), {
         status: 200,
         headers: { ...corsHeaders, "Content-Type": "application/json" }
+      });
+    }
+
+    // Fail-closed Staging-only simulation (never active in production)
+    let runtimeHostname = "";
+    try {
+      runtimeHostname = new URL(supabaseUrl).hostname.toLowerCase();
+    } catch {
+      runtimeHostname = "";
+    }
+    const isStagingSim =
+      runtimeHostname === "csnudufkpfzveoonjumy.supabase.co" &&
+      runtimeHostname !== "cobtsgkwcftvexaarwmo.supabase.co" &&
+      Deno.env.get("ENVIRONMENT") === "staging" &&
+      Deno.env.get("SOYDELIVERY_SIMULATION_MODE") === "true" &&
+      username === "staging_sim_dac";
+
+    if (isStagingSim) {
+      const simCost = mode === "agency" ? 210 : 260;
+      return new Response(JSON.stringify({
+        success: true,
+        cost: simCost,
+        simulated: true,
+        mode,
+        office: selectedOffice,
+        account_mode,
+        pricing_source,
+        total_weight_kg: pkgCalc.totalWeightKg,
+        paquetes_ampara: pkgCalc.paquetesAmpara,
+        detalle_paquetes: pkgCalc.packages,
+      }), {
+        status: 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 

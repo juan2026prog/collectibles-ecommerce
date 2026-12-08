@@ -48,12 +48,14 @@ serve(async (req) => {
       .eq('id', order_id)
       .maybeSingle();
 
+    let resolvedShippingCost = 0.00;
     if (suborderData) {
       isSuborder = true;
       parentOrderId = suborderData.parent_order_id;
       resolvedVendorId = suborderData.vendor_id;
       resolvedShippingMethod = suborderData.shipping_method;
       suborderNumber = suborderData.suborder_number || "";
+      resolvedShippingCost = Number(suborderData.shipping_cost) || 0.00;
       
       const { data: parentOrder, error: parentErr } = await supabase
         .from('orders')
@@ -70,7 +72,7 @@ serve(async (req) => {
     } else {
       const { data: orderData, error: orderErr } = await supabase
         .from('orders')
-        .select('shipping_address, shipping_method, customer_phone, customer_email, vendor_id')
+        .select('shipping_address, shipping_method, shipping_cost, customer_phone, customer_email, vendor_id')
         .eq('id', order_id)
         .single();
 
@@ -82,6 +84,7 @@ serve(async (req) => {
       resolvedShippingAddress = orderData.shipping_address || {};
       resolvedCustomerPhone = orderData.customer_phone;
       resolvedCustomerEmail = orderData.customer_email;
+      resolvedShippingCost = Number(orderData.shipping_cost) || 0.00;
     }
 
     // Weight and Quantity resolution using the same package engine as dac-get-cost
@@ -118,11 +121,25 @@ serve(async (req) => {
 
     if (package_quantity !== undefined && package_quantity !== null) qty = Number(package_quantity);
 
-    // Get connection info (BYOC vs Platform Standard — NO silent fallback on BYOC failure)
+    // Load platform DAC provider first (commercial policy: BYOC disabled by default unless allow_byoc=true)
+    const { data: provider, error: providerErr } = await supabase
+      .from('shipping_providers')
+      .select('*')
+      .eq('code', 'dac')
+      .single();
+
+    if (providerErr || !provider) {
+      throw new Error("No hay credenciales DAC globales configuradas en la plataforma.");
+    }
+
+    const platformSettings = provider.settings || {};
+    const allowByoc = platformSettings.allow_byoc === true;
+
+    // Get connection info (BYOC only when explicitly enabled, else Platform General Account)
     let dacCreds: any = null;
     let usedVendor = false;
 
-    if (resolvedVendorId) {
+    if (resolvedVendorId && allowByoc) {
       const { data: vConn } = await supabase
         .from('vendor_shipping_connections')
         .select('*')
@@ -130,7 +147,7 @@ serve(async (req) => {
         .eq('provider', 'dac')
         .maybeSingle();
       
-      if (vConn && vConn.account_mode === 'byoc') {
+      if (vConn && vConn.account_mode === 'byoc' && vConn.enabled !== false) {
         if (vConn.connection_status !== 'connected' || !vConn.credentials_encrypted) {
           throw new Error("La cuenta DAC propia (BYOC) del vendedor no está conectada.");
         }
@@ -145,7 +162,7 @@ serve(async (req) => {
           username: creds.username,
           password: creds.password,
           apiUrl: creds.apiUrl || creds.api_url || "https://altis-ws.grupoagencia.com:444/GAgencia/GAgencia.asmx",
-          settings: vConn.settings || {},
+          settings: { ...platformSettings, ...(vConn.settings || {}) },
           accountMode: 'byoc',
           vendorId: resolvedVendorId,
         };
@@ -157,21 +174,11 @@ serve(async (req) => {
     }
 
     if (!usedVendor) {
-      const { data: provider, error: providerErr } = await supabase
-        .from('shipping_providers')
-        .select('*')
-        .eq('code', 'dac')
-        .single();
-
-      if (providerErr || !provider) {
-        throw new Error("No hay credenciales DAC globales configuradas en la plataforma.");
-      }
-      
       dacCreds = {
         username: provider.username,
         password: provider.password_encrypted,
         apiUrl: provider.api_url,
-        settings: provider.settings || {},
+        settings: platformSettings,
         accountMode: 'standard',
         vendorId: resolvedVendorId,
       };
@@ -190,12 +197,16 @@ serve(async (req) => {
         const senderPhone = s.dac?.phone || vendor.contact_phone || "N/A";
         const senderAddress = s.dac?.dispatch_address || vendor.pickup_address || "N/A";
         observationsOverride = `REMITENTE: ${senderName} (Tel: ${senderPhone}, Despacha: ${senderAddress}). ${observationsOverride}`.trim();
-        
+        dacCreds.remitente = senderName;
+        dacCreds.telefonoRemitente = senderPhone !== "N/A" ? senderPhone : "";
+
         // Override preferred agency/office code if present
         if (s.dac?.preferred_agency && dacCreds) {
           dacCreds.kOficinaOrigen = String(s.dac.preferred_agency);
         }
       }
+    } else if (dacCreds) {
+      dacCreds.remitente = "Collectibles";
     }
 
     const adapter = new DACAdapter();
@@ -232,12 +243,12 @@ serve(async (req) => {
     );
 
     if (result.success) {
-      const suborderShippingCost = isSuborder && suborderData ? (Number(suborderData.shipping_cost) || 0.00) : 0.00;
-      const chargedToCustomer = suborderShippingCost;
-      const providerCost = Number((chargedToCustomer * 0.90).toFixed(2));
+      // Policy: Collectibles uses general DAC tariffs without preferential discount or vendor surcharges.
+      const chargedToCustomer = resolvedShippingCost;
+      const providerCost = chargedToCustomer;
       const margin = Number((chargedToCustomer - providerCost).toFixed(2));
-      const billingMode = 'collectibles_envios';
-      const paidBy = 'collectibles';
+      const billingMode = usedVendor ? 'byoc_direct' : 'collectibles_envios';
+      const paidBy = usedVendor ? 'vendor' : 'collectibles';
 
       // Store successful shipment record
       const { data: shipment, error: dbErr } = await supabase
@@ -245,6 +256,7 @@ serve(async (req) => {
         .insert({
           order_id: parentOrderId,
           suborder_id: isSuborder ? order_id : null,
+          vendor_id: resolvedVendorId,
           provider_key: 'dac',
           tracking_code: result.trackingCode, // Only real tracking here!
           internal_reference: isSuborder ? `COL-${suborderNumber}` : `COL-${order_id}`, // Save internal reference!

@@ -147,14 +147,23 @@ Cotizaciones reales no mutantes ejecutadas contra `JAgencia.asmx/wsObtieneCosto_
 
 ---
 
-## 11. Resultados multivendedor
+## 11. Resultados multivendedor y política comercial confirmada
 
+- **Política comercial confirmada:**
+  - Collectibles no dispone de tarifas preferenciales; las cotizaciones obtenidas corresponden a las tarifas generales de la cuenta DAC de la plataforma.
+  - Todos los vendedores utilizan inicialmente la cuenta DAC de la plataforma (`allow_byoc: false` por defecto en `shipping_providers.settings`), sin recargos adicionales ni tarifas diferenciadas por vendedor.
+  - La infraestructura BYOC se mantiene intacta y aislada para futuras incorporaciones cuando `allow_byoc: true`.
+  - Cada vendedor mantiene su cálculo independiente de paquetes, pesos y costos, así como su origen/remitente (`D_Cliente_Remitente`, `Telefono_Remitente`, `kOficinaOrigen` y observaciones) al generar la guía.
+  - Imputación de costos logísticos en [dac-create-shipment/index.ts](file:///c:/Projects/Collectibles2026/supabase/functions/dac-create-shipment/index.ts): `shipping_provider_cost = shipping_charged_to_customer` y `shipping_margin = 0` (eliminando el antiguo `0.90` asumido), registrando `vendor_id` en `shipments`.
 - **Producción (`cobtsgkwcftvexaarwmo`) y Staging (`csnudufkpfzveoonjumy`):** Se consultó `vendor_shipping_connections WHERE provider = 'dac'` y actualmente existen **0 cuentas BYOC reales** configuradas en ambas bases.
-- **Validación en tests unitarios/integración (fixtures):**
-  - `buildDacAccountKey` genera claves disjuntas (`platform:<user>` vs `byoc:<vendor_id>:<user>`).
-  - `getOrCreateDacSession` filtra estrictamente por `account_key`, evitando contaminación entre Collectibles y cualquier vendor BYOC.
-  - Si falla el descifrado o conexión de una cuenta BYOC, `dac-get-cost` y `dac-create-shipment` rechazan la operación explícitamente sin usar la cuenta de Collectibles.
-  - `create-order` ahora reenvía `vendor_id` e `items` por suborden a `dac-get-cost`.
+- **Certificación conjunta en Staging (`csnudufkpfzveoonjumy`):**
+  - Integración de `feat/checkout-dynamic-shipping-flex-dac` + `fix/dac-weight-based-shipping`.
+  - Migración aplicada en Staging (`dac_weight_based_and_session_isolation`) y 5 Edge Functions desplegadas (`dac-get-cost`, `dac-create-shipment`, `dac-get-label`, `dac-track-shipment`, `create-order`).
+  - Pruebas en vivo sobre `https://csnudufkpfzveoonjumy.supabase.co/functions/v1/dac-get-cost`:
+    - Producto físico (`0.800 kg` × 2 = `1.6 kg`, domicilio): `success: true`, `total_weight_kg: 1.6`, `paquetes_ampara: 1`, `account_mode: "standard"`, `pricing_source: "platform_standard"`.
+    - Producto físico (`0.800 kg`, agencia `800`): `success: true`, `total_weight_kg: 0.8`, `paquetes_ampara: 1`, `account_mode: "standard"`.
+    - Vendedor con `allow_byoc: false`: forzado correctamente a `account_mode: "standard"`, `pricing_source: "platform_standard"`.
+    - Producto sin peso: falla cerrado con `MISSING_PRODUCT_WEIGHT`.
 
 ---
 
@@ -174,8 +183,8 @@ Auditoría directa sobre `public.products` en Producción (`cobtsgkwcftvexaarwmo
 
 ## 13. Resultados de pruebas automatizadas
 
-- `npx vitest run src/tests/dac_weight_based_shipping.test.ts src/tests/logistics_remediation_regression.test.ts`: **2 archivos, 15/15 tests PASSED** (10 nuevos de DAC + 5 de regresión logística).
-- `npm run build` (`tsc --noEmit -p tsconfig.app.json && vite build`): ejecutado sobre `frontend/`. *(Ver resultado final en la sección de salida de build)*.
+- `npx vitest run src/tests/dac_weight_based_shipping.test.ts src/tests/flex_dynamic_shipping_and_cutoff.test.ts src/tests/logistics_remediation_regression.test.ts`: **3 archivos, 21/21 tests PASSED** (10 nuevos de DAC + 6 de Flex/disponibilidad dinámica + 5 de regresión logística).
+- `npm run build` (`tsc --noEmit -p tsconfig.app.json && vite build`): **exit code 0**.
 
 ---
 

@@ -133,7 +133,9 @@ export class DACAdapter implements ShippingAdapter {
         kTipoGuia: kTipoGuia,
         kTipoEnvio: kTipoEnvio,
         entrega: entrega,
-        kOficinaDestino: kOficinaDestino || undefined
+        kOficinaDestino: kOficinaDestino || undefined,
+        remitente: creds.remitente || undefined,
+        telefonoRemitente: creds.telefonoRemitente || undefined,
       };
 
       console.log("[DAC Adapter] Creating guide on DAC...");

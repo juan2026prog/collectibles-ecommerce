@@ -14,7 +14,8 @@ UPDATE public.shipping_providers
 SET
   settings = COALESCE(settings, '{}'::jsonb) || jsonb_build_object(
     'entrega_agencia', 1,
-    'entrega_domicilio', 2
+    'entrega_domicilio', 2,
+    'allow_byoc', false
   ),
   updated_at = now()
 WHERE code = 'dac';
