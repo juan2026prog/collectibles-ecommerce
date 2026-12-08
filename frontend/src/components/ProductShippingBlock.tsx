@@ -65,7 +65,7 @@ export default function ProductShippingBlock({
   const activeCarriers: string[] = [];
   if (settings.dac?.active && !isPickupOnly) activeCarriers.push('DAC');
   if (settings.ues?.active && !isPickupOnly) activeCarriers.push('UES');
-  if (settings.soydelivery?.active && !isPickupOnly) activeCarriers.push('SoyDelivery');
+  if (settings.soydelivery?.active && !isPickupOnly) activeCarriers.push('Envío rápido a domicilio — Flex');
   if (settings.correo_uruguayo?.active && !isPickupOnly) activeCarriers.push('Correo Uruguayo');
   if (settings.manual?.active && !isPickupOnly && settings.manual.method_name) activeCarriers.push(settings.manual.method_name);
 

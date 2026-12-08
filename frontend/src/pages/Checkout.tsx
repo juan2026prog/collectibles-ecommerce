@@ -28,7 +28,7 @@ import { classifyCheckoutHandoff, readCheckoutHandoff, saveCheckoutHandoff, clea
 import { clearRecoveredCheckout, checkoutFingerprint } from '../lib/checkout-recovery';
 import { normalizeUruguayAddress, isUruguayHomeAddressComplete } from '../lib/addressNormalization';
 import { buildShippingQuoteSignature, isAddressCompleteForDelivery, isValidShippingCost, resolveDefaultPackageMethod, resolveCollectiblesPickupPoint, type SuborderShippingSelection } from '../lib/checkoutShipping';
-import { computeFlexScheduleFromSettings } from '../lib/flexSchedule';
+import { computeFlexSchedule, computeFlexScheduleFromSettings } from '../lib/flexSchedule';
 
 const PROVINCIAS_ARGENTINA = [
   "Buenos Aires",
@@ -822,9 +822,22 @@ export default function Checkout() {
         )
       : { available: false, reason: addressComplete ? 'Flex no disponible para esta dirección.' : 'Completá tu dirección para consultar cobertura.' };
 
+    const vendorFlexSchedule = isPlatform
+      ? flexSchedule
+      : computeFlexSchedule({
+          cutoffWeekday: flexSchedule.cutoffWeekday,
+          cutoffSaturday: flexSchedule.cutoffSaturday,
+          vendorCutoffTime: s.cutoff_time,
+          vendorDispatchDays: s.dispatch_days,
+          vendorPreparationDays: s.preparation_days,
+        });
+
     const flexTooltipLines = [
-      `Lunes a viernes: hasta las ${flexSchedule.cutoffWeekday} h.`,
-      `Sábados: hasta las ${flexSchedule.cutoffSaturday} h.`,
+      `Lunes a viernes: hasta las ${vendorFlexSchedule.cutoffWeekday} h.`,
+      `Sábados: hasta las ${vendorFlexSchedule.cutoffSaturday} h.`,
+      ...(Number(s.preparation_days || 0) > 0
+        ? [`Tiempo de preparación del vendedor: ${Number(s.preparation_days)} día(s) hábil(es).`]
+        : []),
       'Los pedidos confirmados después del horario de corte se procesarán durante la siguiente jornada operativa disponible.',
     ];
 
@@ -838,7 +851,7 @@ export default function Checkout() {
           medium: settings['shipping_soydelivery_price_medium'] ? Number(settings['shipping_soydelivery_price_medium']) : undefined,
           far: settings['shipping_soydelivery_price_far'] ? Number(settings['shipping_soydelivery_price_far']) : undefined,
         }),
-        estimatedTime: flexSchedule.estimatedLabel,
+        estimatedTime: vendorFlexSchedule.estimatedLabel,
         badge: isFreeForThisGroup ? 'GRATIS' : 'RECOMENDADO',
         tooltipTitle: 'Horarios de corte Flex',
         tooltipLines: flexTooltipLines,

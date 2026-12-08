@@ -3,6 +3,7 @@ import {
   computeFlexSchedule,
   computeFlexScheduleFromSettings,
 } from '../lib/flexSchedule';
+import { classifyProductLogisticsHealth, buildLogisticsHealthCsv } from '../lib/logisticsHealth';
 import { isAddressCompleteForDelivery } from '../lib/checkoutShipping';
 import {
   isLocationInSoyDeliveryZone,
@@ -23,6 +24,40 @@ describe('Dynamic Flex coverage & address completeness', () => {
     // Homonymous or inconsistent department/locality combinations must be rejected
     expect(isLocationInSoyDeliveryZone('Colonia', 'La Paz')).toBe(false);
     expect(isLocationInSoyDeliveryZone('Canelones', 'Pocitos')).toBe(false);
+  });
+
+  it('classifies catalog logistics health and no-delivery vendor products accurately', () => {
+    const jorgiToysSettings = { dac: { active: true }, pickup: { active: false }, soydelivery: { active: false } };
+    const missingDacOnly = classifyProductLogisticsHealth({ weight_kg: null, vendor_id: 'v-1' }, jorgiToysSettings);
+    expect(missingDacOnly.weightStatus).toBe('missing');
+    expect(missingDacOnly.hasIssue).toBe(true);
+    expect(missingDacOnly.noDeliveryMethods).toBe(true);
+    expect(missingDacOnly.affectedMethods).toEqual(['DAC a domicilio', 'Retiro en agencia DAC']);
+
+    const platformMissing = classifyProductLogisticsHealth({ weight_kg: null, vendor_id: null });
+    expect(platformMissing.weightStatus).toBe('missing');
+    expect(platformMissing.noDeliveryMethods).toBe(false); // platform still has pickup + Flex
+
+    const validProd = classifyProductLogisticsHealth({ weight_kg: 0.45, vendor_id: 'v-1' }, jorgiToysSettings);
+    expect(validProd.weightStatus).toBe('ok');
+    expect(validProd.hasIssue).toBe(false);
+    expect(validProd.noDeliveryMethods).toBe(false);
+
+    const csv = buildLogisticsHealthCsv([
+      {
+        id: 'p-1',
+        sku: 'SKU-1',
+        title: 'Test Product',
+        vendorName: 'JorgiToys',
+        categoryName: 'Figuras',
+        status: 'published',
+        weight_kg: null,
+        reason: 'Falta peso',
+        affectedMethods: ['DAC a domicilio'],
+      },
+    ]);
+    expect(csv).toContain('id,sku,title,vendor,category,status,weight_kg,issue,affected_methods');
+    expect(csv).toContain('"SKU-1"');
   });
 
   it('requires complete address before evaluating home delivery methods', () => {
@@ -144,5 +179,28 @@ describe('Flex cutoff schedule (America/Montevideo)', () => {
     expect(holidayResult.hasHolidayCalendar).toBe(true);
     expect(holidayResult.deliveryDateIso).toBe('2026-12-08');
     expect(holidayResult.estimatedLabel).toBe('Entrega estimada mañana');
+  });
+
+  it('caps vendor cutoff at operator maximum and shifts by vendor dispatch_days & preparation_days', () => {
+    // Vendor tries to extend cutoff to 18:00 -> capped at operator 15:00 (at 15:00 Fri -> shifted to Sat)
+    const capped = computeFlexSchedule({
+      now: new Date('2026-12-04T18:00:00Z'), // Fri 15:00 MVD
+      cutoffWeekday: '15:00',
+      vendorCutoffTime: '18:00',
+    });
+    expect(capped.canDeliverToday).toBe(false);
+    expect(capped.activeCutoffTime).toBe('15:00');
+
+    // Vendor restricts cutoff to 12:30 and only dispatches Mon-Fri with preparation_days=1
+    const vendorRestricted = computeFlexSchedule({
+      now: new Date('2026-12-04T15:30:00Z'), // Fri 12:30 MVD
+      cutoffWeekday: '15:00',
+      vendorCutoffTime: '12:30',
+      vendorDispatchDays: ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'],
+      vendorPreparationDays: 1,
+    });
+    expect(vendorRestricted.canDeliverToday).toBe(false);
+    expect(vendorRestricted.activeCutoffTime).toBe('12:30');
+    expect(vendorRestricted.deliveryDateIso).toBe('2026-12-08'); // skips Sat/Sun, 1 prep day Mon -> Tue
   });
 });

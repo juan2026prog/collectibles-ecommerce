@@ -1205,7 +1205,8 @@ function sanitizePayloadForLogging(data: any) {
     }
 
     const totalDiscounts = discountAmount + autoDiscountAmount + bankDiscount;
-    const subordersList = [];
+    const subordersList: any[] = [];
+    let lastFlexScheduleSnapshot: any = null;
     let totalShippingCost = 0;
 
     // Process each vendor store group
@@ -1397,7 +1398,8 @@ function sanitizePayloadForLogging(data: any) {
       });
 
       // International restriction: external vendor items cannot be purchased with international destination
-      const isInternationalDestination = isArgentinaOrder || (payload.shipping_address.country && payload.shipping_address.country !== "Uruguay");
+      const suborderCountryCheck = validateAndResolveOrderCountry(payload.shipping_address, payload.currency);
+      const isInternationalDestination = suborderCountryCheck.isArgentina || !suborderCountryCheck.isUruguay;
       if (isInternationalDestination && vendorId !== null) {
         throw new Error(`Los envíos internacionales son exclusivos de Collectibles. El vendedor ${vendorName} solo despacha dentro de Uruguay.`);
       }
@@ -1672,6 +1674,18 @@ function sanitizePayloadForLogging(data: any) {
         throw new Error(`SHIPPING_COST_MISMATCH: La cotización de envío para ${vendorName} no coincide con la tarifa autorizada (recibido ${selection.shipping_cost}, autorizado ${groupShippingCost}).`);
       }
 
+      if (shippingProvider === 'soydelivery') {
+        lastFlexScheduleSnapshot = computeSoyDeliverySchedule(new Date(), {
+          cutoffTime: flexScheduleOptions.cutoffWeekday,
+          cutoffSaturday: flexScheduleOptions.cutoffSaturday,
+          operatingWeekdays: flexScheduleOptions.operatingWeekdays,
+          holidays: flexScheduleOptions.holidays,
+          vendorCutoffTime: vendorId !== null ? shippingSettings.cutoff_time : null,
+          vendorDispatchDays: vendorId !== null ? shippingSettings.dispatch_days : null,
+          vendorPreparationDays: vendorId !== null ? shippingSettings.preparation_days : 0,
+        });
+      }
+
       totalShippingCost += groupShippingCost;
 
       // Commission Rate & Fee
@@ -1726,13 +1740,17 @@ function sanitizePayloadForLogging(data: any) {
         is_collectibles_order: vendorId === null,
         is_international: isSuborderIntl,
         product_subtotal: groupSubtotal,
+        subtotal: groupSubtotal,
         shipping_method: selectedMethod,
         shipping_provider: shippingProvider,
         shipping_cost: groupShippingCost,
         marketplace_commission_rate: commissionRate,
+        commission_rate: commissionRate,
         marketplace_fee: marketplaceFee,
+        commission_amount: marketplaceFee,
         vendor_gross_amount: suborderGross,
         vendor_net_amount: suborderNet,
+        vendor_payout: suborderNet,
         discount_total: groupDiscount,
         // Collectibles Envíos financial tracking fields
         shipping_charged_to_customer: groupShippingCost,
@@ -2114,9 +2132,16 @@ function sanitizePayloadForLogging(data: any) {
       throw new Error(`SHIPPING_COST_MISMATCH: La cotización total de envío cambió o es inválida (recibido ${payload.expected_shipping_cost}, autorizado ${totalShippingCost}).`);
     }
 
-    const flexScheduleSnapshot = subordersList.some((s: any) => s.shipping_provider === 'soydelivery')
-      ? computeSoyDeliverySchedule(new Date(), flexScheduleOptions)
-      : null;
+    const flexScheduleSnapshot = lastFlexScheduleSnapshot || (
+      subordersList.some((s: any) => s.shipping_provider === 'soydelivery')
+        ? computeSoyDeliverySchedule(new Date(), {
+            cutoffTime: flexScheduleOptions.cutoffWeekday,
+            cutoffSaturday: flexScheduleOptions.cutoffSaturday,
+            operatingWeekdays: flexScheduleOptions.operatingWeekdays,
+            holidays: flexScheduleOptions.holidays,
+          })
+        : null
+    );
 
     const orderShippingAddress = {
       ...payload.shipping_address,
@@ -2352,18 +2377,31 @@ function sanitizePayloadForLogging(data: any) {
       });
     }
 
-    // Persist resolved carrier/routing metadata on order_suborders when RPC omits logistics v2 columns
+    // Persist resolved carrier/routing/financial metadata on order_suborders when RPC omits v2 columns
     if (orderResult?.order_id && subordersList.length > 0) {
       for (const sub of subordersList) {
         let q = supabase
           .from("order_suborders")
           .update({
+            subtotal: sub.product_subtotal,
+            shipping_cost: sub.shipping_cost,
+            commission_rate: sub.marketplace_commission_rate,
+            commission_amount: sub.marketplace_fee,
+            vendor_payout: sub.vendor_net_amount,
             shipping_provider: sub.shipping_provider,
             shipping_mode: sub.shipping_mode,
             pickup_type: sub.pickup_type,
             agency_id: sub.agency_id,
             agency_name: sub.agency_name,
             dispatch_address_id: sub.dispatch_address_id,
+            shipping_charged_to_customer: sub.shipping_charged_to_customer,
+            shipping_provider_cost: sub.shipping_provider_cost,
+            shipping_paid_by: sub.shipping_paid_by,
+            shipping_billing_mode: sub.shipping_billing_mode,
+            shipping_margin: sub.shipping_margin,
+            shipping_provider_invoice_status: sub.shipping_provider_invoice_status,
+            vendor_policy_snapshot: sub.vendor_policy_snapshot,
+            collectibles_reception_status: sub.shipping_mode === "collectibles_pickup" ? "awaiting_vendor_dispatch" : null,
             updated_at: new Date().toISOString(),
           })
           .eq("parent_order_id", orderResult.order_id);
