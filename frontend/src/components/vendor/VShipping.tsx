@@ -200,7 +200,7 @@ export default function VShipping() {
       ] = await Promise.all([
         supabase
           .from('vendors')
-          .select('store_name, logo_url, slug, contact_phone, pickup_address, shipping_settings')
+          .select('store_name, slug, shipping_settings')
           .eq('id', user.id)
           .single(),
         supabase
@@ -274,7 +274,7 @@ export default function VShipping() {
             dispatch_address: s.dac?.dispatch_address || defAddr?.address || '',
             city: s.dac?.city || defAddr?.city || '',
             department: s.dac?.department || defAddr?.department || 'Montevideo',
-            phone: s.dac?.phone || defAddr?.phone || vendorRes.data.contact_phone || '',
+            phone: s.dac?.phone || defAddr?.phone || '',
             hours: s.dac?.hours || '',
             preferred_agency: s.dac?.preferred_agency || '',
             allow_pickup_agency: dacBaseActive ? allowAgency : false,
@@ -351,7 +351,7 @@ export default function VShipping() {
       const resolvedDacOriginAddress = defaultAddress?.address || shippingData.dac.dispatch_address || '';
       const resolvedDacOriginCity = defaultAddress?.city || shippingData.dac.city || '';
       const resolvedDacOriginDept = defaultAddress?.department || shippingData.dac.department || 'Montevideo';
-      const resolvedDacOriginPhone = defaultAddress?.phone || shippingData.dac.phone || vendorObj?.contact_phone || '';
+      const resolvedDacOriginPhone = defaultAddress?.phone || shippingData.dac.phone || '';
 
       const finalShippingData = {
         ...shippingData,
@@ -377,7 +377,6 @@ export default function VShipping() {
         .from('vendors')
         .update({
           shipping_settings: finalShippingData,
-          ...(defaultAddress?.address ? { pickup_address: `${defaultAddress.address}, ${defaultAddress.city}` } : {}),
         })
         .eq('id', user.id);
 
