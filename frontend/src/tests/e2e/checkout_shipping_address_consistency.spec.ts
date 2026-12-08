@@ -197,11 +197,17 @@ test.describe('Checkout Shipping & Address Consistency (ENV-001..ENV-013)', () =
     await page.goto('/checkout');
     await fillStep1(page, 'guest@example.com');
 
+    // Without address, dynamic shipping shows guidance and hides incomplete delivery options
+    await expect(page.getByText('Completá tu dirección para consultar las opciones de envío disponibles.')).toBeVisible();
+    await page.getByRole('button', { name: /Ingresá tu dirección/i }).click();
+    await page.locator('input[placeholder*="18 de Julio"], input[placeholder*="Av."], input[placeholder*="Calle"]').first().fill('Av. Giannattasio 1234');
+    await page.locator('#shipping-department select').selectOption('Canelones');
+    await page.locator('#shipping-city select').selectOption('Ciudad de la Costa');
+
     // Switch to DAC agency
+    await expect(page.getByText('Retiro en agencia DAC')).toBeVisible({ timeout: 10000 });
     await page.getByText('Retiro en agencia DAC').click();
 
-    // Home address section should NOT be shown for agency pickup
-    await expect(page.getByText('2. Dirección de entrega')).toHaveCount(0);
     // Pending quote must NOT be displayed as GRATIS
     await expect(page.getByText('Por calcular').first()).toBeVisible();
 
@@ -222,9 +228,9 @@ test.describe('Checkout Shipping & Address Consistency (ENV-001..ENV-013)', () =
     await page.getByRole('button', { name: /Reintentar cálculo/i }).click();
     await expect(page.getByText('$210').first()).toBeVisible({ timeout: 10000 });
 
-    // Switch back to pickup -> hides CI & address again
+    // Switch back to pickup -> hides CI input
     await page.getByText('Retiro en local').first().click();
-    await expect(page.getByText('2. Dirección de entrega')).toHaveCount(0);
+    await expect(page.getByPlaceholder('Ej: 1.234.567-8')).toHaveCount(0);
   });
 
   test('QA-023: Mixed multivendor cart (pickup + vendor without pickup) shows address only once for delivery package', async ({ page }) => {

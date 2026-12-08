@@ -24,6 +24,25 @@ export function isValidShippingCost(cost: unknown): cost is number {
 }
 
 /**
+ * Checks whether the buyer's address has enough detail to evaluate home-delivery
+ * carrier coverage and tariffs dynamically (department, city/barrio, and street).
+ */
+export function isAddressCompleteForDelivery(form: {
+  country?: string | null;
+  department?: string | null;
+  city?: string | null;
+  barrio?: string | null;
+  street?: string | null;
+}): boolean {
+  if ((form.country || 'Uruguay') !== 'Uruguay') return false;
+  const dept = (form.department || '').trim();
+  const street = (form.street || '').trim();
+  if (!dept || !street) return false;
+  const loc = dept === 'Montevideo' ? (form.barrio || form.city || '').trim() : (form.city || '').trim();
+  return loc.length > 0;
+}
+
+/**
  * Resolves the initial default shipping method for a store group.
  * Domestic orders default to local pickup whenever the seller has pickup configured
  * with a valid address (ENV-001).

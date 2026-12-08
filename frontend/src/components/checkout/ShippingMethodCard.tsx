@@ -1,5 +1,5 @@
-import React from 'react';
-import { Store, Truck, Clock, Sparkles, AlertCircle, CheckCircle2 } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Store, Truck, Clock, Zap, Package, AlertCircle, CircleAlert } from 'lucide-react';
 
 export interface ShippingMethodCardProps {
   id: string;
@@ -12,7 +12,11 @@ export interface ShippingMethodCardProps {
   isDisabled?: boolean;
   disabledReason?: string;
   badge?: 'GRATIS' | 'RECOMENDADO' | 'MÁS RÁPIDO' | 'PROMO' | 'NO DISPONIBLE';
-  iconType?: 'pickup' | 'truck' | 'express' | 'dac' | 'manual';
+  iconType?: 'pickup' | 'truck' | 'express' | 'dac' | 'package' | 'manual';
+  statusText?: string;
+  tooltipTitle?: string;
+  tooltipLines?: string[];
+  tooltipAriaLabel?: string;
   onSelect: () => void;
 }
 
@@ -28,14 +32,49 @@ export const ShippingMethodCard: React.FC<ShippingMethodCardProps> = ({
   disabledReason,
   badge,
   iconType = 'truck',
+  statusText,
+  tooltipTitle,
+  tooltipLines,
+  tooltipAriaLabel,
   onSelect,
 }) => {
+  const [tooltipHovered, setTooltipHovered] = useState(false);
+  const [tooltipPinned, setTooltipPinned] = useState(false);
+  const tooltipOpen = tooltipHovered || tooltipPinned;
+  const tooltipWrapperRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!tooltipOpen) return;
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
+      if (tooltipWrapperRef.current && !tooltipWrapperRef.current.contains(e.target as Node)) {
+        setTooltipPinned(false);
+        setTooltipHovered(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setTooltipPinned(false);
+        setTooltipHovered(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [tooltipOpen]);
+
   const getIcon = () => {
     switch (iconType) {
       case 'pickup':
         return <Store className="w-5 h-5" />;
       case 'express':
-        return <Sparkles className="w-5 h-5" />;
+        return <Zap className="w-5 h-5" />;
+      case 'package':
+        return <Package className="w-5 h-5" />;
       case 'dac':
         return <Truck className="w-5 h-5" />;
       default:
@@ -95,6 +134,56 @@ export const ShippingMethodCard: React.FC<ShippingMethodCardProps> = ({
         <div className="flex-grow min-w-0 pr-2">
           <div className="flex flex-wrap items-center gap-2 mb-1">
             <h4 className="font-semibold text-sm md:text-base text-white tracking-tight">{name}</h4>
+
+            {tooltipLines && tooltipLines.length > 0 && (
+              <div
+                ref={tooltipWrapperRef}
+                className="relative inline-flex items-center"
+                onMouseEnter={() => setTooltipHovered(true)}
+                onMouseLeave={() => setTooltipHovered(false)}
+              >
+                <button
+                  type="button"
+                  aria-label={tooltipAriaLabel || 'Información de horarios'}
+                  aria-expanded={tooltipOpen}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setTooltipPinned((prev) => !prev);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setTooltipPinned((prev) => !prev);
+                    } else if (e.key === 'Escape') {
+                      e.stopPropagation();
+                      setTooltipPinned(false);
+                      setTooltipHovered(false);
+                    }
+                  }}
+                  className="inline-flex items-center justify-center rounded-full text-neutral-400 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#f00856] transition-colors p-0.5"
+                >
+                  <CircleAlert className="w-4 h-4" />
+                </button>
+                {tooltipOpen && (
+                  <div
+                    role="tooltip"
+                    onClick={(e) => e.stopPropagation()}
+                    className="absolute left-1/2 -translate-x-1/2 top-full mt-2 z-50 w-72 max-w-[calc(100vw-3rem)] rounded-xl bg-neutral-950 border border-neutral-700 p-3.5 shadow-2xl text-left"
+                  >
+                    {tooltipTitle && (
+                      <p className="text-xs font-bold text-white mb-1.5">{tooltipTitle}</p>
+                    )}
+                    <div className="space-y-1 text-[11px] text-neutral-300 leading-relaxed">
+                      {tooltipLines.map((line, idx) => (
+                        <p key={idx}>{line}</p>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
             
             {/* Badges */}
             {id === 'international_courier_direct' ? (
@@ -147,7 +236,7 @@ export const ShippingMethodCard: React.FC<ShippingMethodCardProps> = ({
               <span className="text-[9px] text-slate-400 font-medium">En Collectibles</span>
             </div>
           ) : validCost === undefined ? (
-            <span className="text-xs text-neutral-400">Por calcular</span>
+            <span className="text-xs text-neutral-400">{statusText || 'Por calcular'}</span>
           ) : isActuallyFree ? (
             <div className="flex flex-col items-end">
               <span className="text-sm md:text-base font-extrabold text-emerald-400">GRATIS</span>

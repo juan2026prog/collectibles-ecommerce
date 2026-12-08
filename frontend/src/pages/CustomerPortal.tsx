@@ -2612,11 +2612,11 @@ export default function CustomerPortal() {
                           </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-400 text-[11px]">
-                          <span>Método: <b>{sub.shipping_method || 'Envío estándar'}</b></span>
-                          {sub.shipping_provider && <span>Transportista: <b>{sub.shipping_provider}</b></span>}
+                          <span>Método: <b>{sub.shipping_method === 'soydelivery' || sub.shipping_method === 'delivery' ? 'Envío rápido a domicilio — Flex' : (sub.shipping_method || 'Envío estándar')}</b></span>
+                          {sub.shipping_provider && <span>Transportista: <b>{String(sub.shipping_provider).toLowerCase() === 'soydelivery' ? 'Flex' : sub.shipping_provider}</b></span>}
                           {trackingId && (
                             <span>
-                              {String(sub.shipping_provider || '').toLowerCase() === 'soydelivery' ? 'Pedido_id' : 'Guía'}:{' '}
+                              {String(sub.shipping_provider || '').toLowerCase() === 'soydelivery' ? 'Seguimiento' : 'Guía'}:{' '}
                               <b className="text-blue-400 font-mono">{trackingId}</b>
                             </span>
                           )}

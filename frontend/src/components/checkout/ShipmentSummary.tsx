@@ -88,7 +88,7 @@ export const ShipmentSummary: React.FC<ShipmentSummaryProps> = ({
             else if (isPickup) methodLabel = 'Retiro en local';
             else if (method === 'dac_home') methodLabel = 'DAC a domicilio';
             else if (method === 'dac_agency') methodLabel = 'Retiro en agencia DAC';
-            else if (method === 'soydelivery') methodLabel = 'Soy Delivery / Flex';
+            else if (method === 'soydelivery') methodLabel = 'Envío rápido a domicilio — Flex';
 
             const isIntlDirect = key === 'international' || method === 'international_courier_direct';
 
