@@ -228,19 +228,59 @@ export function parseFlexOperatingWeekdays(raw?: string | null): number[] {
  * SD-007: Logistics scheduling in America/Montevideo timezone.
  * Aligns buyer delivery promise with the actual Fecha_entrega requested from SoyDelivery.
  */
+export function normalizeDispatchWeekdays(days?: (string | number)[] | null): number[] | null {
+  if (!Array.isArray(days) || days.length === 0) return null;
+  const map: Record<string, number> = {
+    domingo: 0, sun: 0, sunday: 0,
+    lunes: 1, mon: 1, monday: 1,
+    martes: 2, tue: 2, tuesday: 2,
+    miercoles: 3, miércoles: 3, wed: 3, wednesday: 3,
+    jueves: 4, thu: 4, thursday: 4,
+    viernes: 5, fri: 5, friday: 5,
+    sabado: 6, sábado: 6, sat: 6, saturday: 6,
+  };
+  const resolved = days
+    .map((d) => {
+      if (typeof d === "number" && Number.isInteger(d) && d >= 0 && d <= 6) return d;
+      const key = String(d).trim().toLowerCase();
+      if (/^[0-6]$/.test(key)) return Number(key);
+      return map[key] ?? -1;
+    })
+    .filter((n) => n >= 0 && n <= 6);
+  return resolved.length > 0 ? Array.from(new Set(resolved)) : null;
+}
+
+function minCutoffStr(a: string, b?: string | null): string {
+  if (!b || !/^\d{1,2}:\d{2}$/.test(b.trim())) return a;
+  const [ah, am] = a.split(":").map(Number);
+  const [bh, bm] = b.trim().split(":").map(Number);
+  const aMin = (ah || 0) * 60 + (am || 0);
+  const bMin = (bh || 0) * 60 + (bm || 0);
+  return bMin < aMin ? `${String(bh).padStart(2, "0")}:${String(bm).padStart(2, "0")}` : a;
+}
+
 export function computeSoyDeliverySchedule(options: {
   now?: Date;
   cutoffTime?: string; // HH:mm Mon-Fri, default 15:00
   cutoffSaturday?: string; // HH:mm Sat, default 13:00
   operatingWeekdays?: number[]; // 0=Sun..6=Sat, default [1,2,3,4,5,6]
   holidays?: string[]; // YYYY-MM-DD
+  vendorCutoffTime?: string | null;
+  vendorDispatchDays?: (string | number)[] | null;
+  vendorPreparationDays?: number | null;
 } = {}): SoyDeliveryScheduleResult {
   const now = options.now ?? new Date();
-  const cutoffWeekday = options.cutoffTime || "15:00";
-  const cutoffSaturday = options.cutoffSaturday || "13:00";
-  const operatingWeekdays = options.operatingWeekdays && options.operatingWeekdays.length > 0
+  const cutoffWeekday = minCutoffStr(options.cutoffTime || "15:00", options.vendorCutoffTime);
+  const cutoffSaturday = minCutoffStr(options.cutoffSaturday || "13:00", options.vendorCutoffTime);
+  const baseWeekdays = options.operatingWeekdays && options.operatingWeekdays.length > 0
     ? options.operatingWeekdays
     : [1, 2, 3, 4, 5, 6]; // Mon-Sat by default (Mon-Fri 15:00, Sat 13:00)
+  const vendorDays = normalizeDispatchWeekdays(options.vendorDispatchDays);
+  const operatingWeekdays = vendorDays
+    ? baseWeekdays.filter((d) => vendorDays.includes(d))
+    : baseWeekdays;
+  const effectiveWeekdays = operatingWeekdays.length > 0 ? operatingWeekdays : baseWeekdays;
+  const prepDays = Math.max(0, Number(options.vendorPreparationDays || 0));
   const holidays = new Set(options.holidays || []);
 
   const formatter = new Intl.DateTimeFormat("en-US", {
@@ -273,22 +313,27 @@ export function computeSoyDeliverySchedule(options: {
   const cutM = parseInt(cutMStr || "0", 10);
   const cutoffPassed = hour > cutH || (hour === cutH && minute >= cutM);
 
-  const isTodayOperating = operatingWeekdays.includes(todayWeekday);
+  const isTodayOperating = effectiveWeekdays.includes(todayWeekday);
   const isTodayHoliday = holidays.has(todayIso);
-  const canDeliverToday = isTodayOperating && !isTodayHoliday && !cutoffPassed;
+  const canDeliverToday = prepDays === 0 && isTodayOperating && !isTodayHoliday && !cutoffPassed;
 
   let offset = canDeliverToday ? 0 : 1;
+  let remainingPrep = prepDays;
   let targetIso = todayIso;
   let targetWeekday = todayWeekday;
 
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 45; i++) {
     const candidate = new Date(Date.UTC(year, monthIdx, day + offset, 12, 0, 0));
     const cIso = `${candidate.getUTCFullYear()}-${String(candidate.getUTCMonth() + 1).padStart(2, "0")}-${String(candidate.getUTCDate()).padStart(2, "0")}`;
     const cDay = candidate.getUTCDay();
-    if (operatingWeekdays.includes(cDay) && !holidays.has(cIso)) {
-      targetIso = cIso;
-      targetWeekday = cDay;
-      break;
+    if (effectiveWeekdays.includes(cDay) && !holidays.has(cIso)) {
+      if (remainingPrep > 0) {
+        remainingPrep--;
+      } else {
+        targetIso = cIso;
+        targetWeekday = cDay;
+        break;
+      }
     }
     offset++;
   }
@@ -331,9 +376,10 @@ export function computeSoyDeliverySchedule(options: {
 export async function resolveSoyDeliveryCredentials(
   supabaseClient: any,
   vendorId: string | null | undefined,
-  serviceRoleKey: string
+  serviceRoleKey: string,
+  options?: { allowCollectiblesManaged?: boolean }
 ): Promise<CredentialResolutionResult> {
-  // Modalidad B: External Vendor (Strict BYOC)
+  // Modalidad B: External Vendor (BYOC or Collectibles-managed if explicitly authorized)
   if (vendorId) {
     const { data: vConn, error: connErr } = await supabaseClient
       .from("vendor_shipping_connections")
@@ -352,7 +398,7 @@ export async function resolveSoyDeliveryCredentials(
     }
 
     if (vConn) {
-      if (!vConn.enabled || vConn.connection_status !== "connected") {
+      if ((!vConn.enabled || vConn.connection_status !== "connected") && !options?.allowCollectiblesManaged) {
         return {
           ok: false,
           mode: "byoc",
@@ -360,7 +406,7 @@ export async function resolveSoyDeliveryCredentials(
           error: `Conexión SoyDelivery del vendedor inactiva o suspendida (estado: ${vConn.connection_status}).`,
         };
       }
-      if (!vConn.credentials_encrypted) {
+      if (!vConn.credentials_encrypted && !options?.allowCollectiblesManaged) {
         return {
           ok: false,
           mode: "byoc",
@@ -369,56 +415,64 @@ export async function resolveSoyDeliveryCredentials(
         };
       }
 
-      try {
-        const secret = Deno.env.get("SHIPPING_ENCRYPTION_KEY") || serviceRoleKey.substring(0, 32);
-        const decryptedJson = await decryptData(vConn.credentials_encrypted, secret);
-        const parsed = JSON.parse(decryptedJson);
+      if (vConn.enabled && vConn.connection_status === "connected" && vConn.credentials_encrypted) {
+        try {
+          const secret = Deno.env.get("SHIPPING_ENCRYPTION_KEY") || serviceRoleKey.substring(0, 32);
+          const decryptedJson = await decryptData(vConn.credentials_encrypted, secret);
+          const parsed = JSON.parse(decryptedJson);
 
-        const apiKey = String(parsed.apiKey || "").trim();
-        const apiId = String(parsed.clientId || parsed.negocioId || parsed.apiId || "").trim();
-        const negocioId = String(parsed.negocioId || parsed.clientId || apiId).trim();
-        const negocioClave = String(parsed.secret || parsed.negocioClave || "").trim();
+          const apiKey = String(parsed.apiKey || "").trim();
+          const apiId = String(parsed.clientId || parsed.negocioId || parsed.apiId || "").trim();
+          const negocioId = String(parsed.negocioId || parsed.clientId || apiId).trim();
+          const negocioClave = String(parsed.secret || parsed.negocioClave || "").trim();
 
-        if (!apiKey || !apiId || !negocioClave) {
-          return {
-            ok: false,
-            mode: "byoc",
-            status: "incomplete",
-            error: "Credenciales BYOC de SoyDelivery incompletas (requiere ApiId, ApiKey y NegocioClave).",
-          };
+          if (!apiKey || !apiId || !negocioClave) {
+            if (!options?.allowCollectiblesManaged) {
+              return {
+                ok: false,
+                mode: "byoc",
+                status: "incomplete",
+                error: "Credenciales BYOC de SoyDelivery incompletas (requiere ApiId, ApiKey y NegocioClave).",
+              };
+            }
+          } else {
+            const isSandbox = vConn.environment === "uat" || vConn.environment === "testing";
+            return {
+              ok: true,
+              mode: "byoc",
+              status: "active",
+              credentials: {
+                apiKey,
+                apiId,
+                negocioId,
+                negocioClave,
+                isSandbox,
+                environment: isSandbox ? "uat" : "production",
+                mode: "byoc",
+              },
+            };
+          }
+        } catch (err: any) {
+          if (!options?.allowCollectiblesManaged) {
+            return {
+              ok: false,
+              mode: "byoc",
+              status: "invalid",
+              error: `Error al descifrar credenciales BYOC de SoyDelivery: ${err.message}`,
+            };
+          }
         }
-
-        const isSandbox = vConn.environment === "uat" || vConn.environment === "testing";
-        return {
-          ok: true,
-          mode: "byoc",
-          status: "active",
-          credentials: {
-            apiKey,
-            apiId,
-            negocioId,
-            negocioClave,
-            isSandbox,
-            environment: isSandbox ? "uat" : "production",
-            mode: "byoc",
-          },
-        };
-      } catch (err: any) {
-        return {
-          ok: false,
-          mode: "byoc",
-          status: "invalid",
-          error: `Error al descifrar credenciales BYOC de SoyDelivery: ${err.message}`,
-        };
       }
     }
 
-    return {
-      ok: false,
-      mode: "byoc",
-      status: "missing",
-      error: "El vendedor no tiene configurada una cuenta propia (BYOC) de SoyDelivery.",
-    };
+    if (!options?.allowCollectiblesManaged) {
+      return {
+        ok: false,
+        mode: "byoc",
+        status: "missing",
+        error: "El vendedor no tiene configurada una cuenta propia (BYOC) de SoyDelivery.",
+      };
+    }
   }
 
   // Modalidad A: Collectibles Platform Account

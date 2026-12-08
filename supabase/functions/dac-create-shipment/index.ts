@@ -179,12 +179,46 @@ serve(async (req) => {
         const senderPhone = s.dac?.phone || vendor.contact_phone || "N/A";
         const senderAddress = s.dac?.dispatch_address || vendor.pickup_address || "N/A";
         observationsOverride = `REMITENTE: ${senderName} (Tel: ${senderPhone}, Despacha: ${senderAddress}). ${observationsOverride}`.trim();
-        
+        if (dacCreds) {
+          dacCreds.remitente = senderName;
+          dacCreds.telefonoRemitente = senderPhone !== "N/A" ? senderPhone : "";
+        }
+
+        // Enforce vendor DAC sub-mode permissions (backwards-compatible: undefined !== false)
+        const requestedMode = (suborderData?.shipping_mode || resolvedShippingAddress?.dac_delivery_mode || 'home').toLowerCase();
+        const isCollectiblesTransfer = suborderData?.shipping_method === 'collectibles_pickup' || suborderData?.pickup_type === 'collectibles';
+        if (!isCollectiblesTransfer) {
+          if (s.dac?.active !== true) {
+            throw new Error(`DAC no está habilitado por el vendedor ${senderName}.`);
+          }
+          if (requestedMode === 'agency' && s.dac?.allow_pickup_agency === false) {
+            throw new Error(`Retiro en agencia DAC no está habilitado por el vendedor ${senderName}.`);
+          }
+          if (requestedMode !== 'agency' && s.dac?.allow_home_delivery === false) {
+            throw new Error(`DAC a domicilio no está habilitado por el vendedor ${senderName}.`);
+          }
+        }
         // Override preferred agency/office code if present
         if (s.dac?.preferred_agency && dacCreds) {
           dacCreds.kOficinaOrigen = String(s.dac.preferred_agency);
         }
       }
+    }
+
+    // Prevent buyer from paying shipping twice on delivery (Section 4):
+    // When buyer already paid shipping (or vendor absorbs it), never use K_Tipo_Guia=4 (Flete destino).
+    const buyerAlreadyPaidOrFree = true;
+    const effectivePaidBy = (isSuborder && suborderData?.shipping_paid_by)
+      ? suborderData.shipping_paid_by
+      : (resolvedVendorId ? 'vendor' : 'collectibles');
+    if (dacCreds && buyerAlreadyPaidOrFree) {
+      const configuredType = Number(dacCreds.settings?.k_tipo_guia_prepaid ?? dacCreds.settings?.k_tipo_guia);
+      dacCreds.settings = {
+        ...(dacCreds.settings || {}),
+        k_tipo_guia: configuredType === 2 ? 2 : 1, // 1 = Flete pagado, 2 = Cta.Cte. Remitente (never 4 = Flete destino)
+      };
+      dacCreds.buyerAlreadyPaidShipping = true;
+      dacCreds.effectivePaidBy = effectivePaidBy;
     }
 
     const adapter = new DACAdapter();

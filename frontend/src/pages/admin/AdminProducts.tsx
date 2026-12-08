@@ -19,6 +19,7 @@ import { BackofficePageHeader, BackofficeSearch, BackofficeActionMenu, Backoffic
 import { type CardDetails, buildCategoryTreeOptions, isSportsCardCategory, isTCGCategory } from '../../config/tcgConfig';
 import { validateProductForPublication, type PublicationValidationError } from '../../lib/productPublicationValidator';
 import { mapDatabaseErrorToUserMessage } from '../../lib/databaseErrorMapper';
+import { classifyProductLogisticsHealth, buildLogisticsHealthCsv } from '../../lib/logisticsHealth';
 import {
   sanitizeMbePackagingType,
   isValidMbePackagingType,
@@ -177,6 +178,9 @@ export default function AdminProducts() {
   const [filterArgentina, setFilterArgentina] = useState<string>(''); // '', 'auto', 'quote'
   const [filterImageStatus, setFilterImageStatus] = useState<string>(''); // '', 'valid', 'missing', 'broken', 'placeholder', 'merchant_ready', 'not_merchant_ready'
   const [filterCommercialStatus, setFilterCommercialStatus] = useState<string>(''); // '', 'published', 'draft', 'inactive'
+  const [filterLogisticsHealth, setFilterLogisticsHealth] = useState<string>(''); // '', 'missing_weight', 'invalid_weight', 'no_delivery'
+  const [showWeightColumn, setShowWeightColumn] = useState<boolean>(true);
+  const [logisticsAuditRows, setLogisticsAuditRows] = useState<any[]>([]);
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
 
   const [bulkMbeModalOpen, setBulkMbeModalOpen] = useState(false);
@@ -259,10 +263,10 @@ export default function AdminProducts() {
       let query = supabase
         .from('products')
         .select(`
-          id, title, slug, description, short_description, base_price, compare_at_price, status, is_active, badge, is_featured, vendor_id, metadata, created_at,
+          id, title, slug, description, short_description, base_price, compare_at_price, status, is_active, badge, is_featured, vendor_id, weight_kg, dimensions, metadata, created_at,
           category:categories(id, name),
           brand:brands!products_brand_id_fkey(id, name),
-          vendor:vendors(id, store_name),
+          vendor:vendors(id, store_name, shipping_settings),
           images:product_images(id, url, is_primary, sort_order),
           variants:product_variants(id, sku, inventory_count)
         `, { count: 'exact' });
@@ -303,6 +307,16 @@ export default function AdminProducts() {
       } else {
         setTotalProductsCount(count || 0);
         setProducts((data as any[]) || []);
+      }
+
+      // Refresh catalog-wide logistics health summary (read-only)
+      const { data: auditData } = await supabase
+        .from('products')
+        .select('id, title, status, is_active, vendor_id, weight_kg, metadata, category:categories(id, name), vendor:vendors(id, store_name, shipping_settings), variants:product_variants(sku)')
+        .neq('status', 'draft')
+        .range(0, 1999);
+      if (auditData && currentReqId === lastRequestId.current) {
+        setLogisticsAuditRows(auditData);
       }
     } catch (err: any) {
       if (currentReqId === lastRequestId.current) {
@@ -1333,9 +1347,56 @@ export default function AdminProducts() {
         if (filterImageStatus === 'manual_action_required' && (evalRes.status === 'VALID')) return false;
       }
 
+      // Logistics health filter
+      if (filterLogisticsHealth) {
+        const health = classifyProductLogisticsHealth(p, p.vendor?.shipping_settings);
+        if (filterLogisticsHealth === 'missing_weight' && health.weightStatus !== 'missing') return false;
+        if (filterLogisticsHealth === 'invalid_weight' && health.weightStatus !== 'invalid') return false;
+        if (filterLogisticsHealth === 'no_delivery' && !health.noDeliveryMethods) return false;
+      }
+
       return true;
     });
-  }, [products, filterMbe, filterArgentina, filterCommercialStatus, filterImageStatus]);
+  }, [products, filterMbe, filterArgentina, filterCommercialStatus, filterImageStatus, filterLogisticsHealth]);
+
+  const logisticsHealthSummary = useMemo(() => {
+    const affected: any[] = [];
+    let missingWeight = 0;
+    let invalidWeight = 0;
+    let noDelivery = 0;
+    for (const p of logisticsAuditRows) {
+      if (p.is_active === false) continue;
+      const health = classifyProductLogisticsHealth(p, p.vendor?.shipping_settings);
+      if (health.weightStatus === 'missing') missingWeight++;
+      if (health.weightStatus === 'invalid') invalidWeight++;
+      if (health.noDeliveryMethods) noDelivery++;
+      if (health.hasIssue) {
+        affected.push({
+          id: p.id,
+          sku: p.variants?.[0]?.sku || '',
+          title: p.title,
+          vendorName: p.vendor?.store_name || 'Collectibles',
+          categoryName: p.category?.name || '-',
+          status: p.status,
+          weight_kg: p.weight_kg,
+          reason: health.reason,
+          affectedMethods: health.affectedMethods,
+        });
+      }
+    }
+    return { missingWeight, invalidWeight, noDelivery, totalAffected: affected.length, affected };
+  }, [logisticsAuditRows]);
+
+  const handleExportAffectedLogisticsCsv = () => {
+    const csv = buildLogisticsHealthCsv(logisticsHealthSummary.affected);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `productos_salud_logistica_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const unclassifiedMbeCount = useMemo(() => {
     return products.filter((p: any) => !sanitizeMbePackagingType(p.metadata?.packaging_type || p.metadata?.mbe_service_type)).length;
@@ -1474,9 +1535,50 @@ export default function AdminProducts() {
                     <option value="mbe_caja">MBE Caja</option>
                     <option value="unclassified">Sin definir</option>
                   </select>
+                  <select className="border-gray-200 border rounded-lg px-2 py-1.5 text-xs outline-none bg-white font-bold text-slate-700" value={filterLogisticsHealth} onChange={e => { setFilterLogisticsHealth(e.target.value); setCurrentPage(1); }}>
+                    <option value="">Logística: Todos</option>
+                    <option value="missing_weight">Sin peso (DAC bloqueado)</option>
+                    <option value="invalid_weight">Peso inválido (≤ 0)</option>
+                    <option value="no_delivery">Sin métodos de entrega</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setShowWeightColumn(prev => !prev)}
+                    className={`border rounded-lg px-2.5 py-1.5 text-xs font-bold transition-colors ${showWeightColumn ? 'bg-blue-50 border-blue-200 text-blue-700' : 'bg-white border-gray-200 text-gray-600'}`}
+                  >
+                    {showWeightColumn ? 'Ocultar Peso' : 'Mostrar Peso'}
+                  </button>
                </div>
             </div>
          </div>
+
+         {logisticsHealthSummary.totalAffected > 0 && (
+           <div className="bg-amber-50/90 border-b border-amber-200 px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+             <div className="flex items-center gap-2.5 text-xs text-amber-950">
+               <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+               <span>
+                 <strong>Salud logística del catálogo:</strong> {logisticsHealthSummary.totalAffected} producto(s) activo(s) con datos incompletos
+                 ({logisticsHealthSummary.missingWeight} sin peso, {logisticsHealthSummary.invalidWeight} peso inválido, {logisticsHealthSummary.noDelivery} sin métodos de entrega).
+               </span>
+             </div>
+             <div className="flex items-center gap-2">
+               <button
+                 type="button"
+                 onClick={() => { setFilterLogisticsHealth('missing_weight'); setCurrentPage(1); }}
+                 className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-amber-900 text-xs font-bold hover:bg-amber-100"
+               >
+                 Ver sin peso
+               </button>
+               <button
+                 type="button"
+                 onClick={handleExportAffectedLogisticsCsv}
+                 className="px-2.5 py-1 rounded-lg bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 flex items-center gap-1"
+               >
+                 <Download className="w-3.5 h-3.5" /> Exportar CSV afectados
+               </button>
+             </div>
+           </div>
+         )}
 
          {selectedProducts.length > 0 && (
             <div className="bg-blue-50 border-b border-blue-100 p-3 px-6 flex items-center justify-between animate-fade-in">
@@ -1611,6 +1713,9 @@ export default function AdminProducts() {
                    <th className="px-6 py-4 cursor-pointer hover:bg-gray-100 transition-colors" onClick={() => toggleSort('stock')}>
                      Stock {sortField === 'stock' ? (sortOrder === 'asc' ? '↑' : '↓') : ''}
                    </th>
+                   {showWeightColumn && (
+                     <th className="px-4 py-4">Peso logístico</th>
+                   )}
                    <th className="px-4 py-4">MBE</th>
                    <th className="px-4 py-4">Argentina</th>
                    <th className="px-4 py-4">Estado Imagen</th>
@@ -1730,6 +1835,32 @@ export default function AdminProducts() {
                          </span>
                       )}
                    </td>
+                   {showWeightColumn && (
+                     <td className="px-4 py-4 whitespace-nowrap" onClick={(e) => { e.stopPropagation(); openEdit(p); }}>
+                       {(() => {
+                         const lh = classifyProductLogisticsHealth(p, p.vendor?.shipping_settings);
+                         if (lh.weightStatus === 'missing') {
+                           return (
+                             <button type="button" className="px-2 py-0.5 rounded text-[10px] font-bold text-amber-800 bg-amber-100 border border-amber-200 hover:bg-amber-200" title="Completar peso logístico del paquete">
+                               {lh.noDeliveryMethods ? 'Sin peso · Sin envío' : 'Sin peso'}
+                             </button>
+                           );
+                         }
+                         if (lh.weightStatus === 'invalid') {
+                           return (
+                             <button type="button" className="px-2 py-0.5 rounded text-[10px] font-bold text-red-800 bg-red-100 border border-red-200 hover:bg-red-200" title={lh.reason}>
+                               Peso inválido
+                             </button>
+                           );
+                         }
+                         return (
+                           <span className="text-xs font-bold text-slate-700" title="Peso logístico del paquete preparado">
+                             {Number(p.weight_kg).toFixed(2)} kg
+                           </span>
+                         );
+                       })()}
+                     </td>
+                   )}
                    <td className="px-4 py-4 whitespace-nowrap">
                      {(() => {
                        const pkg = sanitizeMbePackagingType(p.metadata?.packaging_type || p.metadata?.mbe_service_type);
@@ -2031,6 +2162,27 @@ export default function AdminProducts() {
                     {/* Sidebar Widgets (Right) */}
                     <div className="lg:col-span-1 space-y-6">
                        
+                       {/* WIDGET: LOGÍSTICA Y PESO DEL PAQUETE */}
+                       <SidebarWidget title="Logística y Peso del Paquete">
+                          <div className="space-y-2">
+                             <label className="text-[10px] font-black text-gray-500 uppercase tracking-widest block">
+                               Peso logístico del paquete preparado (kg)
+                             </label>
+                             <input
+                               type="number"
+                               step="0.01"
+                               min="0.01"
+                               placeholder="Ej: 0.45"
+                               value={form.weight_kg}
+                               onChange={e => setForm({ ...form, weight_kg: e.target.value })}
+                               className="w-full border-gray-200 border rounded p-2 text-xs font-bold bg-white outline-none focus:border-blue-500"
+                             />
+                             <p className="text-[10px] text-gray-500 leading-relaxed">
+                               Corresponde al paquete listo para despacho (caja/sobre + protección), distinto al peso neto de fábrica. Requerido para cotizar DAC con precisión.
+                             </p>
+                          </div>
+                       </SidebarWidget>
+
                        {/* WIDGET: VENDEDOR / PROPIEDAD */}
                        <SidebarWidget title="Vendedor / Propiedad">
                           <div className="space-y-2">
@@ -2416,6 +2568,15 @@ export default function AdminProducts() {
                 </select>
               </div>
               <div>
+                <label className="block text-xs font-bold text-gray-700 uppercase mb-1">Salud Logística</label>
+                <select className="w-full border border-gray-200 rounded-xl p-2.5 text-sm bg-white font-bold" value={filterLogisticsHealth} onChange={e => setFilterLogisticsHealth(e.target.value)}>
+                  <option value="">Logística: Todos</option>
+                  <option value="missing_weight">Sin peso (DAC bloqueado)</option>
+                  <option value="invalid_weight">Peso inválido (≤ 0)</option>
+                  <option value="no_delivery">Sin métodos de entrega</option>
+                </select>
+              </div>
+              <div>
                 <label className="block text-xs font-bold text-gray-700 uppercase mb-1">Estado Argentina</label>
                 <select className="w-full border border-gray-200 rounded-xl p-2.5 text-sm bg-white font-bold" value={filterArgentina} onChange={e => setFilterArgentina(e.target.value)}>
                   <option value="">Estado AR: Todos</option>
@@ -2432,6 +2593,7 @@ export default function AdminProducts() {
                   setFilterBrand('');
                   setFilterVendor('all');
                   setFilterMbe('');
+                  setFilterLogisticsHealth('');
                   setFilterArgentina('');
                   setFilterDrawerOpen(false);
                 }}

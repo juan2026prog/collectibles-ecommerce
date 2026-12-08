@@ -5,6 +5,46 @@ export interface FlexScheduleInput {
   operatingWeekdays?: number[]; // 0=Sun..6=Sat, default [1,2,3,4,5,6]
   holidays?: string[]; // 'YYYY-MM-DD'
   hasHolidayCalendar?: boolean;
+  vendorCutoffTime?: string | null;
+  vendorDispatchDays?: (string | number)[] | null;
+  vendorPreparationDays?: number | null;
+}
+
+export function normalizeVendorDispatchWeekdays(days?: (string | number)[] | null): number[] | null {
+  if (!Array.isArray(days) || days.length === 0) return null;
+  const map: Record<string, number> = {
+    domingo: 0, sun: 0, sunday: 0,
+    lunes: 1, mon: 1, monday: 1,
+    martes: 2, tue: 2, tuesday: 2,
+    miercoles: 3, miércoles: 3, wed: 3, wednesday: 3,
+    jueves: 4, thu: 4, thursday: 4,
+    viernes: 5, fri: 5, friday: 5,
+    sabado: 6, sábado: 6, sat: 6, saturday: 6,
+  };
+  const resolved = days
+    .map((d) => {
+      if (typeof d === 'number' && Number.isInteger(d) && d >= 0 && d <= 6) return d;
+      const key = String(d).trim().toLowerCase();
+      if (/^[0-6]$/.test(key)) return Number(key);
+      return map[key] ?? -1;
+    })
+    .filter((n) => n >= 0 && n <= 6);
+  return resolved.length > 0 ? Array.from(new Set(resolved)) : null;
+}
+
+function minCutoffFormatted(opCutoff: { hour: number; minute: number; formatted: string }, vendorCutoff?: string | null) {
+  if (!vendorCutoff || !/^\d{1,2}:\d{2}$/.test(vendorCutoff.trim())) return opCutoff;
+  const [vh, vm] = vendorCutoff.trim().split(':').map(Number);
+  const vMin = (vh || 0) * 60 + (vm || 0);
+  const opMin = opCutoff.hour * 60 + opCutoff.minute;
+  if (vMin < opMin) {
+    return {
+      hour: vh,
+      minute: vm,
+      formatted: `${String(vh).padStart(2, '0')}:${String(vm).padStart(2, '0')}`,
+    };
+  }
+  return opCutoff;
 }
 
 export interface FlexScheduleResult {
@@ -116,12 +156,18 @@ export function computeFlexScheduleFromSettings(
  */
 export function computeFlexSchedule(input: FlexScheduleInput = {}): FlexScheduleResult {
   const now = input.now ?? new Date();
-  const weekdayCut = parseCutoffTime(input.cutoffWeekday, '15:00');
-  const saturdayCut = parseCutoffTime(input.cutoffSaturday, '13:00');
-  const operatingWeekdays =
+  const weekdayCut = minCutoffFormatted(parseCutoffTime(input.cutoffWeekday, '15:00'), input.vendorCutoffTime);
+  const saturdayCut = minCutoffFormatted(parseCutoffTime(input.cutoffSaturday, '13:00'), input.vendorCutoffTime);
+  const baseWeekdays =
     input.operatingWeekdays && input.operatingWeekdays.length > 0
       ? input.operatingWeekdays
       : [1, 2, 3, 4, 5, 6];
+  const vendorDays = normalizeVendorDispatchWeekdays(input.vendorDispatchDays);
+  const filteredWeekdays = vendorDays
+    ? baseWeekdays.filter((d) => vendorDays.includes(d))
+    : baseWeekdays;
+  const operatingWeekdays = filteredWeekdays.length > 0 ? filteredWeekdays : baseWeekdays;
+  const prepDays = Math.max(0, Number(input.vendorPreparationDays || 0));
   const holidays = new Set(input.holidays || []);
   const hasHolidayCalendar = !!input.hasHolidayCalendar || holidays.size > 0;
 
@@ -155,20 +201,25 @@ export function computeFlexSchedule(input: FlexScheduleInput = {}): FlexSchedule
 
   const isOperatingToday = operatingWeekdays.includes(todayWeekday);
   const isTodayHoliday = holidays.has(todayIso);
-  const canDeliverToday = isOperatingToday && !isTodayHoliday && !cutoffPassed;
+  const canDeliverToday = prepDays === 0 && isOperatingToday && !isTodayHoliday && !cutoffPassed;
 
   let offset = canDeliverToday ? 0 : 1;
+  let remainingPrep = prepDays;
   let targetIso = todayIso;
   let targetWeekday = todayWeekday;
 
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 45; i++) {
     const candidate = new Date(Date.UTC(year, monthIdx, day + offset, 12, 0, 0));
     const cIso = `${candidate.getUTCFullYear()}-${String(candidate.getUTCMonth() + 1).padStart(2, '0')}-${String(candidate.getUTCDate()).padStart(2, '0')}`;
     const cDay = candidate.getUTCDay();
     if (operatingWeekdays.includes(cDay) && !holidays.has(cIso)) {
-      targetIso = cIso;
-      targetWeekday = cDay;
-      break;
+      if (remainingPrep > 0) {
+        remainingPrep--;
+      } else {
+        targetIso = cIso;
+        targetWeekday = cDay;
+        break;
+      }
     }
     offset++;
   }

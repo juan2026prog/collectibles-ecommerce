@@ -202,7 +202,18 @@ serve(async (req) => {
           }
         } 
         else if (providerCode === "soydelivery") {
-          const sdRes = await resolveSoyDeliveryCredentials(supabase, suborder.vendor_id ?? null, supabaseKey);
+          let allowCollectiblesManaged = false;
+          if (suborder.vendor_id) {
+            const { data: vRow } = await supabase
+              .from("vendors")
+              .select("shipping_settings")
+              .eq("id", suborder.vendor_id)
+              .maybeSingle();
+            allowCollectiblesManaged = vRow?.shipping_settings?.soydelivery?.active === true;
+          }
+          const sdRes = await resolveSoyDeliveryCredentials(supabase, suborder.vendor_id ?? null, supabaseKey, {
+            allowCollectiblesManaged,
+          });
           if (!sdRes.ok || !sdRes.credentials) {
             throw new Error(sdRes.error || "Credenciales de SoyDelivery no disponibles.");
           }
