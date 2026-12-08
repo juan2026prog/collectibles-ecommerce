@@ -201,15 +201,17 @@ export function calculateSoyDeliveryRate(
  */
 export function computeSoyDeliverySchedule(options: {
   now?: Date;
-  cutoffTime?: string; // HH:mm, default 15:00
-  operatingWeekdays?: number[]; // 0=Sun..6=Sat, default [1,2,3,4,5]
+  cutoffTime?: string; // HH:mm Mon-Fri, default 15:00
+  cutoffSaturday?: string; // HH:mm Sat, default 13:00
+  operatingWeekdays?: number[]; // 0=Sun..6=Sat, default [1,2,3,4,5,6]
   holidays?: string[]; // YYYY-MM-DD
 } = {}): SoyDeliveryScheduleResult {
   const now = options.now ?? new Date();
-  const cutoffTime = options.cutoffTime || "15:00";
+  const cutoffWeekday = options.cutoffTime || "15:00";
+  const cutoffSaturday = options.cutoffSaturday || "13:00";
   const operatingWeekdays = options.operatingWeekdays && options.operatingWeekdays.length > 0
     ? options.operatingWeekdays
-    : [1, 2, 3, 4, 5]; // Mon-Fri by default (no unverified weekend promise)
+    : [1, 2, 3, 4, 5, 6]; // Mon-Sat by default (Mon-Fri 15:00, Sat 13:00)
   const holidays = new Set(options.holidays || []);
 
   const formatter = new Intl.DateTimeFormat("en-US", {
@@ -236,8 +238,9 @@ export function computeSoyDeliverySchedule(options: {
   const todayIso = `${year}-${String(monthIdx + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
   const todayWeekday = todayUtc.getUTCDay();
 
+  const cutoffTime = todayWeekday === 6 ? cutoffSaturday : cutoffWeekday;
   const [cutHStr, cutMStr] = cutoffTime.split(":");
-  const cutH = parseInt(cutHStr || "15", 10);
+  const cutH = parseInt(cutHStr || (todayWeekday === 6 ? "13" : "15"), 10);
   const cutM = parseInt(cutMStr || "0", 10);
   const cutoffPassed = hour > cutH || (hour === cutH && minute >= cutM);
 
@@ -267,18 +270,18 @@ export function computeSoyDeliverySchedule(options: {
 
   if (canDeliverToday) {
     reason = "within_cutoff";
-    estimatedLabel = `Recibilo hoy comprando antes de las ${cutoffTime}`;
+    estimatedLabel = "Entrega estimada hoy";
   } else if (isTodayHoliday) {
     reason = "holiday";
-    estimatedLabel = `Entrega estimada el ${weekdayNames[targetWeekday]} por SoyDelivery`;
+    estimatedLabel = offset === 1 ? "Entrega estimada mañana" : `Entrega estimada el ${weekdayNames[targetWeekday]}`;
   } else if (!isTodayOperating) {
     reason = "non_operating_day";
-    estimatedLabel = `Entrega estimada el ${weekdayNames[targetWeekday]} por SoyDelivery`;
+    estimatedLabel = offset === 1 ? "Entrega estimada mañana" : `Entrega estimada el ${weekdayNames[targetWeekday]}`;
   } else {
     reason = "cutoff_passed";
     estimatedLabel = offset === 1
-      ? "Entrega estimada mañana hábil por SoyDelivery"
-      : `Entrega estimada el ${weekdayNames[targetWeekday]} por SoyDelivery`;
+      ? "Entrega estimada mañana"
+      : `Entrega estimada el ${weekdayNames[targetWeekday]}`;
   }
 
   return {

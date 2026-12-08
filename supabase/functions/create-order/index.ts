@@ -1358,6 +1358,12 @@ function sanitizePayloadForLogging(data: any) {
       const suborderDacOfficeName = selection?.dac_office_name || payload.shipping_address.dac_office_name || null;
       const suborderDacOfficeAddress = selection?.dac_office_address || payload.shipping_address.dac_office_address || null;
 
+      const hasCompleteAddress = !!(
+        (payload.shipping_address.department || '').trim() &&
+        (shippingCity || '').trim() &&
+        (payload.shipping_address.street || '').trim()
+      );
+
       // Strict backend validation of explicit selection
       if (selectedMethod === "pickup") {
         if (vendorId !== null) {
@@ -1367,13 +1373,49 @@ function sanitizePayloadForLogging(data: any) {
             throw new Error(`El método de envío 'pickup' no está disponible para el vendedor ${vendorName}.`);
           }
         }
-      } else if (selectedMethod === "dac" || selectedMethod === "dac_home" || selectedMethod === "dac_agency") {
+      } else if (selectedMethod === "dac" || selectedMethod === "dac_home") {
+        if (!hasCompleteAddress) {
+          throw new Error("Completá tu dirección (departamento, localidad y calle) para cotizar DAC a domicilio.");
+        }
+        if (globalProvidersMap['dac'] !== true) {
+          throw new Error("DAC no está habilitado actualmente en la plataforma.");
+        }
         if (vendorId !== null && shippingSettings.dac?.active !== true) {
           throw new Error(`El método de envío 'dac' no está disponible para el vendedor ${vendorName}.`);
         }
+      } else if (selectedMethod === "dac_agency") {
+        if (globalProvidersMap['dac'] !== true) {
+          throw new Error("DAC no está habilitado actualmente en la plataforma.");
+        }
+        if (vendorId !== null && shippingSettings.dac?.active !== true) {
+          throw new Error(`El método de envío 'dac' no está disponible para el vendedor ${vendorName}.`);
+        }
+        if (!suborderDacOfficeId && !suborderDacKOficinaDestino) {
+          throw new Error("Debés seleccionar una agencia DAC válida para retirar tu pedido.");
+        }
+        let agencyQuery = supabase.from('dac_offices').select('id, k_oficina, department, is_active').eq('is_active', true);
+        if (suborderDacOfficeId) {
+          agencyQuery = agencyQuery.eq('id', suborderDacOfficeId);
+        } else {
+          agencyQuery = agencyQuery.eq('k_oficina', Number(suborderDacKOficinaDestino));
+        }
+        const { data: validAgency, error: agencyErr } = await agencyQuery.maybeSingle();
+        if (agencyErr || !validAgency) {
+          throw new Error("La agencia DAC seleccionada no existe o no está activa.");
+        }
+        if (
+          payload.shipping_address.department &&
+          validAgency.department &&
+          validAgency.department.toLowerCase().trim() !== payload.shipping_address.department.toLowerCase().trim()
+        ) {
+          throw new Error("La agencia DAC seleccionada no corresponde al departamento de destino.");
+        }
       } else if (selectedMethod === "soydelivery") {
+        if (!hasCompleteAddress) {
+          throw new Error("Completá tu dirección para consultar la cobertura de Envío rápido a domicilio — Flex.");
+        }
         if (!isSoyDeliveryAvailable) {
-          throw new Error(`SoyDelivery no está disponible para la dirección seleccionada o el vendedor ${vendorName}. Selecciona otro método de envío.`);
+          throw new Error(`Envío rápido a domicilio — Flex no está disponible para la dirección seleccionada o el vendedor ${vendorName}. Selecciona otro método de envío.`);
         }
       } else if (selectedMethod === "ues") {
         if (vendorId !== null && shippingSettings.ues?.active !== true) {
@@ -1403,11 +1445,10 @@ function sanitizePayloadForLogging(data: any) {
         groupShippingCost = 0;
       } else if (
         selectedMethod === "soydelivery" ||
-        (selectedMethod === "delivery" && isSoyDeliveryAvailable) ||
-        (vendorId === null && isSoyDeliveryAvailable && (selectedMethod === "dac_home" || selectedMethod === "dac"))
+        (selectedMethod === "delivery" && isSoyDeliveryAvailable)
       ) {
         if (selectedMethod === "soydelivery" && !isSoyDeliveryAvailable) {
-          throw new Error(`SoyDelivery no está disponible para la dirección seleccionada o el vendedor ${vendorName}. Selecciona otro método de envío.`);
+          throw new Error(`Envío rápido a domicilio — Flex no está disponible para la dirección seleccionada o el vendedor ${vendorName}. Selecciona otro método de envío.`);
         }
         shippingProvider = "soydelivery";
         const sdRate = calculateSoyDeliveryRate(
@@ -1454,7 +1495,7 @@ function sanitizePayloadForLogging(data: any) {
             });
             const dacCostResult = await dacCostResponse.json();
             
-            if (!dacCostResult || !dacCostResult.success) {
+            if (!dacCostResult || !dacCostResult.success || typeof dacCostResult.cost !== 'number' || !Number.isFinite(dacCostResult.cost) || dacCostResult.cost < 0) {
               const dacError = dacCostResult?.error || `No pudimos calcular el costo de envío DAC para el vendedor ${vendorName}.`;
               console.error(`[Create Order] DAC cost failed for ${vendorName}:`, dacError);
               throw new Error(dacError);

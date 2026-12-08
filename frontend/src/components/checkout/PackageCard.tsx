@@ -29,7 +29,13 @@ export interface PackageCardProps {
     cost?: number;
     reason?: string;
     show: boolean;
+    estimatedTime?: string;
+    statusText?: string;
+    badge?: 'GRATIS' | 'RECOMENDADO' | 'MÁS RÁPIDO' | 'PROMO' | 'NO DISPONIBLE';
+    tooltipTitle?: string;
+    tooltipLines?: string[];
   }>;
+  emptyDeliveryNotice?: string | null;
   selectedMethodId: string;
   selectedAgency?: any;
   onSelectMethod: (methodId: string) => void;
@@ -49,6 +55,7 @@ export const PackageCard: React.FC<PackageCardProps> = ({
   vendorFreeShippingMin = 0,
   vendorFreeShippingActive = false,
   shippingOptions,
+  emptyDeliveryNotice,
   selectedMethodId,
   selectedAgency,
   onSelectMethod,
@@ -206,17 +213,20 @@ export const PackageCard: React.FC<PackageCardProps> = ({
             const isFree = option.cost === 0 || (isFreeShippingQualified && option.id !== 'pickup');
             
             // Map iconType
-            let iconType: 'pickup' | 'truck' | 'express' | 'dac' | 'manual' = 'truck';
+            let iconType: 'pickup' | 'truck' | 'express' | 'dac' | 'package' | 'manual' = 'truck';
             if (option.id === 'pickup') iconType = 'pickup';
             else if (option.id === 'soydelivery') iconType = 'express';
+            else if (option.id === 'dac_agency') iconType = 'package';
             else if (option.id.startsWith('dac')) iconType = 'dac';
             else if (option.id === 'international_courier_direct') iconType = 'pickup';
 
             // Map estimated time
-            let estimatedTime = '24hs a 72hs hábiles';
-            if (option.id === 'pickup') estimatedTime = 'Retiro inmediato en horario de atención';
-            else if (option.id === 'soydelivery') estimatedTime = 'Envíos en el día para zonas Flex';
-            else if (option.id === 'international_courier_direct') estimatedTime = 'Despacho directo a tu casilla';
+            let estimatedTime = option.estimatedTime || '24hs a 72hs hábiles';
+            if (!option.estimatedTime) {
+              if (option.id === 'pickup') estimatedTime = 'Retiro inmediato en horario de atención';
+              else if (option.id === 'soydelivery') estimatedTime = 'Próxima jornada operativa';
+              else if (option.id === 'international_courier_direct') estimatedTime = 'Despacho directo a tu casilla';
+            }
 
             return (
               <ShippingMethodCard
@@ -227,7 +237,7 @@ export const PackageCard: React.FC<PackageCardProps> = ({
                   option.id === 'pickup' 
                     ? 'Retirá sin costo en la dirección del vendedor'
                     : option.id === 'soydelivery'
-                    ? 'Entrega rápida a domicilio'
+                    ? 'Entrega rápida en tu dirección.'
                     : option.id === 'dac_home'
                     ? 'DAC directo a la puerta de tu casa u oficina'
                     : option.id === 'dac_agency'
@@ -240,20 +250,30 @@ export const PackageCard: React.FC<PackageCardProps> = ({
                 isSelected={selectedMethodId === option.id}
                 isDisabled={!option.available}
                 disabledReason={option.reason}
+                statusText={option.statusText}
+                tooltipTitle={option.tooltipTitle}
+                tooltipLines={option.tooltipLines}
+                tooltipAriaLabel={option.id === 'soydelivery' ? 'Ver horarios de corte Flex' : undefined}
                 badge={
-                  isFree && option.id !== 'pickup' 
-                    ? 'GRATIS' 
+                  option.badge ||
+                  (isFree && option.id !== 'pickup'
+                    ? 'GRATIS'
                     : option.id === 'pickup'
                     ? 'GRATIS'
                     : option.id === 'soydelivery'
-                    ? 'MÁS RÁPIDO'
-                    : undefined
+                    ? 'RECOMENDADO'
+                    : undefined)
                 }
                 iconType={iconType}
                 onSelect={() => onSelectMethod(option.id)}
               />
             );
           })}
+        {emptyDeliveryNotice && (
+          <p className="text-xs text-neutral-400 bg-neutral-950/70 border border-neutral-800/80 rounded-xl px-3.5 py-2.5">
+            {emptyDeliveryNotice}
+          </p>
+        )}
       </div>
     </div>
   );
