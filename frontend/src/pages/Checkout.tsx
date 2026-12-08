@@ -27,7 +27,7 @@ import { classifyHost } from '../lib/marketEngine/domainMarketResolver';
 import { classifyCheckoutHandoff, readCheckoutHandoff, saveCheckoutHandoff, clearCheckoutHandoff, withCheckoutTimeout, type CheckoutHandoff, type CheckoutReturnDecision } from '../lib/checkout-navigation';
 import { clearRecoveredCheckout, checkoutFingerprint } from '../lib/checkout-recovery';
 import { normalizeUruguayAddress, isUruguayHomeAddressComplete } from '../lib/addressNormalization';
-import { buildShippingQuoteSignature, isAddressCompleteForDelivery, isValidShippingCost, resolveDefaultPackageMethod } from '../lib/checkoutShipping';
+import { buildShippingQuoteSignature, isAddressCompleteForDelivery, isValidShippingCost, resolveDefaultPackageMethod, resolveCollectiblesPickupPoint, type SuborderShippingSelection } from '../lib/checkoutShipping';
 import { computeFlexScheduleFromSettings } from '../lib/flexSchedule';
 
 const PROVINCIAS_ARGENTINA = [
@@ -693,10 +693,7 @@ export default function Checkout() {
     default_address?: { department: string; city: string; address: string; phone?: string } | null;
   }>>({});
   const [globalProviders, setGlobalProviders] = useState<Record<string, boolean>>({ dac: true, ues: false, soydelivery: false });
-  const [subordersShipping, setSubordersShipping] = useState<Record<string, {
-    method: 'delivery' | 'soydelivery' | 'pickup' | 'dac_home' | 'dac_agency' | 'ues' | 'correo_uruguayo' | 'manual' | 'international_courier_direct';
-    selectedAgency?: any | null;
-  }>>({});
+  const [subordersShipping, setSubordersShipping] = useState<Record<string, SuborderShippingSelection>>({});
 
   const getStoreKey = (item: any): string => {
     if (item.is_international === true) {
@@ -808,10 +805,13 @@ export default function Checkout() {
     const hasDept = !!(form.department && form.department.trim());
     const sdActive = isPlatform
       ? (settings['shipping_soydelivery_enabled'] !== 'false')
-      : !!(v as any)?.has_soydelivery_byoc;
+      : Boolean(s.soydelivery?.active || (v as any)?.has_soydelivery_byoc);
     const sdGlobalActive = !!globalProviders['soydelivery'];
     const dacActive = isPlatform ? true : !!s.dac?.active;
     const dacGlobalActive = !!globalProviders['dac'];
+    const dacHomeAllowed = isPlatform ? true : s.dac?.allow_home_delivery !== false;
+    const dacAgencyAllowed = isPlatform ? true : s.dac?.allow_pickup_agency !== false;
+    const collectiblesPickupPoint = resolveCollectiblesPickupPoint(settings);
 
     const enabledSdZones = parseEnabledSoyDeliveryZones(settings['shipping_soydelivery_zones']);
     const sdCov = (sdActive && sdGlobalActive && addressComplete)
@@ -854,18 +854,47 @@ export default function Checkout() {
       });
     }
 
-    // 3. DAC (evaluado dinámicamente según dirección completa / departamento)
+    // 2.5 Retiro en Collectibles (para vendors externos con modalidad habilitada y al menos 1 operador)
+    if (!isPlatform && s.collectibles_pickup?.active && collectiblesPickupPoint.is_active && collectiblesPickupPoint.address) {
+      const canTransferFlex = sdGlobalActive && isSoyDeliveryAvailableForVendor(
+        defaultAddr,
+        { department: collectiblesPickupPoint.department, city: collectiblesPickupPoint.barrio || collectiblesPickupPoint.city },
+        { globalEnabled: settings['shipping_soydelivery_enabled'] !== 'false', enabledZones: enabledSdZones }
+      ).available;
+      const canTransferDac = dacGlobalActive && Boolean(defaultAddr?.address?.trim());
+
+      if (canTransferFlex || canTransferDac) {
+        const isCpSelected = subordersShipping[storeKey]?.method === 'collectibles_pickup';
+        const selectedCarrier = subordersShipping[storeKey]?.collectiblesPickupCarrier || (canTransferFlex ? 'soydelivery' : 'dac');
+        const prepDays = Number(s.preparation_days || 0);
+        const cpEstTime = selectedCarrier === 'soydelivery'
+          ? (prepDays > 0 ? `${prepDays + 1} días hábiles en Collectibles` : '1 a 2 días hábiles en Collectibles')
+          : (prepDays > 0 ? `${prepDays + 2} a ${prepDays + 3} días hábiles en Collectibles` : '2 a 3 días hábiles en Collectibles');
+
+        options.push({
+          id: 'collectibles_pickup',
+          name: 'Retiro en Collectibles',
+          available: true,
+          cost: isCpSelected ? vendorShippingCosts[storeKey] : undefined,
+          statusText: dacShippingLoading && isCpSelected ? 'Calculando traslado...' : 'Traslado a Collectibles',
+          estimatedTime: cpEstTime,
+          show: true,
+        });
+      }
+    }
+
+    // 3. DAC (evaluado dinámicamente según dirección completa / departamento y allow_home_delivery / allow_pickup_agency)
     if (dacActive && dacGlobalActive) {
       const isDacCalculable = addressComplete && form.department && (isMontevideo ? form.barrio !== '' : !!form.city);
       const isDacHomeSelected = subordersShipping[storeKey]?.method === 'dac_home';
 
-      // DAC Home option: only shown once address is complete
-      if (!addressComplete || !isDacCalculable) {
+      // DAC Home option: only shown if vendor allows home delivery and address is complete
+      if (!dacHomeAllowed || !addressComplete || !isDacCalculable) {
         options.push({
           id: 'dac_home',
           name: 'DAC a domicilio',
           available: false,
-          reason: 'Completá tu dirección para consultar las opciones de envío disponibles.',
+          reason: !dacHomeAllowed ? 'No habilitado por el vendedor.' : 'Completá tu dirección para consultar las opciones de envío disponibles.',
           show: false
         });
       } else if (dacShippingError && !vendorShippingCosts[storeKey] && isDacHomeSelected) {
@@ -887,11 +916,11 @@ export default function Checkout() {
         });
       }
 
-      // DAC Agency option: shown when interior department is selected (or address complete outside Montevideo)
+      // DAC Agency option: shown when vendor allows agency pickup and interior department is selected
       const suborderSel = subordersShipping[storeKey];
       const suborderAgency = suborderSel?.selectedAgency;
       const isDacAgencySelected = suborderSel?.method === 'dac_agency';
-      const showDacAgency = hasDept && form.department !== 'Montevideo';
+      const showDacAgency = dacAgencyAllowed && hasDept && form.department !== 'Montevideo';
       if (!showDacAgency) {
         options.push({
           id: 'dac_agency',
@@ -1287,7 +1316,7 @@ export default function Checkout() {
 
   const hasAnyDac = uniqueStoreKeys.some(key => {
     const sel = subordersShipping[key];
-    return sel && (sel.method === 'dac_home' || sel.method === 'dac_agency');
+    return sel && (sel.method === 'dac_home' || sel.method === 'dac_agency' || (sel.method === 'collectibles_pickup' && sel.collectiblesPickupCarrier === 'dac'));
   });
 
   const hasAnyDacAgency = uniqueStoreKeys.some(key => {
@@ -1297,7 +1326,12 @@ export default function Checkout() {
 
   const hasAnyHomeDelivery = uniqueStoreKeys.some(key => {
     const sel = subordersShipping[key];
-    return sel && !['pickup', 'dac_agency', 'international_courier_direct'].includes(sel.method);
+    return sel && !['pickup', 'collectibles_pickup', 'dac_agency', 'international_courier_direct'].includes(sel.method);
+  });
+
+  const hasAnyCollectiblesPickup = uniqueStoreKeys.some(key => {
+    const sel = subordersShipping[key];
+    return sel && sel.method === 'collectibles_pickup';
   });
 
   useEffect(() => {
@@ -1453,7 +1487,8 @@ export default function Checkout() {
       return;
     }
 
-    if (!hasAnyDelivery || !form.department) {
+    const requiresCustomerDepartment = hasAnyHomeDelivery || hasAnyDacAgency;
+    if (!hasAnyDelivery || (requiresCustomerDepartment && !form.department)) {
       setDacShippingCost(hasAnyDelivery ? null : 0);
       setDacShippingError(null);
       setDetectedKOficina(null);
@@ -1557,7 +1592,7 @@ export default function Checkout() {
 
           const sdSellerActive = isPlatformGroup
             ? (settings['shipping_soydelivery_enabled'] !== 'false')
-            : !!(v && (v as any).has_soydelivery_byoc);
+            : Boolean(v?.shipping_settings?.soydelivery?.active || (v as any)?.has_soydelivery_byoc);
 
           const hasSD = v && sdSellerActive && globalProviders['soydelivery'] && isSoyDeliveryAvailableForVendor(
             v.default_address, 
@@ -1570,6 +1605,60 @@ export default function Checkout() {
 
           if (method === 'pickup') {
             costsByVendor[storeKey] = 0;
+          } else if (method === 'collectibles_pickup') {
+            if (isGroupFreeShipping) {
+              costsByVendor[storeKey] = 0;
+            } else {
+              const cpPoint = resolveCollectiblesPickupPoint(settings);
+              const enabledZones = parseEnabledSoyDeliveryZones(settings['shipping_soydelivery_zones']);
+              const canFlexCp = globalProviders['soydelivery'] && isSoyDeliveryAvailableForVendor(
+                v?.default_address,
+                { department: cpPoint.department, city: cpPoint.barrio || cpPoint.city },
+                { globalEnabled: settings['shipping_soydelivery_enabled'] !== 'false', enabledZones }
+              ).available;
+              const carrier = sel.collectiblesPickupCarrier || (canFlexCp ? 'soydelivery' : 'dac');
+
+              if (carrier === 'soydelivery' && canFlexCp) {
+                const cost = calculateShipping(cpPoint.barrio || cpPoint.city, cpPoint.department, groupTotal, freeShippingThreshold, {
+                  near: settings['shipping_soydelivery_price_near'] ? Number(settings['shipping_soydelivery_price_near']) : undefined,
+                  medium: settings['shipping_soydelivery_price_medium'] ? Number(settings['shipping_soydelivery_price_medium']) : undefined,
+                  far: settings['shipping_soydelivery_price_far'] ? Number(settings['shipping_soydelivery_price_far']) : undefined,
+                });
+                costsByVendor[storeKey] = cost;
+                totalCost += cost;
+              } else {
+                const { data, error } = await supabase.functions.invoke('dac-get-cost', {
+                  body: {
+                    vendor_id: v?.vendor_id || v?.id || (!isPlatformGroup ? storeKey : null),
+                    mode: 'home',
+                    department: cpPoint.department,
+                    city: cpPoint.city,
+                    locality: cpPoint.barrio || '',
+                    address: cpPoint.address,
+                    phone: form.phone || cpPoint.phone || '099000000',
+                    cart_total: groupTotal,
+                    items: groupItems.map(item => ({
+                      product_id: item.product_id,
+                      variant_id: item.variant_id || "",
+                      quantity: item.quantity,
+                      price: item.price,
+                      title: item.title
+                    })),
+                  },
+                  signal: controller.signal
+                });
+                if (!active || reqId !== quoteRequestIdRef.current) return;
+                if (error) throw error;
+                if (data && data.success && isValidShippingCost(Number(data.cost))) {
+                  const validatedCost = Number(data.cost);
+                  costsByVendor[storeKey] = validatedCost;
+                  totalCost += validatedCost;
+                  lastKOficina = data.raw_response?.k_oficina || data.finalKOficina || null;
+                } else {
+                  throw new Error(data?.error || "Error al cotizar traslado hacia Collectibles.");
+                }
+              }
+            }
           } else if (method === 'manual') {
             const fixedCost = Number(v?.shipping_settings?.manual?.fixed_cost || v?.shipping_settings?.manual?.fixed_price || 0);
             costsByVendor[storeKey] = isGroupFreeShipping ? 0 : (isNaN(fixedCost) ? 0 : fixedCost);
@@ -2637,6 +2726,9 @@ export default function Checkout() {
           subordersShippingPayload[key] = {
             shipping_method: sel.method,
             ...(verifiedCost !== undefined ? { shipping_cost: verifiedCost } : {}),
+            ...(sel.method === 'collectibles_pickup' && sel.collectiblesPickupCarrier
+              ? { collectibles_pickup_carrier: sel.collectiblesPickupCarrier }
+              : {}),
             dac_office_id: sel.selectedAgency?.id || null,
             dac_k_oficina_destino: sel.selectedAgency?.k_oficina || null,
             dac_office_name: sel.selectedAgency?.office_name || null,
@@ -3092,9 +3184,15 @@ export default function Checkout() {
       return !!(form.email && form.first_name && form.last_name && form.phone);
     }
     if (step === 2) {
+      // International restriction: external vendor items cannot be purchased with international destination
+      const hasExternalVendorItems = items.some(i => i.vendor_id && i.vendor_id !== 'platform');
+      if (form.country !== 'Uruguay' && hasExternalVendorItems) {
+        return false;
+      }
+
       if (hasAnyDelivery) {
-        if (!form.department) return false;
         if (!form.phone || !form.phone.trim()) return false;
+        if ((hasAnyHomeDelivery || hasAnyDacAgency) && !form.department) return false;
 
         if (hasAnyHomeDelivery) {
           const isMvd = form.department === 'Montevideo';
@@ -3772,9 +3870,9 @@ export default function Checkout() {
                         const vData = vendorsData[storeKey];
                         const sSettings = vData?.shipping_settings || {};
                         
-                        const isCostLoading = dacShippingLoading && (selection.method === 'dac_home' || selection.method === 'dac_agency');
+                        const isCostLoading = dacShippingLoading && (selection.method === 'dac_home' || selection.method === 'dac_agency' || selection.method === 'collectibles_pickup');
                         const packageCost = vendorShippingCosts[storeKey];
-                        const hasCostError = !!dacShippingError && packageCost === undefined && (selection.method === 'dac_home' || selection.method === 'dac_agency');
+                        const hasCostError = !!dacShippingError && packageCost === undefined && (selection.method === 'dac_home' || selection.method === 'dac_agency' || selection.method === 'collectibles_pickup');
                         const addressComplete = isAddressCompleteForDelivery(form);
                         const hasShownDelivery = options.some(o => o.show && o.id !== 'pickup');
                         const hasAnyShown = options.some(o => o.show);
@@ -3784,6 +3882,22 @@ export default function Checkout() {
                           ? 'Por el momento no encontramos opciones de envío disponibles para esta dirección.'
                           : null;
 
+                        const cpPoint = resolveCollectiblesPickupPoint(settings);
+                        const cpCarriers: Array<{ id: 'dac' | 'soydelivery'; label: string; cost?: number }> = [];
+                        if (storeKey !== 'collectibles' && storeKey !== 'platform' && sSettings.collectibles_pickup?.active && cpPoint.is_active) {
+                          const canFlexCp = globalProviders['soydelivery'] && isSoyDeliveryAvailableForVendor(
+                            vData?.default_address,
+                            { department: cpPoint.department, city: cpPoint.barrio || cpPoint.city },
+                            { globalEnabled: settings['shipping_soydelivery_enabled'] !== 'false', enabledZones: parseEnabledSoyDeliveryZones(settings['shipping_soydelivery_zones']) }
+                          ).available;
+                          if (canFlexCp) {
+                            cpCarriers.push({ id: 'soydelivery', label: 'Flex (Envío rápido)', cost: selection.collectiblesPickupCarrier === 'soydelivery' ? packageCost : undefined });
+                          }
+                          if (globalProviders['dac']) {
+                            cpCarriers.push({ id: 'dac', label: 'DAC', cost: selection.collectiblesPickupCarrier === 'dac' || (!canFlexCp && cpCarriers.length === 0) ? packageCost : undefined });
+                          }
+                        }
+
                         return (
                           <div key={storeKey} className="space-y-4">
                             <PackageCard
@@ -3792,6 +3906,20 @@ export default function Checkout() {
                               storeKey={storeKey}
                               vendorName={vendorName}
                               vendorLogo={vData?.default_address?.address ? null : null}
+                              collectiblesPickupInfo={cpCarriers.length > 0 ? {
+                                name: cpPoint.name,
+                                address: cpPoint.address,
+                                barrio: cpPoint.barrio,
+                                city: cpPoint.city,
+                                department: cpPoint.department,
+                                hours: cpPoint.hours,
+                                availableCarriers: cpCarriers,
+                                selectedCarrier: selection.collectiblesPickupCarrier || cpCarriers[0].id,
+                                onSelectCarrier: (carrier) => setSubordersShipping(prev => ({
+                                  ...prev,
+                                  [storeKey]: { ...prev[storeKey], method: 'collectibles_pickup', collectiblesPickupCarrier: carrier }
+                                })),
+                              } : undefined}
                               items={groupItems.map(gi => ({
                                 id: gi.product_id || (gi as any).id || (gi as any).variant_id || '',
                                 title: gi.title,

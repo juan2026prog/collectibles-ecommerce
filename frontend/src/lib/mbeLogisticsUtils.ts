@@ -127,22 +127,14 @@ export function calculateArgentinaShippingStatus(
     };
   }
 
-  // Priority 2: External vendor Argentina Opt-in check
-  let vendorEnabled = false;
-  if (isCollectibles) {
-    vendorEnabled = true;
-  } else {
-    const shipsOpt = vendorSettings?.ships_to_argentina ?? product.vendor?.ships_to_argentina ?? product.vendor?.shipping_settings?.ships_to_argentina;
-    vendorEnabled = !!shipsOpt;
-  }
-
-  if (!vendorEnabled) {
+  // Priority 2: International shipping is exclusive to Collectibles (external vendors cannot ship internationally)
+  if (!isCollectibles) {
     return {
       isEligible: false,
       statusText: 'Este vendedor no realiza envíos a Argentina',
       badgeColor: 'gray',
       reasonCode: 'VENDOR_ARGENTINA_DISABLED',
-      reason: 'Este vendedor no realiza envíos a Argentina'
+      reason: 'Los productos de vendedores externos se comercializan exclusivamente dentro de Uruguay'
     };
   }
 

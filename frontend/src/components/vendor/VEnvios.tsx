@@ -27,6 +27,8 @@ interface Shipment {
     suborder_number: string;
     shipping_method: string;
     shipping_provider: string;
+    pickup_type?: string | null;
+    collectibles_reception_status?: string | null;
     observations: string | null;
     order_items: {
       products: { title: string } | null;
@@ -77,7 +79,7 @@ export default function VEnvios({ activeStoreId }: { activeStoreId?: string }) {
         .select(`
           *,
           suborder:order_suborders!inner(
-            id, suborder_number, vendor_id, shipping_method, shipping_provider, observations,
+            id, suborder_number, vendor_id, shipping_method, shipping_provider, pickup_type, collectibles_reception_status, observations,
             order_items(quantity, products(title))
           )
         `)
@@ -371,6 +373,11 @@ export default function VEnvios({ activeStoreId }: { activeStoreId?: string }) {
                       <td className="py-4 px-5">
                         <div className="font-black text-gray-900">COL-{s.suborder?.suborder_number}</div>
                         <div className="text-[10px] text-gray-400 font-bold font-mono">Ref: {s.internal_reference}</div>
+                        {(s.suborder?.shipping_method === 'collectibles_pickup' || s.suborder?.pickup_type === 'collectibles') && (
+                          <span className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[9px] font-bold">
+                            <MapPin className="w-2.5 h-2.5" /> Retiro en Collectibles (Vázquez 1418)
+                          </span>
+                        )}
                       </td>
                       <td className="py-4 px-5 max-w-[200px]">
                         <div className="truncate text-gray-700 font-bold">

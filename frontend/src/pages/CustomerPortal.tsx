@@ -2570,9 +2570,32 @@ export default function CustomerPortal() {
                     const payStatus = String(selectedDetailOrder.payment_status || '').toLowerCase();
                     const isPaid = payStatus === 'approved' || payStatus === 'paid' || selectedDetailOrder.status === 'confirmed';
 
+                    const isCollectiblesPickup = sub.shipping_method === 'collectibles_pickup' || sub.pickup_type === 'collectibles';
+                    const cpReception = String(sub.collectibles_reception_status || '').toLowerCase();
+
                     let stageLabel = 'Pendiente de pago';
                     let stageClass = 'bg-slate-500/20 text-slate-300 border-slate-500/30';
-                    if (shipStatus === 'delivered' || subStatus === 'delivered') {
+                    if (isCollectiblesPickup) {
+                      if (cpReception === 'picked_up_by_buyer') {
+                        stageLabel = 'Retirado en Collectibles';
+                        stageClass = 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30';
+                      } else if (cpReception === 'ready_for_pickup') {
+                        stageLabel = 'Listo para retirar en Collectibles';
+                        stageClass = 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30';
+                      } else if (cpReception === 'received_at_collectibles') {
+                        stageLabel = 'Recibido en Collectibles';
+                        stageClass = 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30';
+                      } else if (cpReception === 'in_transit_to_collectibles' || cpReception === 'dispatched_to_collectibles' || shipStatus === 'in_transit') {
+                        stageLabel = 'En tránsito hacia Collectibles';
+                        stageClass = 'bg-blue-500/20 text-blue-300 border-blue-500/30';
+                      } else if (cpReception === 'incident') {
+                        stageLabel = 'Incidencia en traslado';
+                        stageClass = 'bg-amber-500/20 text-amber-300 border-amber-500/30';
+                      } else if (isPaid) {
+                        stageLabel = 'En preparación hacia Collectibles';
+                        stageClass = 'bg-amber-500/20 text-amber-300 border-amber-500/30';
+                      }
+                    } else if (shipStatus === 'delivered' || subStatus === 'delivered') {
                       stageLabel = 'Entregado';
                       stageClass = 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30';
                     } else if (shipStatus === 'in_transit') {
@@ -2603,7 +2626,14 @@ export default function CustomerPortal() {
                     return (
                       <div key={sub.id} className="p-3.5 rounded-xl bg-white/5 border border-white/5 text-xs space-y-1.5">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-bold text-white">{storeName}</span>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-bold text-white">{storeName}</span>
+                            {isCollectiblesPickup && (
+                              <span className="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 text-[10px] font-bold">
+                                Retiro en Collectibles · Vázquez 1418, Cordón
+                              </span>
+                            )}
+                          </div>
                           <div className="flex items-center gap-2">
                             <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${stageClass}`}>
                               {stageLabel}

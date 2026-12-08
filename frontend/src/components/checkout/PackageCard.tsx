@@ -40,6 +40,17 @@ export interface PackageCardProps {
   selectedAgency?: any;
   onSelectMethod: (methodId: string) => void;
   onSelectAgency?: (agency: any) => void;
+  collectiblesPickupInfo?: {
+    name: string;
+    address: string;
+    barrio?: string;
+    city?: string;
+    department?: string;
+    hours?: string;
+    availableCarriers: Array<{ id: 'dac' | 'soydelivery'; label: string; cost?: number; estimatedTime?: string }>;
+    selectedCarrier?: 'dac' | 'soydelivery';
+    onSelectCarrier?: (c: 'dac' | 'soydelivery') => void;
+  };
 }
 
 export const PackageCard: React.FC<PackageCardProps> = ({
@@ -60,6 +71,7 @@ export const PackageCard: React.FC<PackageCardProps> = ({
   selectedAgency,
   onSelectMethod,
   onSelectAgency,
+  collectiblesPickupInfo,
 }) => {
   const { getImageProps, handleDragStart } = useImageProtection({ isProduct: true });
   const isPlatform = storeKey === 'collectibles' || storeKey === 'platform';
@@ -214,7 +226,7 @@ export const PackageCard: React.FC<PackageCardProps> = ({
             
             // Map iconType
             let iconType: 'pickup' | 'truck' | 'express' | 'dac' | 'package' | 'manual' = 'truck';
-            if (option.id === 'pickup') iconType = 'pickup';
+            if (option.id === 'pickup' || option.id === 'collectibles_pickup') iconType = 'pickup';
             else if (option.id === 'soydelivery') iconType = 'express';
             else if (option.id === 'dac_agency') iconType = 'package';
             else if (option.id.startsWith('dac')) iconType = 'dac';
@@ -224,6 +236,7 @@ export const PackageCard: React.FC<PackageCardProps> = ({
             let estimatedTime = option.estimatedTime || '24hs a 72hs hábiles';
             if (!option.estimatedTime) {
               if (option.id === 'pickup') estimatedTime = 'Retiro inmediato en horario de atención';
+              else if (option.id === 'collectibles_pickup') estimatedTime = 'Disponible tras traslado a Collectibles';
               else if (option.id === 'soydelivery') estimatedTime = 'Próxima jornada operativa';
               else if (option.id === 'international_courier_direct') estimatedTime = 'Despacho directo a tu casilla';
             }
@@ -234,8 +247,10 @@ export const PackageCard: React.FC<PackageCardProps> = ({
                 id={option.id}
                 name={option.name}
                 description={
-                  option.id === 'pickup' 
+                  option.id === 'pickup'
                     ? 'Retirá sin costo en la dirección del vendedor'
+                    : option.id === 'collectibles_pickup'
+                    ? `Retirá en ${collectiblesPickupInfo?.address || 'Collectibles'} (traslado desde el vendedor)`
                     : option.id === 'soydelivery'
                     ? 'Entrega rápida en tu dirección.'
                     : option.id === 'dac_home'
@@ -273,6 +288,60 @@ export const PackageCard: React.FC<PackageCardProps> = ({
           <p className="text-xs text-neutral-400 bg-neutral-950/70 border border-neutral-800/80 rounded-xl px-3.5 py-2.5">
             {emptyDeliveryNotice}
           </p>
+        )}
+
+        {selectedMethodId === 'collectibles_pickup' && collectiblesPickupInfo && (
+          <div className="p-3.5 rounded-xl bg-indigo-950/30 border border-indigo-500/30 space-y-2.5 text-xs">
+            <div className="flex items-start gap-2 text-indigo-200">
+              <MapPin className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold text-white">
+                  {collectiblesPickupInfo.name}: {collectiblesPickupInfo.address}
+                  {collectiblesPickupInfo.barrio ? `, ${collectiblesPickupInfo.barrio}` : ''}
+                </p>
+                {collectiblesPickupInfo.hours && (
+                  <p className="text-[11px] text-indigo-300/90 mt-0.5">Horario: {collectiblesPickupInfo.hours}</p>
+                )}
+              </div>
+            </div>
+
+            {collectiblesPickupInfo.availableCarriers.length > 1 && collectiblesPickupInfo.onSelectCarrier && (
+              <div className="pt-1">
+                <p className="text-[11px] font-semibold text-neutral-300 mb-1.5">
+                  Elegí el operador para trasladar tu compra a Collectibles:
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  {collectiblesPickupInfo.availableCarriers.map((c) => {
+                    const isActive = collectiblesPickupInfo.selectedCarrier === c.id;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => collectiblesPickupInfo.onSelectCarrier!(c.id)}
+                        className={`px-3 py-2 rounded-lg border text-left transition-all ${
+                          isActive
+                            ? 'bg-indigo-600/30 border-indigo-400 text-white'
+                            : 'bg-neutral-900/70 border-neutral-700 text-neutral-300 hover:border-neutral-500'
+                        }`}
+                      >
+                        <div className="font-bold text-xs">{c.label}</div>
+                        {c.cost !== undefined && (
+                          <div className="text-[11px] text-indigo-300 mt-0.5">
+                            {c.cost === 0 ? 'Gratis' : `$${c.cost.toLocaleString('es-UY')}`}
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center gap-1.5 text-[11px] text-indigo-200/90 pt-1 border-t border-indigo-500/20">
+              <Info className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+              <span>Te avisaremos cuando tu compra esté disponible para retirar en Collectibles.</span>
+            </div>
+          </div>
         )}
       </div>
     </div>

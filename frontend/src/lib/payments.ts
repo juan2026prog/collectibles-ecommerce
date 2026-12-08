@@ -16,7 +16,7 @@ interface CreateOrderParams {
   reservation_id?: string;
   payment_method: 'dlocalgo' | 'paypal' | 'mercadopago' | 'handy';
   currency: string;
-  shipping_method: 'delivery' | 'soydelivery' | 'pickup' | 'dac' | 'dac_home' | 'dac_agency' | 'ues' | 'correo_uruguayo' | 'manual' | 'international_courier_direct';
+  shipping_method: 'delivery' | 'soydelivery' | 'pickup' | 'collectibles_pickup' | 'dac' | 'dac_home' | 'dac_agency' | 'ues' | 'correo_uruguayo' | 'manual' | 'international_courier_direct';
   shipping_address: {
     first_name: string;
     last_name: string;
@@ -48,8 +48,9 @@ interface CreateOrderParams {
   email_opt_in?: boolean;
   whatsapp_opt_in?: boolean;
   suborders_shipping?: Record<string, {
-    shipping_method: 'delivery' | 'soydelivery' | 'pickup' | 'dac' | 'dac_home' | 'dac_agency' | 'ues' | 'correo_uruguayo' | 'manual' | 'international_courier_direct';
+    shipping_method: 'delivery' | 'soydelivery' | 'pickup' | 'collectibles_pickup' | 'dac' | 'dac_home' | 'dac_agency' | 'ues' | 'correo_uruguayo' | 'manual' | 'international_courier_direct';
     shipping_cost?: number;
+    collectibles_pickup_carrier?: 'dac' | 'soydelivery' | null;
     dac_office_id?: string | null;
     dac_k_oficina_destino?: number | null;
     dac_office_name?: string;

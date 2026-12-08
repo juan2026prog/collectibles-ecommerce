@@ -133,7 +133,7 @@ describe('mbeLogisticsUtils', () => {
       expect(res.statusText).toBe('Este vendedor no realiza envíos a Argentina');
     });
 
-    it('External active vendor with ships_to_argentina = true and valid product evaluates to ELIGIBLE', () => {
+    it('External active vendor with historical ships_to_argentina = true is still blocked (Collectibles-only international)', () => {
       const res = calculateArgentinaShippingStatus({
         vendor_id: 'vendor-123',
         vendor: { id: 'vendor-123', status: 'active', ships_to_argentina: true },
@@ -141,9 +141,9 @@ describe('mbeLogisticsUtils', () => {
         dimensions: { length: 10, width: 10, height: 5 },
         metadata: { packaging_type: 'mbe_pak' }
       });
-      expect(res.isEligible).toBe(true);
-      expect(res.badgeColor).toBe('green');
-      expect(res.reasonCode).toBe('ELIGIBLE');
+      expect(res.isEligible).toBe(false);
+      expect(res.badgeColor).toBe('gray');
+      expect(res.reasonCode).toBe('VENDOR_ARGENTINA_DISABLED');
     });
   });
 });

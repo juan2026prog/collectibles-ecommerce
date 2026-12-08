@@ -4,6 +4,7 @@ export type CheckoutShippingMethodId =
   | 'delivery'
   | 'soydelivery'
   | 'pickup'
+  | 'collectibles_pickup'
   | 'dac_home'
   | 'dac_agency'
   | 'ues'
@@ -14,6 +15,57 @@ export type CheckoutShippingMethodId =
 export interface SuborderShippingSelection {
   method: CheckoutShippingMethodId;
   selectedAgency?: any | null;
+  collectiblesPickupCarrier?: 'dac' | 'soydelivery';
+}
+
+export interface CollectiblesPickupPointConfig {
+  is_active: boolean;
+  name: string;
+  address: string;
+  department: string;
+  city: string;
+  barrio: string;
+  phone: string;
+  hours: string;
+  latitude?: number | null;
+  longitude?: number | null;
+}
+
+export const DEFAULT_COLLECTIBLES_PICKUP_POINT: CollectiblesPickupPointConfig = {
+  is_active: true,
+  name: 'Local Collectibles',
+  address: 'Vázquez 1418',
+  department: 'Montevideo',
+  city: 'Montevideo',
+  barrio: 'Cordón',
+  phone: '',
+  hours: 'Lunes a Viernes 10:00 a 18:00',
+  latitude: null,
+  longitude: null,
+};
+
+export function resolveCollectiblesPickupPoint(settings: Record<string, string> = {}): CollectiblesPickupPointConfig {
+  const raw = settings['collectibles_pickup_point'];
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      return {
+        is_active: parsed.is_active !== false,
+        name: String(parsed.name || DEFAULT_COLLECTIBLES_PICKUP_POINT.name),
+        address: String(parsed.address || DEFAULT_COLLECTIBLES_PICKUP_POINT.address),
+        department: String(parsed.department || DEFAULT_COLLECTIBLES_PICKUP_POINT.department),
+        city: String(parsed.city || DEFAULT_COLLECTIBLES_PICKUP_POINT.city),
+        barrio: String(parsed.barrio || DEFAULT_COLLECTIBLES_PICKUP_POINT.barrio),
+        phone: String(parsed.phone || ''),
+        hours: String(parsed.hours || DEFAULT_COLLECTIBLES_PICKUP_POINT.hours),
+        latitude: parsed.latitude !== undefined && parsed.latitude !== null ? Number(parsed.latitude) : null,
+        longitude: parsed.longitude !== undefined && parsed.longitude !== null ? Number(parsed.longitude) : null,
+      };
+    } catch {
+      // Fallback to default
+    }
+  }
+  return DEFAULT_COLLECTIBLES_PICKUP_POINT;
 }
 
 /**
@@ -134,6 +186,7 @@ export function buildShippingQuoteSignature(params: {
       m: sel?.method || '',
       agId: sel?.selectedAgency?.id || '',
       agK: sel?.selectedAgency?.k_oficina || '',
+      pc: sel?.collectiblesPickupCarrier || '',
     };
   });
 
