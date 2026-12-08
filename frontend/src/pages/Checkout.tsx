@@ -1603,8 +1603,6 @@ export default function Checkout() {
                 city: isMontevideo ? 'Montevideo' : (dacMode === 'agency' ? (suborderAgency?.city || form.city || suborderAgency?.office_name) : form.city),
                 locality: isMontevideo ? form.barrio : (dacMode === 'agency' ? (suborderAgency?.locality || form.barrio || "") : (form.barrio || "")),
                 phone: form.phone,
-                package_quantity: 1,
-                package_type: 1,
                 cart_total: groupTotal,
                 items: groupItems.map(item => ({
                   product_id: item.product_id,

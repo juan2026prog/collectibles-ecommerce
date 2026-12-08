@@ -1512,14 +1512,13 @@ function sanitizePayloadForLogging(data: any) {
                 'Authorization': `Bearer ${supabaseServiceKey}`
               },
               body: JSON.stringify({
+                vendor_id: vendorId,
                 mode: dacMode,
                 department: payload.shipping_address.department,
                 city: payload.shipping_address.department === "Montevideo" ? "Montevideo" : payload.shipping_address.city,
                 address: payload.shipping_address.street || '',
                 dac_office_id: suborderDacOfficeId,
                 k_oficina_destino: suborderDacKOficinaDestino,
-                package_quantity: 1,
-                package_type: 1,
                 cart_total: groupSubtotal,
                 items: groupItems
               })
