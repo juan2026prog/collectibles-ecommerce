@@ -42,7 +42,7 @@ export default function DynamicPage({ forcedSlug }: { forcedSlug?: string }) {
           });
         } else if (s.includes('terminos') || s.includes('términos')) {
           setPage({
-            title: 'Términos y condiciones',
+            title: 'Términos y Condiciones',
             slug: 'terminos',
             updated_at: new Date().toISOString()
           });
@@ -301,89 +301,60 @@ export default function DynamicPage({ forcedSlug }: { forcedSlug?: string }) {
 
     if (s.includes('terminos') || s.includes('términos')) {
       return `<div class="space-y-8 font-sans">
-  <div class="rounded-2xl border border-white/10 bg-white/[0.02] p-6 md:p-8 mb-8">
-    <p class="text-base md:text-lg text-slate-200 leading-relaxed font-semibold mb-0">
-      Bienvenido a Collectibles Uruguay. Al acceder, navegar o utilizar este sitio web, usted acepta cumplir y estar sujeto a los siguientes términos y condiciones de uso del servicio.
-    </p>
-  </div>
-
-  <div class="border-t border-white/5 pt-8">
-    <h2 class="text-xl md:text-2xl font-black text-white mb-4 tracking-tight flex items-center gap-3">
-      <span class="w-1.5 h-6 bg-[#f00856] rounded-full inline-block"></span>
-      1. Productos y Autenticidad
-    </h2>
-    <p class="text-slate-300 leading-relaxed">
-      <strong>Collectibles Uruguay</strong> posee más de 13 años de trayectoria en el mercado y opera como distribuidor autorizado oficial de destacadas marcas internacionales en el país. 
-      Nos comprometemos a entregar únicamente productos oficiales, en perfectas condiciones y embalajes sellados de fábrica.
-    </p>
-  </div>
-
-  <div class="border-t border-white/5 pt-8">
-    <h2 class="text-xl md:text-2xl font-black text-white mb-4 tracking-tight flex items-center gap-3">
-      <span class="w-1.5 h-6 bg-[#f00856] rounded-full inline-block"></span>
-      2. Responsabilidad de Datos
-    </h2>
-    <p class="text-slate-300 leading-relaxed">
-      Es responsabilidad exclusiva del cliente proveer con absoluta precisión los datos para la facturación y el domicilio de entrega. 
-      La empresa no se responsabiliza por demoras o retornos de paquetes derivados de información incorrecta suministrada por el usuario.
-    </p>
-  </div>
-
-  <div class="border-t border-white/5 pt-8">
-    <h2 class="text-xl md:text-2xl font-black text-white mb-4 tracking-tight flex items-center gap-3">
-      <span class="w-1.5 h-6 bg-[#f00856] rounded-full inline-block"></span>
-      3. Pautas Logísticas y Entrega
-    </h2>
-    <ul class="list-none space-y-3.5 my-6 pl-0">
-      <li class="flex items-start gap-3">
-        <span class="text-[#f00856] font-bold text-base mt-0.5">•</span>
-        <span class="text-slate-300">Las fotos e imágenes son ilustrativas; las tonalidades y colores reales pueden diferir levemente de la pantalla.</span>
-      </li>
-      <li class="flex items-start gap-3">
-        <span class="text-[#f00856] font-bold text-base mt-0.5">•</span>
-        <span class="text-slate-300">Las medidas y pesos descritos son provistos directamente por el fabricante del artículo.</span>
-      </li>
-      <li class="flex items-start gap-3">
-        <span class="text-[#f00856] font-bold text-base mt-0.5">•</span>
-        <span class="text-slate-300">Todo producto es transportado y despachado con la protección adecuada para conservar su estado de colección.</span>
-      </li>
-      <li class="flex items-start gap-3">
-        <span class="text-[#f00856] font-bold text-base mt-0.5">•</span>
-        <span class="text-slate-300"><strong>SoyDelivery / Flex (Entregas Express):</strong> Operado bajo el modelo BYOC (Cuenta Propia del Vendedor). Cada vendedor que ofrece Flex conecta sus propias credenciales comerciales de SoyDelivery, prepara y despacha de forma independiente desde su tienda física y abona el servicio directamente al operador postal.</span>
-      </li>
-    </ul>
-  </div>
-
-  <div class="border-t border-white/5 pt-8">
-    <h2 class="text-xl md:text-2xl font-black text-white mb-4 tracking-tight flex items-center gap-3">
-      <span class="w-1.5 h-6 bg-[#f00856] rounded-full inline-block"></span>
-      4. Cambios y Derechos de Devolución
-    </h2>
-    <p class="text-slate-300 leading-relaxed">
-      El comprador puede solicitar la devolución del pago o desistimiento de la compra dentro de los primeros 5 días hábiles desde la entrega del paquete. 
-      Posteriormente, el cliente tiene hasta 30 días para realizar cambios físicos de productos en stock, siempre y cuando se encuentren cerrados y en perfecto estado.
-    </p>
-  </div>
-
-  <div class="border-t border-white/5 pt-8">
-    <h2 class="text-xl md:text-2xl font-black text-white mb-4 tracking-tight flex items-center gap-3">
-      <span class="w-1.5 h-6 bg-[#f00856] rounded-full inline-block"></span>
-      5. Seguridad de Cuentas de Usuario
-    </h2>
-    <p class="text-slate-300 leading-relaxed">
-      El usuario es responsable de mantener la confidencialidad de sus datos de acceso. La transferencia de cuentas entre diferentes personas está prohibida, y nos reservamos el derecho de desactivar cuentas que demuestren comportamiento abusivo o fraudulento.
-    </p>
-  </div>
-
-  <div class="border-t border-white/5 pt-8">
-    <h2 class="text-xl md:text-2xl font-black text-white mb-4 tracking-tight flex items-center gap-3">
-      <span class="w-1.5 h-6 bg-[#f00856] rounded-full inline-block"></span>
-      6. Propiedad Intelectual y Derechos de Autor
-    </h2>
-    <p class="text-slate-300 leading-relaxed mb-8">
-      El diseño de la tienda, logotipos, banners, textos y material gráfico están protegidos por derechos de propiedad intelectual. Queda estrictamente prohibida la copia, reproducción o distribución de cualquier elemento sin autorización previa de la empresa.
-    </p>
-  </div>
+<div class="rounded-2xl border border-white/10 bg-white/[0.02] p-6 md:p-8 mb-8"><p class="text-base md:text-lg text-slate-200 leading-relaxed font-semibold mb-0">Bienvenido a Collectibles Uruguay. Al acceder, navegar o utilizar este sitio web, usted acepta los siguientes términos y condiciones, aplicables según la modalidad de compra o servicio contratado.</p></div>
+<h2>1. Condiciones generales</h2>
+<h3>1.1. Responsabilidad de datos</h3>
+<p>Es responsabilidad del cliente proporcionar información correcta y actualizada para la facturación, el procesamiento de las compras y la entrega de los productos.</p>
+<p>Collectibles no será responsable por demoras o inconvenientes directamente derivados de información incorrecta proporcionada por el cliente, sin perjuicio de los derechos establecidos por la legislación aplicable.</p>
+<h3>1.2. Información de productos</h3>
+<p>Las fotografías e imágenes de los productos son ilustrativas. Las tonalidades y colores reales pueden diferir levemente de los visualizados en pantalla.</p>
+<p>Las características, dimensiones y pesos publicados se basan en la información proporcionada por los fabricantes o proveedores.</p>
+<h3>1.3. Seguridad de cuentas de usuario</h3>
+<p>El usuario es responsable de mantener la confidencialidad de sus datos de acceso.</p>
+<p>Las cuentas son personales e intransferibles. Collectibles se reserva el derecho de suspender aquellas cuentas que presenten comportamientos fraudulentos o abusivos.</p>
+<h3>1.4. Propiedad intelectual y derechos de autor</h3>
+<p>El diseño de la tienda, logotipos, banners, textos y demás materiales propios de Collectibles se encuentran protegidos por los derechos de propiedad intelectual correspondientes.</p>
+<p>Queda prohibida su reproducción, distribución o utilización no autorizada.</p>
+<p>Las marcas y los elementos gráficos de terceros pertenecen a sus respectivos titulares.</p>
+<h2>2. Compras nacionales</h2>
+<h3>2.1. Actividad comercial</h3>
+<p>Las operaciones comerciales nacionales realizadas a través de Collectibles Uruguay son gestionadas por <strong>Sagittarius Importaciones SRL, RUT 217170080010</strong>.</p>
+<p>Collectibles Uruguay cuenta con más de 13 años de trayectoria en el mercado, comercializando productos oficiales de reconocidas marcas internacionales.</p>
+<p>Nos comprometemos a ofrecer productos originales, conforme a las características y condiciones indicadas en cada publicación.</p>
+<h3>2.2. Precios, moneda e impuestos</h3>
+<p>Todos los precios correspondientes a productos nacionales publicados en la plataforma están expresados en pesos uruguayos (UYU) e incluyen el Impuesto al Valor Agregado (IVA) correspondiente.</p>
+<p>Los precios, promociones y disponibilidad de los productos serán los informados en la plataforma al momento de confirmar la compra.</p>
+<p>Los costos de envío y demás servicios adicionales, cuando correspondan, serán informados antes de finalizar la operación.</p>
+<h3>2.3. Envíos y entregas</h3>
+<p>Las compras nacionales serán despachadas mediante las modalidades de entrega y operadores logísticos disponibles en la plataforma.</p>
+<p>Los costos y plazos estimados de entrega serán informados durante el proceso de compra.</p>
+<p>Los productos serán acondicionados con la protección adecuada para preservar su estado durante el transporte.</p>
+<h3>2.4. Cambios y devoluciones</h3>
+<p>El consumidor podrá ejercer su derecho de arrepentimiento dentro de los plazos y condiciones establecidos por la legislación vigente.</p>
+<p>Adicionalmente, Collectibles ofrece un plazo de hasta 30 días para realizar cambios de productos en stock, siempre que se encuentren cerrados y en perfecto estado, sin perjuicio de los derechos legales del consumidor.</p>
+<h2>3. Compras internacionales</h2>
+<h3>3.1. Modalidad del servicio</h3>
+<p><strong>PixelsnCodes LLC, con identificación tributaria EIN 38-4417726</strong>, presta servicios de intermediación comercial a Collectibles, facilitando y gestionando la adquisición de productos comercializados por tiendas y proveedores internacionales.</p>
+<p>El servicio comprende la gestión de la compra y la coordinación de la entrega en la dirección de recepción seleccionada por el cliente, conforme a las modalidades disponibles en la plataforma.</p>
+<h3>3.2. Precios, moneda y disponibilidad</h3>
+<p>Los precios correspondientes a productos y servicios de compras internacionales publicados en la plataforma están expresados en dólares estadounidenses (USD).</p>
+<p>Los precios y la disponibilidad de los productos internacionales están sujetos a las condiciones de los proveedores de origen.</p>
+<p>Los importes, costos, impuestos y servicios incluidos en la operación serán informados al cliente antes de confirmar la compra.</p>
+<p>En caso de corresponder, los costos de conversión de moneda o cargos adicionales aplicados por las instituciones financieras estarán sujetos a las condiciones del medio de pago utilizado.</p>
+<h3>3.3. Envíos internacionales</h3>
+<p>El cliente podrá seleccionar el operador logístico o courier internacional de su preferencia, conforme a las modalidades disponibles en la plataforma.</p>
+<p>Cuando el servicio contemple la entrega en una dirección dentro de Estados Unidos, el transporte internacional posterior y los trámites aduaneros serán gestionados mediante el operador logístico seleccionado por el cliente.</p>
+<h3>3.4. Régimen aduanero y tributario</h3>
+<p>Las compras internacionales estarán sujetas a la normativa aduanera y tributaria vigente en el país de destino.</p>
+<p>El cliente podrá acogerse a los regímenes de importación y franquicias personales disponibles, siempre que cumpla con los requisitos establecidos por las autoridades correspondientes.</p>
+<p>Los costos de transporte internacional, tributos aduaneros y demás cargos que no estén incluidos en el servicio contratado serán identificados como tales durante el proceso de compra.</p>
+<h3>3.5. Condiciones comerciales</h3>
+<p>Las compras internacionales constituyen una modalidad de servicio diferenciada de las compras nacionales y podrán estar sujetas a distintas condiciones comerciales, medios de pago, plazos de entrega, cancelaciones, devoluciones y garantías.</p>
+<p>Las condiciones aplicables serán informadas durante el proceso de compra, sin perjuicio de los derechos que correspondan al consumidor conforme a la legislación vigente.</p>
+<h2>4. Atención al cliente</h2>
+<p>Las consultas, solicitudes y reclamos relacionados con las compras nacionales e internacionales podrán realizarse a través de los canales oficiales de atención al cliente de Collectibles.</p>
+<p><strong>Correo electrónico:</strong> <a href="mailto:info@collectibles.com.uy">info@collectibles.com.uy</a></p>
+<p><strong>Sitio web:</strong> <a href="https://collectibles.com.uy">https://collectibles.com.uy</a></p>
 </div>`;
     }
 
@@ -418,8 +389,7 @@ export default function DynamicPage({ forcedSlug }: { forcedSlug?: string }) {
   // Sidebar navigation links
   const docLinks = useMemo(() => [
     { name: 'Privacidad', slug: 'pol-ticas-de-privacidad', href: '/page/pol-ticas-de-privacidad' },
-    { name: 'Términos', slug: 'terminos', href: '/page/terminos' },
-    { name: 'Condiciones', slug: 'condiciones-de-compra', href: '/page/condiciones-de-compra' },
+    { name: 'Términos y Condiciones', slug: 'terminos', href: '/page/terminos' },
     { name: 'Devoluciones', slug: 'envios-devoluciones', href: '/page/envios-devoluciones' },
     { name: 'Nosotros', slug: 'nosotros', href: '/page/nosotros' },
     { name: 'Contacto', slug: 'contact', href: '/contact' },

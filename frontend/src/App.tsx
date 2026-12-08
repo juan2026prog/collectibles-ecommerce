@@ -195,6 +195,7 @@ function App() {
                     <Route path="/producto/:slug" element={<ProductDetail />} />
                     <Route path="/p/:slug" element={<ProductDetail />} />
                     <Route path="/store/:slug" element={<MarketplaceGuard><VendorStorefront /></MarketplaceGuard>} />
+                    <Route path="/page/condiciones-de-compra" element={<Navigate to="/page/terminos" replace />} />
                     <Route path="/page/:slug" element={<DynamicPage />} />
                     <Route path="/collection/:slug" element={<Shop />} />
                     <Route path="/intl" element={<InternationalStorefront />} />
@@ -205,7 +206,7 @@ function App() {
                     <Route path="/vendor_prueba" element={<VendorPrueba />} />
                     <Route path="/terms" element={<Navigate to="/page/terminos" replace />} />
                     <Route path="/privacy" element={<Navigate to="/page/pol-ticas-de-privacidad" replace />} />
-                    <Route path="/help" element={<Navigate to="/page/condiciones-de-compra" replace />} />
+                    <Route path="/help" element={<Navigate to="/page/terminos" replace />} />
                     <Route path="/cart" element={<Cart />} />
                     <Route path="/checkout" element={<Checkout />} />
                     <Route path="/checkout/success" element={<CheckoutSuccess />} />

@@ -328,10 +328,18 @@ export default function StorefrontLayout() {
       try {
         const parsed = JSON.parse(customFooterStr);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed.map((item: any) => ({
+          const links: { label: string; href: string }[] = parsed.map((item: any) => ({
             label: item.label,
             href: item.url
           }));
+          const isTerms = (href: string) => ['/page/terminos', '/page/condiciones-de-compra', '/terms', '/help'].includes(href);
+          let hasTerms = false;
+          return links.flatMap(link => {
+            if (!isTerms(link.href)) return [link];
+            if (hasTerms) return [];
+            hasTerms = true;
+            return [{ label: 'Términos y Condiciones', href: '/page/terminos' }];
+          });
         }
       } catch (e) {
         console.error('Error parsing appearance_footer_menu_json:', e);
@@ -339,10 +347,9 @@ export default function StorefrontLayout() {
     }
 
     return [
-      { label: 'Condiciones de Compra', href: '/page/condiciones-de-compra' },
       { label: 'Políticas de Privacidad', href: '/page/pol-ticas-de-privacidad' },
       { label: 'Envios/Devoluciones', href: '/page/envios-devoluciones' },
-      { label: 'Términos y condiciones', href: '/page/terminos' },
+      { label: 'Términos y Condiciones', href: '/page/terminos' },
     ];
   }, [settings]);
 
