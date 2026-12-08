@@ -197,8 +197,10 @@ serve(async (req) => {
         const senderPhone = s.dac?.phone || vendor.contact_phone || "N/A";
         const senderAddress = s.dac?.dispatch_address || vendor.pickup_address || "N/A";
         observationsOverride = `REMITENTE: ${senderName} (Tel: ${senderPhone}, Despacha: ${senderAddress}). ${observationsOverride}`.trim();
-        dacCreds.remitente = senderName;
-        dacCreds.telefonoRemitente = senderPhone !== "N/A" ? senderPhone : "";
+        if (dacCreds) {
+          dacCreds.remitente = senderName;
+          dacCreds.telefonoRemitente = senderPhone !== "N/A" ? senderPhone : "";
+        }
 
         // Enforce vendor DAC sub-mode permissions (backwards-compatible: undefined !== false)
         const requestedMode = (suborderData?.shipping_mode || resolvedShippingAddress?.dac_delivery_mode || 'home').toLowerCase();
