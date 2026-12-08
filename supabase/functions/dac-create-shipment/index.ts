@@ -192,7 +192,34 @@ serve(async (req) => {
       throw new Error("Credenciales DAC incompletas.");
     }
 
-    const shippingAddress = resolvedShippingAddress || {};
+    const shippingAddress = { ...(resolvedShippingAddress || {}) };
+    if (isSuborder && suborderData && (suborderData.shipping_method === 'collectibles_pickup' || suborderData.pickup_type === 'collectibles')) {
+      const { data: cpSetting } = await supabase
+        .from('site_settings')
+        .select('value')
+        .eq('key', 'collectibles_pickup_point')
+        .maybeSingle();
+      let cpPoint = { name: 'Local Collectibles', address: 'Vázquez 1418', city: 'Montevideo', department: 'Montevideo' };
+      if (cpSetting?.value) {
+        try {
+          const parsed = JSON.parse(cpSetting.value);
+          cpPoint = {
+            name: parsed.name || cpPoint.name,
+            address: parsed.address || cpPoint.address,
+            city: parsed.city || cpPoint.city,
+            department: parsed.department || cpPoint.department,
+          };
+        } catch {
+          // keep defaults
+        }
+      }
+      shippingAddress.dac_delivery_mode = 'home';
+      shippingAddress.street = cpPoint.address;
+      shippingAddress.city = cpPoint.city;
+      shippingAddress.department = cpPoint.department;
+      observationsOverride = `DESTINO RETIRO EN COLLECTIBLES (${cpPoint.name}) - Suborden ${suborderNumber}. ${observationsOverride}`.trim();
+    }
+
     const recipientName = (customer_name || `${shippingAddress.first_name || ""} ${shippingAddress.last_name || ""}`.trim() || 'Cliente').trim();
     const recipientPhone = (customer_phone || resolvedCustomerPhone || shippingAddress.phone || 'N/A').trim();
     const resolvedCity = (customer_city || shippingAddress.city || 'N/A').trim();

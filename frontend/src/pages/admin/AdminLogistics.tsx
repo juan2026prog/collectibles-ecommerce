@@ -2,12 +2,13 @@ import React, { useState, useEffect, useMemo } from 'react';
 import {
   Truck, MapPin, Save, QrCode, FileText, CheckCircle2, ChevronRight, X, Edit2, Check,
   ToggleLeft, ToggleRight, Settings, Info, AlertCircle, RefreshCw, Calculator, Plus, Trash2,
-  Eye, Activity, Clock, AlertTriangle
+  Eye, Activity, Clock, AlertTriangle, PackageCheck
 } from 'lucide-react';
 import { useToast } from '../../components/admin/Toast';
 import { supabase } from '../../lib/supabase';
 import { updateCachedSettings } from '../../hooks/useSiteSettings';
 import ShipmentLabelModal from '../../components/ShipmentLabelModal';
+import AdminCollectiblesPickupPanel from '../../components/admin/AdminCollectiblesPickupPanel';
 
 const INITIAL_ZONES = {
   near: { price: 169, label: 'Zonas cercanas', id: 'near', subzones: ['Zona 5', 'Zona 6', 'Zona 7'], barrios: [
@@ -43,7 +44,7 @@ function getSlaStatus(shipment: any): { label: string; color: string; breached: 
 }
 
 export default function AdminLogistics() {
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'soydelivery' | 'dac' | 'general' | 'ues' | 'control-tower'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'soydelivery' | 'dac' | 'general' | 'ues' | 'control-tower' | 'collectibles-pickup'>('dashboard');
 
   // Dashboard Stats State
   const [dbStats, setDbStats] = useState<{
@@ -1053,6 +1054,14 @@ Intentos Cola: ${qItem?.attempts || 0}
             }`}
           >
             <QrCode className="w-4 h-4 mr-1.5 shrink-0" /> Formato de Etiquetas
+          </button>
+          <button
+            onClick={() => setActiveTab('collectibles-pickup')}
+            className={`whitespace-nowrap flex items-center px-3 py-2 rounded-xl font-bold text-xs transition-all min-h-[44px] shrink-0 ${
+              activeTab === 'collectibles-pickup' ? 'bg-[#f00856] text-white shadow-sm' : 'bg-gray-100 dark:bg-slate-800 text-gray-600 dark:text-gray-300 hover:bg-gray-200'
+            }`}
+          >
+            <PackageCheck className="w-4 h-4 mr-1.5 shrink-0" /> Retiro en Collectibles
           </button>
         </div>
       </div>
@@ -2459,6 +2468,9 @@ Intentos Cola: ${qItem?.attempts || 0}
           </div>
         </div>
       )}
+
+      {/* TAB CONTENT: RETIRO EN COLLECTIBLES & RECEPCIÓN */}
+      {activeTab === 'collectibles-pickup' && <AdminCollectiblesPickupPanel />}
 
       {/* TAB CONTENT: TORRE DE CONTROL */}
       {activeTab === 'control-tower' && (

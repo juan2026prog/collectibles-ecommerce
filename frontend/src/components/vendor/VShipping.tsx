@@ -3,15 +3,35 @@ import { useSearchParams } from 'react-router-dom';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../components/admin/Toast';
-import { 
-  Truck, Store, Package, AlertTriangle, CheckCircle, XCircle, 
-  MapPin, Plus, Trash2, Shield, Settings, Info, Check, RefreshCw, Sparkles, Eye, Sliders 
+import {
+  Truck,
+  Store,
+  Package,
+  AlertTriangle,
+  MapPin,
+  Plus,
+  Trash2,
+  Shield,
+  Settings,
+  Info,
+  Check,
+  RefreshCw,
+  Sparkles,
+  Eye,
+  Sliders,
+  Zap,
+  Building2,
+  Clock,
+  Edit3,
+  ChevronDown,
+  ChevronUp,
+  CheckCircle2,
 } from 'lucide-react';
 import VendorLabelPreviewModal from './VendorLabelPreviewModal';
 import VDistrilogicIntegration from './VDistrilogicIntegration';
 import VDacIntegrationModal from './VDacIntegrationModal';
 import VSoyDeliveryIntegrationModal from './VSoyDeliveryIntegrationModal';
-import { isLocationInSoyDeliveryZone, isSoyDeliveryAvailableForVendor } from '../../utils/uruguayLocations';
+import { isLocationInSoyDeliveryZone } from '../../utils/uruguayLocations';
 
 interface DispatchAddress {
   id: string;
@@ -23,6 +43,13 @@ interface DispatchAddress {
   phone: string | null;
   is_default: boolean;
 }
+
+const URUGUAY_DEPARTMENTS = [
+  'Artigas', 'Canelones', 'Cerro Largo', 'Colonia', 'Durazno',
+  'Flores', 'Florida', 'Lavalleja', 'Maldonado', 'Montevideo',
+  'Paysandú', 'Río Negro', 'Rivera', 'Rocha', 'Salto',
+  'San José', 'Soriano', 'Tacuarembó', 'Treinta y Tres',
+];
 
 export default function VShipping() {
   const { user } = useAuth();
@@ -36,19 +63,17 @@ export default function VShipping() {
       const focus = searchParams.get('focus');
       if (focus === 'dispatch-address') {
         setTimeout(() => {
-          const el = document.getElementById('dispatch-address-section');
-          if (el) el.scrollIntoView({ behavior: 'smooth' });
+          document.getElementById('dispatch-address-section')?.scrollIntoView({ behavior: 'smooth' });
         }, 150);
       } else if (focus === 'shipping-methods') {
         setTimeout(() => {
-          const el = document.getElementById('shipping-methods-section');
-          if (el) el.scrollIntoView({ behavior: 'smooth' });
+          document.getElementById('shipping-methods-section')?.scrollIntoView({ behavior: 'smooth' });
         }, 150);
       }
     }
   }, [loading, searchParams]);
 
-  // 1. Settings en vendors.shipping_settings (Centralized Collectibles Envíos + Pickup/Manual)
+  // 1. Settings in vendors.shipping_settings (single source of truth)
   const [shippingData, setShippingData] = useState({
     dac: {
       active: false,
@@ -59,30 +84,49 @@ export default function VShipping() {
       hours: '',
       preferred_agency: '',
       allow_pickup_agency: true,
-      allow_home_delivery: true
+      allow_home_delivery: true,
     },
-    ues: { active: false },
     soydelivery: { active: false },
-    correo_uruguayo: { active: false },
-    pickup: { active: false, address: '', department: 'Montevideo', city: '', phone: '', hours: '', instructions: '' },
-    manual: { active: false, method_name: '', fixed_cost: '', instructions: '', estimated_time: '' },
+    pickup: {
+      active: false,
+      address: '',
+      department: 'Montevideo',
+      city: '',
+      phone: '',
+      hours: '',
+      instructions: '',
+    },
+    collectibles_pickup: { active: false },
+    manual: {
+      active: false,
+      method_name: '',
+      fixed_cost: '',
+      instructions: '',
+      estimated_time: '',
+    },
     free_shipping: { active: false, min_amount: '' },
     cutoff_time: '14:00',
     dispatch_days: ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'],
-    preparation_days: 0
+    preparation_days: 0,
   });
-  const [shipsToArgentina, setShipsToArgentina] = useState(false);
+
   const [globalProviders, setGlobalProviders] = useState<any[]>([]);
+  const [collectiblesPickupActive, setCollectiblesPickupActive] = useState(true);
   const [vendorObj, setVendorObj] = useState<any>(null);
   const [dacOffices, setDacOffices] = useState<any[]>([]);
 
-  // 2. Direcciones de Despacho (Remitente)
+  // 2. Dispatch Addresses (Remitente)
   const [dispatchAddresses, setDispatchAddresses] = useState<DispatchAddress[]>([]);
-  const defaultAddress = dispatchAddresses.find(a => a.is_default);
-  const isSoyDeliveryAvailable = defaultAddress 
-    ? isLocationInSoyDeliveryZone(defaultAddress.department, defaultAddress.city) 
+  const defaultAddress = dispatchAddresses.find((a) => a.is_default) || dispatchAddresses[0];
+  const isDefaultAddressValid = Boolean(
+    defaultAddress?.address?.trim() && defaultAddress?.city?.trim() && defaultAddress?.department?.trim()
+  );
+  const isSoyDeliveryAvailable = defaultAddress
+    ? isLocationInSoyDeliveryZone(defaultAddress.department, defaultAddress.city)
     : false;
+
   const [showAddressForm, setShowAddressForm] = useState(false);
+  const [editingAddressId, setEditingAddressId] = useState<string | null>(null);
   const [savingAddress, setSavingAddress] = useState(false);
   const [newAddress, setNewAddress] = useState({
     name: '',
@@ -91,7 +135,7 @@ export default function VShipping() {
     department: 'Montevideo',
     postal_code: '',
     phone: '',
-    is_default: false
+    is_default: false,
   });
 
   // 3. ML Logistics Assistant Wizard
@@ -100,35 +144,23 @@ export default function VShipping() {
   const [showMlWizard, setShowMlWizard] = useState(false);
   const [wizardLoading, setWizardLoading] = useState(false);
   const [wizardResult, setWizardResult] = useState<any>(null);
-  const [mlNickname, setMlNickname] = useState('');
 
-  // 4. Vendor settings preview states
+  // 4. Modals & Advanced BYOC section
   const [showPreviewModal, setShowPreviewModal] = useState(false);
-
-  // 5. Distrilogic BYOC connection state
+  const [showAdvancedByoc, setShowAdvancedByoc] = useState(false);
   const [distrilogicConn, setDistrilogicConn] = useState<any>(null);
   const [showDistrilogicModal, setShowDistrilogicModal] = useState(false);
   const [distrilogicModalTab, setDistrilogicModalTab] = useState<'credentials' | 'services'>('credentials');
-
-  // 6. DAC Hybrid connection state
   const [dacConn, setDacConn] = useState<any>(null);
   const [showDacModal, setShowDacModal] = useState(false);
-
-  // 7. SoyDelivery BYOC connection state
   const [soyDeliveryConn, setSoyDeliveryConn] = useState<any>(null);
   const [showSoyDeliveryModal, setShowSoyDeliveryModal] = useState(false);
 
-  const departments = [
-    'Artigas', 'Canelones', 'Cerro Largo', 'Colonia', 'Durazno', 
-    'Flores', 'Florida', 'Lavalleja', 'Maldonado', 'Montevideo', 
-    'Paysandú', 'Río Negro', 'Rivera', 'Rocha', 'Salto', 
-    'San José', 'Soriano', 'Tacuarembó', 'Treinta y Tres'
-  ];
+  const isProviderActive = (code: string) =>
+    globalProviders.some((p) => p.code === code && p.is_active && p.status === 'active');
 
   const getSoyDeliveryBadge = () => {
-    if (!soyDeliveryConn) {
-      return { text: 'No configurado', class: 'bg-gray-100 text-gray-700 border border-gray-200' };
-    }
+    if (!soyDeliveryConn) return { text: 'No configurado', class: 'bg-gray-100 text-gray-700 border border-gray-200' };
     if (soyDeliveryConn.connection_status === 'connected' && soyDeliveryConn.enabled) {
       return { text: 'Conectado', class: 'bg-emerald-100 text-emerald-800 border border-emerald-200' };
     }
@@ -141,192 +173,165 @@ export default function VShipping() {
     return { text: 'Configurado', class: 'bg-blue-100 text-blue-800 border border-blue-200' };
   };
 
+  const getDistrilogicBadge = () => {
+    if (!distrilogicConn) return { text: 'No configurado', class: 'bg-gray-100 text-gray-700 border border-gray-200' };
+    const status = distrilogicConn.connection_status;
+    if (status === 'disabled') return { text: 'Desactivado', class: 'bg-slate-100 text-slate-700 border border-slate-200' };
+    if (status === 'error') return { text: 'Error de conexión', class: 'bg-red-100 text-red-800 border border-red-200' };
+    if (status === 'connected' && distrilogicConn.last_tested_at) {
+      return { text: 'Conectado', class: 'bg-emerald-100 text-emerald-800 border border-emerald-200' };
+    }
+    if (status === 'connected') return { text: 'Configurado', class: 'bg-blue-100 text-blue-800 border border-blue-200' };
+    return { text: 'No configurado', class: 'bg-gray-100 text-gray-700 border border-gray-200' };
+  };
+
   const loadData = async () => {
     if (!user) return;
     try {
-      // Run queries in parallel
-      const [vendorRes, addrRes, mlRes, provRes, distrilogicRes, dacRes, soyDeliveryRes] = await Promise.all([
-        Promise.resolve(
-          supabase
-            .from('vendors')
-            .select('store_name, logo_url, slug, contact_phone, pickup_address, shipping_settings, ships_to_argentina')
-            .eq('id', user.id)
-            .single()
-        )
-          .then(res => ({ success: true, data: res.data, error: res.error }))
-          .catch(err => ({ success: false, data: null, error: err })),
-
-        Promise.resolve(
-          supabase
-            .from('vendor_dispatch_addresses')
-            .select('*')
-            .eq('vendor_id', user.id)
-            .order('is_default', { ascending: false })
-            .order('created_at', { ascending: false })
-        )
-          .then(res => ({ success: true, data: res.data, error: res.error }))
-          .catch(err => ({ success: false, data: null, error: err })),
-
-        Promise.resolve(
-          supabase
-            .from('ml_seller_accounts')
-            .select('id, nickname, seller_id')
-            .eq('vendor_id', user.id)
-            .maybeSingle()
-        )
-          .then(res => ({ success: true, data: res.data, error: res.error }))
-          .catch(err => ({ success: false, data: null, error: err })),
-
-        Promise.resolve(
-          supabase
-            .from('shipping_providers')
-            .select('code, name, is_active, status')
-        )
-          .then(res => ({ success: true, data: res.data, error: res.error }))
-          .catch(err => ({ success: false, data: null, error: err })),
-
-        Promise.resolve(
-          supabase
-            .from('vendor_shipping_connections')
-            .select('*')
-            .eq('vendor_id', user.id)
-            .eq('provider', 'distrilogic')
-            .maybeSingle()
-        )
-          .then(res => ({ success: true, data: res.data, error: res.error }))
-          .catch(err => ({ success: false, data: null, error: err })),
-
-        Promise.resolve(
-          supabase
-            .from('vendor_shipping_connections')
-            .select('*')
-            .eq('vendor_id', user.id)
-            .eq('provider', 'dac')
-            .maybeSingle()
-        )
-          .then(res => ({ success: true, data: res.data, error: res.error }))
-          .catch(err => ({ success: false, data: null, error: err })),
-
-        Promise.resolve(
-          supabase
-            .from('vendor_shipping_connections')
-            .select('*')
-            .eq('vendor_id', user.id)
-            .eq('provider', 'soydelivery')
-            .maybeSingle()
-        )
-          .then(res => ({ success: true, data: res.data, error: res.error }))
-          .catch(err => ({ success: false, data: null, error: err }))
+      const [
+        vendorRes,
+        addrRes,
+        mlRes,
+        provRes,
+        distrilogicRes,
+        dacRes,
+        soyDeliveryRes,
+        pickupPointRes,
+      ] = await Promise.all([
+        supabase
+          .from('vendors')
+          .select('store_name, logo_url, slug, contact_phone, pickup_address, shipping_settings')
+          .eq('id', user.id)
+          .single(),
+        supabase
+          .from('vendor_dispatch_addresses')
+          .select('*')
+          .eq('vendor_id', user.id)
+          .order('is_default', { ascending: false })
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('ml_seller_accounts')
+          .select('id, nickname, seller_id')
+          .eq('vendor_id', user.id)
+          .maybeSingle(),
+        supabase.from('shipping_providers').select('code, name, is_active, status'),
+        supabase
+          .from('vendor_shipping_connections')
+          .select('*')
+          .eq('vendor_id', user.id)
+          .eq('provider', 'distrilogic')
+          .maybeSingle(),
+        supabase
+          .from('vendor_shipping_connections')
+          .select('*')
+          .eq('vendor_id', user.id)
+          .eq('provider', 'dac')
+          .maybeSingle(),
+        supabase
+          .from('vendor_shipping_connections')
+          .select('*')
+          .eq('vendor_id', user.id)
+          .eq('provider', 'soydelivery')
+          .maybeSingle(),
+        supabase
+          .from('site_settings')
+          .select('value')
+          .eq('key', 'collectibles_pickup_point')
+          .maybeSingle(),
       ]);
 
-      if (distrilogicRes?.success) {
-        setDistrilogicConn(distrilogicRes.data);
-      } else {
-        setDistrilogicConn(null);
-      }
+      setDistrilogicConn(distrilogicRes.data || null);
+      setDacConn(dacRes.data || null);
+      setSoyDeliveryConn(soyDeliveryRes.data || null);
+      if (provRes.data) setGlobalProviders(provRes.data);
 
-      if (dacRes?.success) {
-        setDacConn(dacRes.data);
-      } else {
-        setDacConn(null);
-      }
-
-      if (soyDeliveryRes?.success) {
-        setSoyDeliveryConn(soyDeliveryRes.data);
-      } else {
-        setSoyDeliveryConn(null);
-      }
-
-      // Process providers result
-      if (provRes.success && provRes.data) {
-        setGlobalProviders(provRes.data);
-      }
-
-      // Process dispatch addresses result first
-      let loadedAddresses = [];
-      if (addrRes.success && addrRes.data) {
-        setDispatchAddresses(addrRes.data);
-        loadedAddresses = addrRes.data;
-      } else if (addrRes.error) {
-        console.error("Error loading dispatch addresses:", addrRes.error);
-      }
-
-      // Process vendor result
-      if (vendorRes.success && vendorRes.data) {
-        setVendorObj(vendorRes.data);
-        const optIn = !!(vendorRes.data.ships_to_argentina ?? (vendorRes.data.shipping_settings as any)?.ships_to_argentina);
-        setShipsToArgentina(optIn);
-        if (vendorRes.data.shipping_settings) {
-          const s = vendorRes.data.shipping_settings as any;
-          const defaultAddr = loadedAddresses.find((a: any) => a.is_default);
-          const isSDAvail = defaultAddr ? isLocationInSoyDeliveryZone(defaultAddr.department, defaultAddr.city) : false;
-
-          setShippingData({
-            dac: {
-              active: s.dac?.active || false,
-              dispatch_address: s.dac?.dispatch_address || '',
-              city: s.dac?.city || '',
-              department: s.dac?.department || 'Montevideo',
-              phone: s.dac?.phone || '',
-              hours: s.dac?.hours || '',
-              preferred_agency: s.dac?.preferred_agency || '',
-              allow_pickup_agency: s.dac?.allow_pickup_agency !== undefined ? s.dac.allow_pickup_agency : true,
-              allow_home_delivery: s.dac?.allow_home_delivery !== undefined ? s.dac.allow_home_delivery : true
-            },
-            ues: { active: s.ues?.active || false },
-            soydelivery: { active: isSDAvail ? (s.soydelivery?.active || false) : false },
-            correo_uruguayo: { active: s.correo_uruguayo?.active || false },
-            pickup: {
-              active: s.pickup?.active || false,
-              address: s.pickup?.address || '',
-              department: s.pickup?.department || 'Montevideo',
-              city: s.pickup?.city || '',
-              phone: s.pickup?.phone || '',
-              hours: s.pickup?.hours || '',
-              instructions: s.pickup?.instructions || ''
-            },
-            manual: {
-              active: s.manual?.active || false,
-              method_name: s.manual?.method_name || '',
-              fixed_cost: s.manual?.fixed_cost || '',
-              instructions: s.manual?.instructions || '',
-              estimated_time: s.manual?.estimated_time || ''
-            },
-            free_shipping: {
-              active: s.free_shipping?.active || false,
-              min_amount: s.free_shipping?.min_amount !== undefined && s.free_shipping?.min_amount !== null ? String(s.free_shipping.min_amount) : ''
-            },
-            cutoff_time: s.cutoff_time || '14:00',
-            dispatch_days: Array.isArray(s.dispatch_days) ? s.dispatch_days : ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'],
-            preparation_days: typeof s.preparation_days === 'number' ? s.preparation_days : 0
-          });
+      if (pickupPointRes.data?.value) {
+        try {
+          const parsed = JSON.parse(pickupPointRes.data.value);
+          setCollectiblesPickupActive(parsed.is_active !== false);
+        } catch {
+          setCollectiblesPickupActive(true);
         }
-      } else if (vendorRes.error) {
-        console.error("Error loading vendor profile:", vendorRes.error);
-        toast.error("Error al cargar perfil de vendedor");
       }
 
-      // Fetch active dac offices
+      const loadedAddresses = addrRes.data || [];
+      setDispatchAddresses(loadedAddresses);
+
+      if (vendorRes.data) {
+        setVendorObj(vendorRes.data);
+        const s = (vendorRes.data.shipping_settings as any) || {};
+        const defAddr = loadedAddresses.find((a: any) => a.is_default) || loadedAddresses[0];
+        const isSDAvail = defAddr ? isLocationInSoyDeliveryZone(defAddr.department, defAddr.city) : false;
+
+        // Backward compatibility: if dac.active is true and allow_* were never set, default to true
+        const dacBaseActive = Boolean(s.dac?.active);
+        const allowHome = s.dac?.allow_home_delivery !== undefined ? Boolean(s.dac.allow_home_delivery) : dacBaseActive || true;
+        const allowAgency = s.dac?.allow_pickup_agency !== undefined ? Boolean(s.dac.allow_pickup_agency) : dacBaseActive || true;
+
+        setShippingData({
+          dac: {
+            active: dacBaseActive,
+            dispatch_address: s.dac?.dispatch_address || defAddr?.address || '',
+            city: s.dac?.city || defAddr?.city || '',
+            department: s.dac?.department || defAddr?.department || 'Montevideo',
+            phone: s.dac?.phone || defAddr?.phone || vendorRes.data.contact_phone || '',
+            hours: s.dac?.hours || '',
+            preferred_agency: s.dac?.preferred_agency || '',
+            allow_pickup_agency: dacBaseActive ? allowAgency : false,
+            allow_home_delivery: dacBaseActive ? allowHome : false,
+          },
+          soydelivery: { active: isSDAvail ? Boolean(s.soydelivery?.active) : false },
+          pickup: {
+            active: Boolean(s.pickup?.active),
+            address: s.pickup?.address || '',
+            department: s.pickup?.department || 'Montevideo',
+            city: s.pickup?.city || '',
+            phone: s.pickup?.phone || '',
+            hours: s.pickup?.hours || '',
+            instructions: s.pickup?.instructions || '',
+          },
+          collectibles_pickup: {
+            active: Boolean(s.collectibles_pickup?.active),
+          },
+          manual: {
+            active: Boolean(s.manual?.active),
+            method_name: s.manual?.method_name || '',
+            fixed_cost: s.manual?.fixed_cost || '',
+            instructions: s.manual?.instructions || '',
+            estimated_time: s.manual?.estimated_time || '',
+          },
+          free_shipping: {
+            active: Boolean(s.free_shipping?.active),
+            min_amount:
+              s.free_shipping?.min_amount !== undefined && s.free_shipping?.min_amount !== null
+                ? String(s.free_shipping.min_amount)
+                : '',
+          },
+          cutoff_time: s.cutoff_time || '14:00',
+          dispatch_days: Array.isArray(s.dispatch_days)
+            ? s.dispatch_days
+            : ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'],
+          preparation_days: typeof s.preparation_days === 'number' ? s.preparation_days : 0,
+        });
+      } else if (vendorRes.error) {
+        toast.error('Error al cargar perfil de vendedor');
+      }
+
       const { data: offices } = await supabase
         .from('dac_offices')
         .select('k_oficina, office_name, city, department')
         .eq('is_active', true)
         .order('office_name', { ascending: true });
-      if (offices) {
-        setDacOffices(offices);
-      }
+      if (offices) setDacOffices(offices);
 
-      // Process ML account result
-      if (mlRes.success && mlRes.data) {
+      if (mlRes.data) {
         setMlAccountConnected(true);
         setMlSellerId(mlRes.data.seller_id || null);
       } else {
         setMlAccountConnected(false);
         setMlSellerId(null);
       }
-
     } catch (err: any) {
-      console.error("Critical error in loadData:", err);
       toast.error('Error al cargar datos logísticos: ' + err.message);
     } finally {
       setLoading(false);
@@ -341,34 +346,43 @@ export default function VShipping() {
     if (!user) return;
     setSaving(true);
     try {
+      const dacEffectiveActive = Boolean(shippingData.dac.allow_home_delivery || shippingData.dac.allow_pickup_agency);
+      // Sync primary dispatch address into DAC origin fields so sender info has a single authoritative source
+      const resolvedDacOriginAddress = defaultAddress?.address || shippingData.dac.dispatch_address || '';
+      const resolvedDacOriginCity = defaultAddress?.city || shippingData.dac.city || '';
+      const resolvedDacOriginDept = defaultAddress?.department || shippingData.dac.department || 'Montevideo';
+      const resolvedDacOriginPhone = defaultAddress?.phone || shippingData.dac.phone || vendorObj?.contact_phone || '';
+
       const finalShippingData = {
         ...shippingData,
-        ships_to_argentina: shipsToArgentina,
+        dac: {
+          ...shippingData.dac,
+          active: dacEffectiveActive,
+          dispatch_address: resolvedDacOriginAddress,
+          city: resolvedDacOriginCity,
+          department: resolvedDacOriginDept,
+          phone: resolvedDacOriginPhone,
+        },
         soydelivery: { active: isSoyDeliveryAvailable ? shippingData.soydelivery.active : false },
+        collectibles_pickup: { active: Boolean(shippingData.collectibles_pickup.active) },
         free_shipping: {
           active: shippingData.free_shipping.active,
-          min_amount: shippingData.free_shipping.min_amount !== '' ? Number(shippingData.free_shipping.min_amount) : 0
-        }
+          min_amount:
+            shippingData.free_shipping.min_amount !== '' ? Number(shippingData.free_shipping.min_amount) : 0,
+        },
+        ships_to_argentina: false,
       };
 
       const { error } = await supabase
         .from('vendors')
         .update({
-          shipping_settings: finalShippingData
+          shipping_settings: finalShippingData,
+          ...(defaultAddress?.address ? { pickup_address: `${defaultAddress.address}, ${defaultAddress.city}` } : {}),
         })
         .eq('id', user.id);
 
       if (error) throw error;
-
-      // Silently sync column if supported
-      try {
-        await supabase
-          .from('vendors')
-          .update({ ships_to_argentina: shipsToArgentina })
-          .eq('id', user.id);
-      } catch (e) {}
-
-      toast.success('Configuración de Collectibles Envíos guardada correctamente');
+      toast.success('Configuración logística guardada correctamente');
     } catch (err: any) {
       toast.error('Error al guardar configuración: ' + err.message);
     } finally {
@@ -376,76 +390,137 @@ export default function VShipping() {
     }
   };
 
-  const isProviderActive = (code: string) => {
-    return globalProviders.some(p => p.code === code && p.is_active && p.status === 'active');
+  const toggleDacSubMode = (subMode: 'allow_home_delivery' | 'allow_pickup_agency') => {
+    if (!isProviderActive('dac')) {
+      toast.error('DAC no está activo globalmente.');
+      return;
+    }
+    setShippingData((prev) => {
+      const nextVal = !prev.dac[subMode];
+      const nextDac = { ...prev.dac, [subMode]: nextVal };
+      nextDac.active = Boolean(nextDac.allow_home_delivery || nextDac.allow_pickup_agency);
+      return { ...prev, dac: nextDac };
+    });
   };
 
-  const getDistrilogicBadge = () => {
-    if (!distrilogicConn) return { text: 'No configurado', class: 'bg-gray-100 text-gray-700 border border-gray-200' };
-    const status = distrilogicConn.connection_status;
-    if (status === 'disabled') return { text: 'Desactivado', class: 'bg-slate-100 text-slate-700 border border-slate-200' };
-    if (status === 'error') return { text: 'Error de conexión', class: 'bg-red-100 text-red-800 border border-red-200' };
-    if (status === 'connected' && distrilogicConn.last_tested_at) return { text: 'Conectado', class: 'bg-emerald-100 text-emerald-800 border border-emerald-200' };
-    if (status === 'connected') return { text: 'Configurado', class: 'bg-blue-100 text-blue-800 border border-blue-200' };
-    return { text: 'No configurado', class: 'bg-gray-100 text-gray-700 border border-gray-200' };
-  };
+  const toggleMethod = (method: 'soydelivery' | 'pickup' | 'manual' | 'collectibles_pickup') => {
+    if (method === 'collectibles_pickup') {
+      if (!collectiblesPickupActive) {
+        toast.error('El punto de retiro de Collectibles está deshabilitado actualmente.');
+        return;
+      }
+      if (!isProviderActive('dac') && !isProviderActive('soydelivery')) {
+        toast.error('No hay operadores nacionales activos para trasladar pedidos a Collectibles.');
+        return;
+      }
+      setShippingData((prev) => ({
+        ...prev,
+        collectibles_pickup: { active: !prev.collectibles_pickup.active },
+      }));
+      return;
+    }
 
-  const toggleMethod = (method: 'dac' | 'ues' | 'soydelivery' | 'correo_uruguayo' | 'pickup' | 'manual') => {
     if (!isProviderActive(method)) {
-      toast.error("Este transportista no está activo globalmente.");
+      toast.error('Este método no está activo globalmente.');
       return;
     }
     if (method === 'soydelivery' && !isSoyDeliveryAvailable) {
-      toast.error("SoyDelivery/Flex no está disponible fuera de la zona de cobertura.");
+      toast.error('Flex no está disponible fuera de la zona de cobertura de tu dirección de despacho.');
       return;
     }
-    setShippingData(prev => ({
+    setShippingData((prev) => ({
       ...prev,
-      [method]: { ...prev[method], active: !prev[method].active }
+      [method]: { ...prev[method], active: !prev[method].active },
     }));
   };
 
   const updateSection = (section: 'dac' | 'pickup' | 'manual' | 'free_shipping', field: string, value: any) => {
-    setShippingData(prev => ({ 
-      ...prev, 
-      [section]: { ...prev[section], [field]: value } 
+    setShippingData((prev) => ({
+      ...prev,
+      [section]: { ...prev[section], [field]: value },
     }));
   };
 
-  // CRUD Direcciones de Despacho
-  const handleAddAddress = async (e: React.FormEvent) => {
+  const openNewAddressForm = () => {
+    setEditingAddressId(null);
+    setNewAddress({
+      name: '',
+      address: '',
+      city: '',
+      department: 'Montevideo',
+      postal_code: '',
+      phone: '',
+      is_default: dispatchAddresses.length === 0,
+    });
+    setShowAddressForm(true);
+  };
+
+  const openEditAddressForm = (addr: DispatchAddress) => {
+    setEditingAddressId(addr.id);
+    setNewAddress({
+      name: addr.name,
+      address: addr.address,
+      city: addr.city,
+      department: addr.department,
+      postal_code: addr.postal_code || '',
+      phone: addr.phone || '',
+      is_default: addr.is_default,
+    });
+    setShowAddressForm(true);
+  };
+
+  const handleSaveAddress = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
+    if (!newAddress.address.trim() || !newAddress.city.trim()) {
+      toast.error('Completá calle, número y ciudad.');
+      return;
+    }
     setSavingAddress(true);
     try {
-      const { error } = await supabase
-        .from('vendor_dispatch_addresses')
-        .insert({
+      if (newAddress.is_default) {
+        await supabase
+          .from('vendor_dispatch_addresses')
+          .update({ is_default: false })
+          .eq('vendor_id', user.id);
+      }
+
+      if (editingAddressId) {
+        const { error } = await supabase
+          .from('vendor_dispatch_addresses')
+          .update({
+            name: newAddress.name.trim(),
+            address: newAddress.address.trim(),
+            city: newAddress.city.trim(),
+            department: newAddress.department,
+            postal_code: newAddress.postal_code.trim() || null,
+            phone: newAddress.phone.trim() || null,
+            is_default: newAddress.is_default,
+          })
+          .eq('id', editingAddressId)
+          .eq('vendor_id', user.id);
+        if (error) throw error;
+        toast.success('Dirección de despacho actualizada');
+      } else {
+        const { error } = await supabase.from('vendor_dispatch_addresses').insert({
           vendor_id: user.id,
-          name: newAddress.name,
-          address: newAddress.address,
-          city: newAddress.city,
+          name: newAddress.name.trim(),
+          address: newAddress.address.trim(),
+          city: newAddress.city.trim(),
           department: newAddress.department,
-          postal_code: newAddress.postal_code || null,
-          phone: newAddress.phone || null,
-          is_default: newAddress.is_default
+          postal_code: newAddress.postal_code.trim() || null,
+          phone: newAddress.phone.trim() || null,
+          is_default: newAddress.is_default,
         });
-      if (error) throw error;
-      
-      toast.success('Dirección de despacho agregada');
+        if (error) throw error;
+        toast.success('Dirección de despacho agregada');
+      }
+
       setShowAddressForm(false);
-      setNewAddress({
-        name: '',
-        address: '',
-        city: '',
-        department: 'Montevideo',
-        postal_code: '',
-        phone: '',
-        is_default: false
-      });
+      setEditingAddressId(null);
       loadData();
     } catch (err: any) {
-      toast.error('Error al agregar dirección: ' + err.message);
+      toast.error('Error al guardar dirección: ' + err.message);
     } finally {
       setSavingAddress(false);
     }
@@ -454,10 +529,7 @@ export default function VShipping() {
   const handleDeleteAddress = async (id: string) => {
     if (!confirm('¿Seguro que deseas eliminar esta dirección de despacho?')) return;
     try {
-      const { error } = await supabase
-        .from('vendor_dispatch_addresses')
-        .delete()
-        .eq('id', id);
+      const { error } = await supabase.from('vendor_dispatch_addresses').delete().eq('id', id);
       if (error) throw error;
       toast.success('Dirección de despacho eliminada');
       loadData();
@@ -467,11 +539,10 @@ export default function VShipping() {
   };
 
   const handleSetDefaultAddress = async (id: string) => {
+    if (!user) return;
     try {
-      const { error } = await supabase
-        .from('vendor_dispatch_addresses')
-        .update({ is_default: true })
-        .eq('id', id);
+      await supabase.from('vendor_dispatch_addresses').update({ is_default: false }).eq('vendor_id', user.id);
+      const { error } = await supabase.from('vendor_dispatch_addresses').update({ is_default: true }).eq('id', id);
       if (error) throw error;
       toast.success('Dirección predeterminada actualizada');
       loadData();
@@ -480,12 +551,10 @@ export default function VShipping() {
     }
   };
 
-  // ML Wizard (Based on Connected Accounts)
   const runMlWizard = async () => {
     setWizardLoading(true);
     setShowMlWizard(true);
     setWizardResult(null);
-
     try {
       const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
       const session = (await supabase.auth.getSession()).data.session;
@@ -495,18 +564,13 @@ export default function VShipping() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
+          Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ 
-          action: 'get_shipping_onboarding', 
-          seller_id: mlSellerId 
-        })
+        body: JSON.stringify({ action: 'get_shipping_onboarding', seller_id: mlSellerId }),
       });
 
       const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Error al obtener datos de onboarding');
-      }
+      if (!res.ok || !data.success) throw new Error(data.error || 'Error al obtener datos de onboarding');
 
       setWizardResult({
         pickup: data.pickup,
@@ -514,18 +578,11 @@ export default function VShipping() {
         logisticType: data.logisticType,
         location: data.location || 'No detectado',
         shippingTags: data.shippingTags || [],
-        address: data.address || null
+        address: data.address || null,
       });
     } catch (err: any) {
       toast.error('Error al detectar logística: ' + err.message);
-      setWizardResult({
-        pickup: false,
-        shippingMode: null,
-        logisticType: null,
-        location: 'No detectado',
-        shippingTags: [],
-        address: null
-      });
+      setWizardResult({ pickup: false, shippingMode: null, logisticType: null, location: 'No detectado', shippingTags: [], address: null });
     } finally {
       setWizardLoading(false);
     }
@@ -538,45 +595,56 @@ export default function VShipping() {
     const hasFlex = (tags.includes('flex') || tags.includes('envios_rapidos')) && isSoyDeliveryAvailable;
     const hasPickup = wizardResult.pickup;
 
-    setShippingData(prev => ({
+    setShippingData((prev) => ({
       ...prev,
-      dac: { ...prev.dac, active: mode === 'me2' ? true : prev.dac.active },
-      ues: { active: mode === 'me2' ? true : prev.ues.active },
-      soydelivery: { active: hasFlex }, // Set explicitly to false if not available
-      correo_uruguayo: { active: (!isSoyDeliveryAvailable && (tags.includes('flex') || tags.includes('envios_rapidos'))) ? true : prev.correo_uruguayo.active },
-      pickup: { 
-        ...prev.pickup, 
+      dac: {
+        ...prev.dac,
+        active: mode === 'me2' ? true : prev.dac.active,
+        allow_home_delivery: mode === 'me2' ? true : prev.dac.allow_home_delivery,
+        allow_pickup_agency: mode === 'me2' ? true : prev.dac.allow_pickup_agency,
+      },
+      soydelivery: { active: hasFlex },
+      pickup: {
+        ...prev.pickup,
         active: hasPickup ? true : prev.pickup.active,
-        address: wizardResult.address || prev.pickup.address 
-      }
+        address: wizardResult.address || prev.pickup.address,
+      },
     }));
-    toast.success("Sugerencias aplicadas. Recordá guardar los cambios.");
+    toast.success('Sugerencias aplicadas. Recordá guardar los cambios.');
   };
 
-  if (loading) return <div className="p-8 text-center text-gray-500">Cargando configuración de envíos...</div>;
+  if (loading) return <div className="p-8 text-center text-gray-500">Cargando configuración logística...</div>;
+
+  const dacAnyActive = Boolean(shippingData.dac.allow_home_delivery || shippingData.dac.allow_pickup_agency);
+  const collectiblesTransferOperators = [
+    isSoyDeliveryAvailable && isProviderActive('soydelivery') ? 'Flex' : null,
+    isProviderActive('dac') ? 'DAC' : null,
+  ].filter(Boolean);
 
   return (
     <div className="max-w-full w-full space-y-8 pb-20 animate-fade-in">
-      <div className="flex justify-between items-end border-b border-gray-200 pb-6">
+      {/* HEADER */}
+      <div className="flex flex-col sm:flex-row sm:justify-between sm:items-end gap-4 border-b border-gray-200 pb-6">
         <div>
           <h2 className="text-3xl font-bold text-gray-900 tracking-tight flex items-center gap-2">
-            <Truck className="w-8 h-8 text-black" /> Collectibles Envíos
+            <Truck className="w-8 h-8 text-black" /> Logística y Envíos
           </h2>
-          <p className="text-sm text-gray-500 mt-2">
-            Centralizado estilo Mercado Envíos. Activá o desactivá los métodos que querés ofrecer.
+          <p className="text-sm text-gray-500 mt-1.5">
+            Configurá tus métodos de entrega nacionales, dirección de origen, tiempos de despacho y envíos gratuitos.
           </p>
         </div>
-        <div className="flex gap-2">
-          <button 
+        <div className="flex flex-wrap gap-2">
+          <button
             type="button"
             onClick={() => setShowPreviewModal(true)}
-            className="flex items-center gap-1.5 bg-white border border-gray-300 text-gray-700 px-5 py-2.5 rounded-lg font-medium hover:bg-slate-50 transition-colors text-sm shadow-sm"
+            className="flex items-center gap-1.5 bg-white border border-gray-300 text-gray-700 px-4 py-2.5 rounded-lg font-medium hover:bg-slate-50 transition-colors text-sm shadow-sm"
           >
             <Eye className="w-4 h-4 text-gray-500" /> Ver preview de etiqueta
           </button>
-          <button 
-            onClick={saveShippingSettings} 
-            disabled={saving} 
+          <button
+            type="button"
+            onClick={saveShippingSettings}
+            disabled={saving}
             className="bg-black text-white px-6 py-2.5 rounded-lg font-medium hover:bg-gray-800 transition-colors disabled:opacity-50 text-sm shadow-sm"
           >
             {saving ? 'Guardando...' : 'Guardar Configuración'}
@@ -584,381 +652,757 @@ export default function VShipping() {
         </div>
       </div>
 
-      {/* EXPLICACIÓN DE INTEGRACIONES Y LOGÍSTICA */}
-      <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 flex gap-4 text-sm text-slate-700">
-        <Shield className="w-6 h-6 text-slate-700 shrink-0 mt-0.5" />
-        <div>
-          <span className="font-bold text-base text-slate-900 block">Integraciones logísticas por tienda</span>
-          <p className="mt-1.5 text-slate-600 leading-relaxed">
-            Podés utilizar los métodos centralizados de Collectibles o conectar tu propia cuenta de un proveedor logístico compatible. Cada integración configurada se aplica únicamente a los pedidos de tu tienda.
-          </p>
-        </div>
-      </div>
-
-      {/* METODOS DISPONIBLES CHECKLIST */}
-      <div id="shipping-methods-section" className="border border-gray-200 rounded-xl p-6 bg-white shadow-sm space-y-6">
+      {/* SECCIÓN 1: MÉTODOS DE ENTREGA NACIONALES */}
+      <section id="shipping-methods-section" className="border border-gray-200 rounded-xl p-6 bg-white shadow-sm space-y-5">
         <div>
           <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
-            <Settings className="w-5 h-5 text-gray-600" />
-            Métodos de Envío Disponibles
+            <Settings className="w-5 h-5 text-gray-700" />
+            1. Métodos de entrega nacionales
           </h3>
-          <p className="text-xs text-gray-500 mt-1">Habilitá los métodos que estarán activos para tus publicaciones.</p>
+          <p className="text-xs text-gray-500 mt-1">
+            Activá o desactivá los métodos disponibles en Uruguay para los productos de tu tienda.
+          </p>
         </div>
 
-        {!defaultAddress && (
-          <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-4 flex gap-3 text-sm font-semibold animate-fade-in">
+        {!isDefaultAddressValid && (
+          <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-4 flex gap-3 text-sm font-semibold">
             <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-            <span>Configurá tu dirección de despacho para calcular envíos.</span>
+            <span>Configurá una dirección de despacho predeterminada válida para cotizar envíos y validar cobertura.</span>
           </div>
         )}
 
-        {/* CATEGORÍA A: MÉTODOS ADMINISTRADOS POR COLLECTIBLES */}
-        <div className="space-y-3">
-          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 pb-2 border-b border-slate-100 flex items-center gap-1.5">
-            <Truck className="w-4 h-4 text-slate-600" />
-            A. Métodos administrados por Collectibles
-          </h4>
-
-          {/* 🇦🇷 SECCIÓN DE ENVÍOS INTERNACIONALES — ARGENTINA 🇦🇷 */}
-          <div className="p-5 border border-sky-200 rounded-xl bg-sky-50/40 space-y-3 mb-4">
-            <div className="flex items-center justify-between flex-wrap gap-3">
-              <div className="flex items-center gap-2">
-                <span className="text-xl">🇦🇷</span>
-                <div>
-                  <h4 className="font-bold text-sm text-slate-900">Envíos Internacionales — Argentina (MBE)</h4>
-                  <p className="text-xs text-slate-600">Preferencia de venta y despacho internacional a compradores en Argentina</p>
-                </div>
-              </div>
-              {vendorObj?.slug === 'collectibles' || vendorObj?.store_name?.toLowerCase().includes('collectibles') ? (
-                <span className="px-3 py-1 bg-blue-100 text-blue-800 text-xs font-black rounded-full border border-blue-200">
-                  Argentina: Siempre Habilitado para Collectibles
-                </span>
-              ) : (
-                <label className="relative inline-flex items-center cursor-pointer">
-                  <input 
-                    type="checkbox" 
-                    className="sr-only peer"
-                    checked={shipsToArgentina}
-                    onChange={(e) => setShipsToArgentina(e.target.checked)}
-                  />
-                  <div className="w-11 h-6 bg-gray-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
-                  <span className="ml-3 text-xs font-bold text-slate-800">
-                    {shipsToArgentina ? 'Vender y enviar a Argentina: SÍ' : 'Vender y enviar a Argentina: NO'}
-                  </span>
-                </label>
-              )}
-            </div>
-
-            <div className="p-3 bg-white rounded-lg border border-sky-100 text-xs text-slate-700">
-              {vendorObj?.status && vendorObj.status !== 'active' ? (
-                <p className="text-amber-700 font-bold">
-                  ⚠️ Tu cuenta no se encuentra activa actualmente (Estado: {vendorObj.status === 'suspended' ? 'Suspendido' : 'Inactivo'}). Esta configuración tendrá efecto cuando Collectibles reactive tu cuenta.
-                </p>
-              ) : shipsToArgentina || (vendorObj?.slug === 'collectibles' || vendorObj?.store_name?.toLowerCase().includes('collectibles')) ? (
-                <p className="text-emerald-700 font-medium">
-                  ✓ Al activar esta opción, tus productos podrán venderse a compradores de Argentina siempre que cumplan los requisitos logísticos de peso, dimensiones y tipo de empaque.
-                </p>
-              ) : (
-                <p className="text-amber-700 font-medium">
-                  ⚠️ Tus productos no estarán disponibles para envío a Argentina. Compradores argentinos verán el aviso "Este vendedor no realiza envíos a Argentina".
-                </p>
-              )}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            
-            {/* DAC */}
-            {isProviderActive('dac') && (
-              <div 
-                className={`p-4 border rounded-xl transition-all flex flex-col justify-between ${shippingData.dac.active ? 'border-blue-500 bg-blue-50/20' : 'border-gray-200 bg-white'}`}
-              >
-                <div className="flex items-start gap-3">
-                  <input 
-                    type="checkbox" 
-                    checked={shippingData.dac.active} 
-                    onChange={() => toggleMethod('dac')} 
-                    className="mt-1 rounded text-blue-600 focus:ring-blue-500 cursor-pointer" 
-                  />
-                  <div className="flex-1">
-                    <div className="font-bold text-sm text-gray-900 flex items-center justify-between gap-2">
-                      <span className="flex items-center gap-2">
-                        DAC
-                        {dacConn?.account_mode === 'byoc' ? (
-                          <span className="bg-purple-100 text-purple-800 text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded">
-                            Cuenta propia
-                          </span>
-                        ) : (
-                          <span className="bg-blue-100 text-blue-800 text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded">
-                            Tarifa integrada
-                          </span>
-                        )}
-                      </span>
-                    </div>
-                    <p className="text-xs text-gray-600 mt-1 leading-relaxed">
-                      Despachá directamente desde tu tienda. Podés usar las tarifas estándar disponibles en Collectibles o conectar tu propia cuenta de DAC.
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {/* 1. Envío rápido a domicilio — Flex */}
+          {isProviderActive('soydelivery') && (
+            <div
+              className={`p-4 border rounded-xl transition-all flex flex-col justify-between ${
+                shippingData.soydelivery.active && isSoyDeliveryAvailable
+                  ? 'border-orange-500 bg-orange-50/20'
+                  : 'border-gray-200 bg-white'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="p-2 rounded-lg bg-orange-100 text-orange-700 shrink-0">
+                    <Zap className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="font-bold text-sm text-gray-900">Envío rápido a domicilio — Flex</div>
+                    <p className="text-xs text-gray-600 mt-1">
+                      Entrega en el día o siguiente día hábil en Montevideo y zonas habilitadas.
                     </p>
                   </div>
                 </div>
-
-                <div className="mt-3 pt-3 border-t border-gray-200/60 flex items-center justify-between">
-                  <span className="text-[11px] font-medium text-gray-500">
-                    Modalidad: <strong className="text-gray-800">{dacConn?.account_mode === 'byoc' ? 'Cuenta Propia' : 'Tarifas Estándar'}</strong>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setShowDacModal(true);
-                    }}
-                    className="px-3 py-1 bg-white border border-gray-300 hover:bg-gray-50 text-gray-800 rounded-lg text-xs font-bold transition-all shadow-sm flex items-center gap-1"
-                  >
-                    <Settings className="w-3.5 h-3.5 text-blue-600" />
-                    Configurar DAC
-                  </button>
-                </div>
+                <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    aria-label="Envío rápido a domicilio — Flex"
+                    checked={shippingData.soydelivery.active}
+                    onChange={() => toggleMethod('soydelivery')}
+                    className="sr-only peer"
+                  />
+                  <div className="w-10 h-5 bg-gray-200 rounded-full peer peer-checked:bg-orange-600 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5" />
+                </label>
               </div>
-            )}
+              <div className="mt-3 pt-2.5 border-t border-gray-100 flex items-center justify-between text-[11px]">
+                <span
+                  className={`font-semibold px-2 py-0.5 rounded-full ${
+                    isSoyDeliveryAvailable ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  {isSoyDeliveryAvailable ? 'Cobertura disponible' : 'Fuera de cobertura'}
+                </span>
+                <span className="text-gray-500">Operador: SoyDelivery</span>
+              </div>
+            </div>
+          )}
 
-            {/* UES */}
-            {isProviderActive('ues') && (
-              <div 
-                onClick={() => toggleMethod('ues')}
-                className={`p-4 border rounded-xl cursor-pointer transition-all flex items-start gap-3 hover:bg-slate-50 ${shippingData.ues.active ? 'border-teal-500 bg-teal-50/20' : 'border-gray-200 bg-white'}`}
-              >
-                <input 
-                  type="checkbox" 
-                  checked={shippingData.ues.active} 
-                  onChange={() => {}} 
-                  className="mt-1 rounded text-teal-600 focus:ring-teal-500 pointer-events-none" 
-                />
-                <div>
-                  <div className="font-bold text-sm text-gray-900 flex items-center gap-2">
-                    UES
-                    <span className="bg-teal-100 text-teal-800 text-[9px] font-bold px-1.5 py-0.5 rounded">
-                      Collectibles Envíos
-                    </span>
+          {/* 2. DAC a domicilio */}
+          {isProviderActive('dac') && (
+            <div
+              className={`p-4 border rounded-xl transition-all flex flex-col justify-between ${
+                shippingData.dac.allow_home_delivery ? 'border-blue-500 bg-blue-50/20' : 'border-gray-200 bg-white'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="p-2 rounded-lg bg-blue-100 text-blue-700 shrink-0">
+                    <Truck className="w-4 h-4" />
                   </div>
-                  <p className="text-xs text-gray-500 mt-1">Entregas a domicilio y red de pick centers nacionales.</p>
-                </div>
-              </div>
-            )}
-
-            {/* CORREO URUGUAYO */}
-            {isProviderActive('correo_uruguayo') && (
-              <div 
-                onClick={() => toggleMethod('correo_uruguayo')}
-                className={`p-4 border rounded-xl cursor-pointer transition-all flex items-start gap-3 hover:bg-slate-50 ${shippingData.correo_uruguayo.active ? 'border-yellow-600 bg-yellow-50/20' : 'border-gray-200 bg-white'}`}
-              >
-                <input 
-                  type="checkbox" 
-                  checked={shippingData.correo_uruguayo.active} 
-                  onChange={() => {}} 
-                  className="mt-1 rounded text-yellow-600 focus:ring-yellow-500 pointer-events-none" 
-                />
-                <div>
-                  <div className="font-bold text-sm text-gray-900 flex items-center gap-2">
-                    Correo Uruguayo
-                    <span className="bg-yellow-100 text-yellow-800 text-[9px] font-bold px-1.5 py-0.5 rounded">
-                      Collectibles Envíos
-                    </span>
+                  <div>
+                    <div className="font-bold text-sm text-gray-900">DAC a domicilio</div>
+                    <p className="text-xs text-gray-600 mt-1">
+                      Envío nacional por DAC directo al domicilio del comprador, cotizado por peso.
+                    </p>
                   </div>
-                  <p className="text-xs text-gray-500 mt-1">Envíos nacionales con cobertura de oficinas postales públicas.</p>
                 </div>
+                <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    aria-label="DAC a domicilio"
+                    checked={shippingData.dac.allow_home_delivery}
+                    onChange={() => toggleDacSubMode('allow_home_delivery')}
+                    className="sr-only peer"
+                  />
+                  <div className="w-10 h-5 bg-gray-200 rounded-full peer peer-checked:bg-blue-600 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5" />
+                </label>
               </div>
-            )}
+              <div className="mt-3 pt-2.5 border-t border-gray-100 flex items-center justify-between text-[11px]">
+                <span
+                  className={`font-semibold px-2 py-0.5 rounded-full ${
+                    isDefaultAddressValid ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  {isDefaultAddressValid ? 'Disponible todo el país' : 'Requiere origen'}
+                </span>
+                <span className="text-gray-500">Tarifas vigentes DAC</span>
+              </div>
+            </div>
+          )}
 
-            {/* RETIRO EN LOCAL */}
-            {isProviderActive('pickup') && (
-              <div 
-                onClick={() => toggleMethod('pickup')}
-                className={`p-4 border rounded-xl cursor-pointer transition-all flex items-start gap-3 hover:bg-slate-50 ${shippingData.pickup.active ? 'border-black bg-gray-50/20' : 'border-gray-200 bg-white'}`}
-              >
-                <input 
-                  type="checkbox" 
-                  checked={shippingData.pickup.active} 
-                  onChange={() => {}} 
-                  className="mt-1 rounded text-black focus:ring-black pointer-events-none" 
-                />
+          {/* 3. Retiro en agencia DAC */}
+          {isProviderActive('dac') && (
+            <div
+              className={`p-4 border rounded-xl transition-all flex flex-col justify-between ${
+                shippingData.dac.allow_pickup_agency ? 'border-blue-500 bg-blue-50/20' : 'border-gray-200 bg-white'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="p-2 rounded-lg bg-sky-100 text-sky-700 shrink-0">
+                    <Building2 className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="font-bold text-sm text-gray-900">Retiro en agencia DAC</div>
+                    <p className="text-xs text-gray-600 mt-1">
+                      El comprador retira su paquete en la sucursal DAC de destino que elija.
+                    </p>
+                  </div>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    aria-label="Retiro en agencia DAC"
+                    checked={shippingData.dac.allow_pickup_agency}
+                    onChange={() => toggleDacSubMode('allow_pickup_agency')}
+                    className="sr-only peer"
+                  />
+                  <div className="w-10 h-5 bg-gray-200 rounded-full peer peer-checked:bg-blue-600 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5" />
+                </label>
+              </div>
+              <div className="mt-3 pt-2.5 border-t border-gray-100 flex items-center justify-between text-[11px]">
+                <span
+                  className={`font-semibold px-2 py-0.5 rounded-full ${
+                    isDefaultAddressValid ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  {isDefaultAddressValid ? 'Red de agencias DAC' : 'Requiere origen'}
+                </span>
+                <span className="text-gray-500">Tarifas vigentes DAC</span>
+              </div>
+            </div>
+          )}
+
+          {/* 4. Retiro en mi local */}
+          {isProviderActive('pickup') && (
+            <div
+              className={`p-4 border rounded-xl transition-all flex flex-col justify-between ${
+                shippingData.pickup.active ? 'border-black bg-gray-50/40' : 'border-gray-200 bg-white'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="p-2 rounded-lg bg-gray-100 text-gray-800 shrink-0">
+                    <Store className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="font-bold text-sm text-gray-900">Retiro en mi local</div>
+                    <p className="text-xs text-gray-600 mt-1">
+                      Habilitá a tus compradores a retirar el pedido directamente en tu tienda física.
+                    </p>
+                  </div>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    aria-label="Retiro en mi local"
+                    checked={shippingData.pickup.active}
+                    onChange={() => toggleMethod('pickup')}
+                    className="sr-only peer"
+                  />
+                  <div className="w-10 h-5 bg-gray-200 rounded-full peer peer-checked:bg-black after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5" />
+                </label>
+              </div>
+              <div className="mt-3 pt-2.5 border-t border-gray-100 flex items-center justify-between text-[11px]">
+                <span
+                  className={`font-semibold px-2 py-0.5 rounded-full ${
+                    shippingData.pickup.address.trim() ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-600'
+                  }`}
+                >
+                  {shippingData.pickup.address.trim() ? 'Dirección configurada' : 'Sin dirección de retiro'}
+                </span>
+                <span className="text-gray-500">Sin costo de envío</span>
+              </div>
+            </div>
+          )}
+
+          {/* 5. Retiro en Collectibles */}
+          <div
+            className={`p-4 border rounded-xl transition-all flex flex-col justify-between ${
+              shippingData.collectibles_pickup.active
+                ? 'border-indigo-600 bg-indigo-50/20'
+                : 'border-gray-200 bg-white'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <div className="p-2 rounded-lg bg-indigo-100 text-indigo-700 shrink-0">
+                  <MapPin className="w-4 h-4" />
+                </div>
                 <div>
-                  <div className="font-bold text-sm text-gray-900">Retiro en Local</div>
-                  <p className="text-xs text-gray-500 mt-1">Habilitá a tus compradores a retirar el artículo directamente en tu tienda física.</p>
+                  <div className="font-bold text-sm text-gray-900">Retiro en Collectibles</div>
+                  <p className="text-xs text-gray-600 mt-1">
+                    Permití que tus clientes retiren sus compras en Collectibles.
+                  </p>
                 </div>
               </div>
-            )}
-
-            {/* ENVIO PROPIO */}
-            {isProviderActive('manual') && (
-              <div 
-                onClick={() => toggleMethod('manual')}
-                className={`p-4 border rounded-xl cursor-pointer transition-all flex items-start gap-3 hover:bg-slate-50 ${shippingData.manual.active ? 'border-black bg-gray-50/20' : 'border-gray-200 bg-white'}`}
-              >
-                <input 
-                  type="checkbox" 
-                  checked={shippingData.manual.active} 
-                  onChange={() => {}} 
-                  className="mt-1 rounded text-black focus:ring-black pointer-events-none" 
+              <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  aria-label="Retiro en Collectibles"
+                  checked={shippingData.collectibles_pickup.active}
+                  onChange={() => toggleMethod('collectibles_pickup')}
+                  className="sr-only peer"
                 />
-                <div>
-                  <div className="font-bold text-sm text-gray-900">Envío Propio</div>
-                  <p className="text-xs text-gray-500 mt-1">Configurá tarifas personalizadas, cadetería directa o métodos manuales a coordinar.</p>
-                </div>
-              </div>
-            )}
-
+                <div className="w-10 h-5 bg-gray-200 rounded-full peer peer-checked:bg-indigo-600 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5" />
+              </label>
+            </div>
+            <div className="mt-3 pt-2.5 border-t border-gray-100 flex items-center justify-between text-[11px]">
+              <span
+                className={`font-semibold px-2 py-0.5 rounded-full ${
+                  collectiblesPickupActive && collectiblesTransferOperators.length > 0 && isDefaultAddressValid
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-amber-100 text-amber-800'
+                }`}
+              >
+                {!collectiblesPickupActive
+                  ? 'Punto deshabilitado'
+                  : !isDefaultAddressValid
+                  ? 'Requiere origen'
+                  : collectiblesTransferOperators.length > 0
+                  ? `Traslado vía ${collectiblesTransferOperators.join(' / ')}`
+                  : 'Sin operadores activos'}
+              </span>
+              <span className="text-gray-500">Punto Collectibles</span>
+            </div>
           </div>
-        </div>
 
-        {/* CATEGORÍA B: INTEGRACIONES CON CUENTA DEL VENDOR */}
-        <div className="space-y-3 pt-5 border-t border-gray-100">
-          <h4 className="text-xs font-bold uppercase tracking-wider text-purple-800 pb-2 border-b border-purple-100 flex items-center gap-1.5">
-            <Shield className="w-4 h-4 text-purple-700" />
-            B. Integraciones con cuenta del vendor
-          </h4>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            
-            {/* SOYDELIVERY FLEX BYOC CARD */}
-            <div className="p-4 border border-orange-200 bg-orange-50/30 rounded-xl space-y-3 transition-all hover:bg-orange-50/50">
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <div className="font-bold text-sm text-gray-900 flex items-center gap-2">
-                    <Truck className="w-4 h-4 text-orange-600" />
-                    SoyDelivery / Flex
+          {/* 6. Envío propio */}
+          {isProviderActive('manual') && (
+            <div
+              className={`p-4 border rounded-xl transition-all flex flex-col justify-between ${
+                shippingData.manual.active ? 'border-black bg-gray-50/40' : 'border-gray-200 bg-white'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="p-2 rounded-lg bg-gray-100 text-gray-800 shrink-0">
+                    <Package className="w-4 h-4" />
                   </div>
-                  <span className="bg-orange-100 text-orange-800 text-[9px] font-bold px-1.5 py-0.5 rounded">
-                    Cuenta propia
-                  </span>
+                  <div>
+                    <div className="font-bold text-sm text-gray-900">Envío propio</div>
+                    <p className="text-xs text-gray-600 mt-1">
+                      Configurá cadetería directa o tarifa fija personalizada desde tu tienda.
+                    </p>
+                  </div>
                 </div>
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded shrink-0 ${getSoyDeliveryBadge().class}`}>
-                  {getSoyDeliveryBadge().text}
+                <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    aria-label="Envío propio"
+                    checked={shippingData.manual.active}
+                    onChange={() => toggleMethod('manual')}
+                    className="sr-only peer"
+                  />
+                  <div className="w-10 h-5 bg-gray-200 rounded-full peer peer-checked:bg-black after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5" />
+                </label>
+              </div>
+              <div className="mt-3 pt-2.5 border-t border-gray-100 flex items-center justify-between text-[11px]">
+                <span
+                  className={`font-semibold px-2 py-0.5 rounded-full ${
+                    shippingData.manual.method_name.trim() ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-600'
+                  }`}
+                >
+                  {shippingData.manual.method_name.trim() ? 'Configurado' : 'Pendiente de configurar'}
+                </span>
+                <span className="text-gray-500">
+                  {shippingData.manual.fixed_cost ? `$${shippingData.manual.fixed_cost} UYU` : 'Tarifa fija'}
                 </span>
               </div>
+            </div>
+          )}
+        </div>
 
-              <p className="text-xs text-gray-600 leading-relaxed">
-                Conectá tu cuenta de SoyDelivery para ofrecer entregas Flex desde tu tienda. Necesitás credenciales proporcionadas directamente por SoyDelivery. Vos preparás, despachás y abonás el servicio.
-              </p>
-
-              {!isSoyDeliveryAvailable && (
-                <p className="text-[11px] text-amber-700 font-medium flex items-center gap-1">
-                  <Info className="w-3.5 h-3.5 shrink-0" />
-                  {dispatchAddresses.length === 0 
-                    ? "Configurá una dirección de despacho para usar SoyDelivery."
-                    : "Tu dirección de despacho está fuera de la zona cubierta de SoyDelivery."}
+        {/* CONFIGURACIÓN ADICIONAL POR MÉTODO ACTIVO */}
+        {(dacAnyActive || shippingData.pickup.active || shippingData.manual.active) && (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 pt-3 border-t border-gray-100">
+            {dacAnyActive && (
+              <div className="border border-blue-200 rounded-xl p-4 bg-blue-50/20 space-y-3">
+                <div className="flex items-center gap-2 font-bold text-xs text-blue-900">
+                  <Truck className="w-4 h-4 text-blue-600" />
+                  Preferencia de origen DAC
+                </div>
+                <p className="text-[11px] text-gray-600">
+                  El remitente se toma automáticamente de tu dirección de despacho predeterminada.
                 </p>
-              )}
-
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setShowSoyDeliveryModal(true)}
-                  className="px-3 py-1.5 text-xs font-bold rounded-lg bg-orange-600 text-white hover:bg-orange-700 transition shadow-sm flex items-center gap-1"
-                >
-                  <Settings className="w-3.5 h-3.5" />
-                  {soyDeliveryConn ? 'Editar credenciales' : 'Configurar cuenta'}
-                </button>
-
-                {soyDeliveryConn && (
-                  <button
-                    type="button"
-                    onClick={() => setShowSoyDeliveryModal(true)}
-                    className="px-3 py-1.5 text-xs font-bold rounded-lg bg-white border border-gray-300 text-gray-700 hover:bg-slate-50 transition flex items-center gap-1"
+                <div className="text-xs">
+                  <label className="block font-bold text-gray-700 mb-1">Sucursal DAC de origen preferida (opcional)</label>
+                  <select
+                    value={shippingData.dac.preferred_agency}
+                    onChange={(e) => updateSection('dac', 'preferred_agency', e.target.value)}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-white text-xs focus:ring-1 focus:ring-blue-500"
                   >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    Probar conexión
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* DISTRILOGIC CARD */}
-            <div className="p-4 border border-purple-200 bg-purple-50/30 rounded-xl space-y-3 transition-all hover:bg-purple-50/50">
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <div className="font-bold text-sm text-gray-900 flex items-center gap-2">
-                    <Truck className="w-4 h-4 text-purple-700" />
-                    Distrilogic
-                  </div>
-                  <span className="bg-purple-100 text-purple-800 text-[9px] font-bold px-1.5 py-0.5 rounded">
-                    Cuenta propia
-                  </span>
+                    <option value="">-- Seleccionar Agencia --</option>
+                    {dacOffices.map((o) => (
+                      <option key={o.k_oficina} value={String(o.k_oficina)}>
+                        {o.office_name} ({o.department} - {o.city})
+                      </option>
+                    ))}
+                  </select>
                 </div>
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded shrink-0 ${getDistrilogicBadge().class}`}>
-                  {getDistrilogicBadge().text}
-                </span>
               </div>
+            )}
 
-              <p className="text-xs text-gray-600 leading-relaxed">
-                Conectá tu cuenta de Distrilogic para cotizar, generar etiquetas y realizar seguimiento de tus envíos.
-              </p>
+            {shippingData.pickup.active && (
+              <div className="border border-gray-300 rounded-xl p-4 bg-gray-50/30 space-y-3">
+                <div className="flex items-center gap-2 font-bold text-xs text-gray-900">
+                  <Store className="w-4 h-4 text-black" />
+                  Configuración de Retiro en mi local
+                </div>
+                <div className="space-y-2.5 text-xs">
+                  <div>
+                    <label className="block font-bold text-gray-700 mb-1">Dirección física de retiro</label>
+                    <input
+                      type="text"
+                      value={shippingData.pickup.address}
+                      onChange={(e) => updateSection('pickup', 'address', e.target.value)}
+                      className="w-full px-3 py-1.5 border rounded-lg bg-white"
+                      placeholder="Av. Italia 1234"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block font-bold text-gray-700 mb-1">Ciudad</label>
+                      <input
+                        type="text"
+                        value={shippingData.pickup.city}
+                        onChange={(e) => updateSection('pickup', 'city', e.target.value)}
+                        className="w-full px-3 py-1.5 border rounded-lg bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-gray-700 mb-1">Departamento</label>
+                      <select
+                        value={shippingData.pickup.department}
+                        onChange={(e) => updateSection('pickup', 'department', e.target.value)}
+                        className="w-full px-3 py-1.5 border rounded-lg bg-white"
+                      >
+                        {URUGUAY_DEPARTMENTS.map((d) => (
+                          <option key={d} value={d}>
+                            {d}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block font-bold text-gray-700 mb-1">Teléfono</label>
+                      <input
+                        type="text"
+                        value={shippingData.pickup.phone}
+                        onChange={(e) => updateSection('pickup', 'phone', e.target.value)}
+                        className="w-full px-3 py-1.5 border rounded-lg bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-gray-700 mb-1">Horarios</label>
+                      <input
+                        type="text"
+                        value={shippingData.pickup.hours}
+                        onChange={(e) => updateSection('pickup', 'hours', e.target.value)}
+                        className="w-full px-3 py-1.5 border rounded-lg bg-white"
+                        placeholder="Lun a Vie 10 a 18"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-gray-700 mb-1">Instrucciones</label>
+                    <textarea
+                      rows={2}
+                      value={shippingData.pickup.instructions}
+                      onChange={(e) => updateSection('pickup', 'instructions', e.target.value)}
+                      className="w-full px-3 py-1.5 border rounded-lg bg-white"
+                      placeholder="Tocar timbre azul, etc."
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
 
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDistrilogicModalTab('credentials');
-                    setShowDistrilogicModal(true);
-                  }}
-                  className="px-3 py-1.5 text-xs font-bold rounded-lg bg-purple-700 text-white hover:bg-purple-800 transition shadow-sm flex items-center gap-1"
+            {shippingData.manual.active && (
+              <div className="border border-gray-300 rounded-xl p-4 bg-gray-50/30 space-y-3">
+                <div className="flex items-center gap-2 font-bold text-xs text-gray-900">
+                  <Package className="w-4 h-4 text-black" />
+                  Configuración de Envío propio
+                </div>
+                <div className="space-y-2.5 text-xs">
+                  <div>
+                    <label className="block font-bold text-gray-700 mb-1">Nombre del método</label>
+                    <input
+                      type="text"
+                      value={shippingData.manual.method_name}
+                      onChange={(e) => updateSection('manual', 'method_name', e.target.value)}
+                      className="w-full px-3 py-1.5 border rounded-lg bg-white"
+                      placeholder="Ej: Cadetería Ciudad de la Costa"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block font-bold text-gray-700 mb-1">Costo fijo (UYU)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={shippingData.manual.fixed_cost}
+                        onChange={(e) => updateSection('manual', 'fixed_cost', e.target.value)}
+                        className="w-full px-3 py-1.5 border rounded-lg bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-gray-700 mb-1">Tiempo estimado</label>
+                      <input
+                        type="text"
+                        value={shippingData.manual.estimated_time}
+                        onChange={(e) => updateSection('manual', 'estimated_time', e.target.value)}
+                        className="w-full px-3 py-1.5 border rounded-lg bg-white"
+                        placeholder="24 - 48 hs"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-gray-700 mb-1">Instrucciones de despacho</label>
+                    <textarea
+                      rows={2}
+                      value={shippingData.manual.instructions}
+                      onChange={(e) => updateSection('manual', 'instructions', e.target.value)}
+                      className="w-full px-3 py-1.5 border rounded-lg bg-white"
+                      placeholder="Coordinación telefónica post-venta."
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* SECCIÓN 2: DIRECCIONES DE DESPACHO */}
+      <section id="dispatch-address-section" className="border border-gray-200 rounded-xl p-6 bg-white shadow-sm space-y-5">
+        <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3">
+          <div>
+            <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
+              <MapPin className="w-5 h-5 text-gray-700" />
+              2. Direcciones de despacho
+            </h3>
+            <p className="text-xs text-gray-500 mt-1">
+              La dirección predeterminada se utiliza como origen del remitente para cotizaciones, cobertura y etiquetas.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={openNewAddressForm}
+            className="flex items-center gap-1.5 text-xs font-bold bg-black hover:bg-gray-800 text-white px-4 py-2 rounded-lg transition-colors self-start sm:self-auto"
+          >
+            <Plus className="w-4 h-4" />
+            Nueva Dirección
+          </button>
+        </div>
+
+        {/* Coverage & validation summary */}
+        {defaultAddress && (
+          <div className="flex flex-wrap items-center gap-2 text-xs bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5">
+            <CheckCircle2 className={`w-4 h-4 ${isDefaultAddressValid ? 'text-emerald-600' : 'text-amber-600'}`} />
+            <span className="font-semibold text-gray-800">
+              Origen activo: {defaultAddress.address}, {defaultAddress.city} ({defaultAddress.department})
+            </span>
+            <span className="text-gray-300">|</span>
+            <span className={isSoyDeliveryAvailable ? 'text-emerald-700 font-semibold' : 'text-gray-500'}>
+              Flex: {isSoyDeliveryAvailable ? 'Con cobertura' : 'Sin cobertura'}
+            </span>
+            <span className="text-gray-300">|</span>
+            <span className={isDefaultAddressValid ? 'text-blue-700 font-semibold' : 'text-amber-700'}>
+              DAC: {isDefaultAddressValid ? 'Habilitado' : 'Dirección incompleta'}
+            </span>
+          </div>
+        )}
+
+        {showAddressForm && (
+          <form onSubmit={handleSaveAddress} className="p-4 border border-gray-200 rounded-lg bg-gray-50/70 space-y-4">
+            <div className="font-bold text-xs text-gray-800 uppercase tracking-wide">
+              {editingAddressId ? 'Editar Dirección de Despacho' : 'Nueva Dirección de Despacho'}
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">Nombre Descriptivo</label>
+                <input
+                  required
+                  type="text"
+                  value={newAddress.name}
+                  onChange={(e) => setNewAddress((p) => ({ ...p, name: e.target.value }))}
+                  className="w-full text-xs px-3 py-2 border border-gray-300 rounded-lg bg-white"
+                  placeholder="Ej: Depósito Principal"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">Dirección (Calle y Nro)</label>
+                <input
+                  required
+                  type="text"
+                  value={newAddress.address}
+                  onChange={(e) => setNewAddress((p) => ({ ...p, address: e.target.value }))}
+                  className="w-full text-xs px-3 py-2 border border-gray-300 rounded-lg bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">Ciudad / Barrio</label>
+                <input
+                  required
+                  type="text"
+                  value={newAddress.city}
+                  onChange={(e) => setNewAddress((p) => ({ ...p, city: e.target.value }))}
+                  className="w-full text-xs px-3 py-2 border border-gray-300 rounded-lg bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">Departamento</label>
+                <select
+                  value={newAddress.department}
+                  onChange={(e) => setNewAddress((p) => ({ ...p, department: e.target.value }))}
+                  className="w-full text-xs px-3 py-2 border border-gray-300 rounded-lg bg-white"
                 >
-                  <Settings className="w-3.5 h-3.5" />
-                  {distrilogicConn ? 'Editar credenciales' : 'Configurar cuenta'}
-                </button>
-
-                {distrilogicConn && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDistrilogicModalTab('credentials');
-                        setShowDistrilogicModal(true);
-                      }}
-                      className="px-3 py-1.5 text-xs font-bold rounded-lg bg-white border border-gray-300 text-gray-700 hover:bg-slate-50 transition flex items-center gap-1"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      Probar conexión
-                    </button>
-                    
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDistrilogicModalTab('services');
-                        setShowDistrilogicModal(true);
-                      }}
-                      className="px-3 py-1.5 text-xs font-bold rounded-lg bg-white border border-gray-300 text-gray-700 hover:bg-slate-50 transition flex items-center gap-1"
-                    >
-                      <Sliders className="w-3.5 h-3.5" />
-                      Administrar servicios
-                    </button>
-                  </>
-                )}
+                  {URUGUAY_DEPARTMENTS.map((d) => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">Código Postal</label>
+                <input
+                  type="text"
+                  value={newAddress.postal_code}
+                  onChange={(e) => setNewAddress((p) => ({ ...p, postal_code: e.target.value }))}
+                  className="w-full text-xs px-3 py-2 border border-gray-300 rounded-lg bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">Teléfono de Contacto</label>
+                <input
+                  type="text"
+                  value={newAddress.phone}
+                  onChange={(e) => setNewAddress((p) => ({ ...p, phone: e.target.value }))}
+                  className="w-full text-xs px-3 py-2 border border-gray-300 rounded-lg bg-white"
+                />
               </div>
             </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                id="is_default"
+                checked={newAddress.is_default}
+                onChange={(e) => setNewAddress((p) => ({ ...p, is_default: e.target.checked }))}
+                className="rounded text-black focus:ring-black"
+              />
+              <label htmlFor="is_default" className="text-xs font-medium text-gray-700 cursor-pointer select-none">
+                Establecer como dirección predeterminada
+              </label>
+            </div>
+            <div className="flex gap-2 justify-end pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAddressForm(false);
+                  setEditingAddressId(null);
+                }}
+                className="text-xs px-4 py-2 bg-white border rounded-lg"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={savingAddress}
+                className="text-xs px-4 py-2 bg-black text-white rounded-lg disabled:opacity-50"
+              >
+                {savingAddress ? 'Guardando...' : editingAddressId ? 'Actualizar Dirección' : 'Guardar Dirección'}
+              </button>
+            </div>
+          </form>
+        )}
 
+        {dispatchAddresses.length === 0 ? (
+          <div className="p-8 text-center text-xs text-gray-400 border border-dashed rounded-lg">
+            No tenés direcciones de despacho configuradas. Agregá una para usar como origen.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {dispatchAddresses.map((addr) => {
+              const addrFlex = isLocationInSoyDeliveryZone(addr.department, addr.city);
+              return (
+                <div
+                  key={addr.id}
+                  className={`p-4 border rounded-xl relative ${
+                    addr.is_default ? 'border-black bg-gray-50/40' : 'border-gray-200'
+                  }`}
+                >
+                  {addr.is_default && (
+                    <span className="absolute top-3 right-3 bg-black text-white text-[9px] font-bold uppercase px-2 py-0.5 rounded tracking-wide">
+                      Predeterminado
+                    </span>
+                  )}
+                  <div className="font-bold text-gray-800 text-sm pr-24">{addr.name}</div>
+                  <div className="text-xs text-gray-600 mt-2 space-y-0.5">
+                    <div>{addr.address}</div>
+                    <div>
+                      {addr.city}, {addr.department} {addr.postal_code ? `(${addr.postal_code})` : ''}
+                    </div>
+                    {addr.phone && <div>Teléfono: {addr.phone}</div>}
+                    <div className="pt-1 flex gap-2 text-[10px]">
+                      <span className={addrFlex ? 'text-emerald-700 font-semibold' : 'text-gray-400'}>
+                        {addrFlex ? '✓ Cobertura Flex' : '• Sin cobertura Flex'}
+                      </span>
+                      <span className="text-blue-700 font-semibold">✓ Cobertura DAC</span>
+                    </div>
+                  </div>
+                  <div className="flex gap-3 mt-4 border-t pt-3 border-gray-100">
+                    {!addr.is_default && (
+                      <button
+                        type="button"
+                        onClick={() => handleSetDefaultAddress(addr.id)}
+                        className="text-[11px] font-bold text-black hover:underline flex items-center gap-0.5"
+                      >
+                        <Check className="w-3.5 h-3.5" /> Predeterminado
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openEditAddressForm(addr)}
+                      className="text-[11px] font-bold text-gray-700 hover:underline flex items-center gap-1"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" /> Editar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteAddress(addr.id)}
+                      className="text-[11px] font-bold text-red-600 hover:underline flex items-center gap-0.5 ml-auto"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Eliminar
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* SECCIÓN 3: PREPARACIÓN Y DESPACHO */}
+      <section className="border border-gray-200 rounded-xl p-6 bg-white shadow-sm space-y-4">
+        <div>
+          <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
+            <Clock className="w-5 h-5 text-gray-700" />
+            3. Preparación y despacho
+          </h3>
+          <p className="text-xs text-gray-500 mt-1">
+            Estos plazos se combinan con los horarios de los operadores para calcular las fechas estimadas en producto, checkout y panel.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 text-xs">
+          <div>
+            <label className="block font-bold text-gray-700 mb-1.5">Horario de Corte de Pedidos</label>
+            <input
+              type="text"
+              value={shippingData.cutoff_time || '14:00'}
+              onChange={(e) => setShippingData((prev) => ({ ...prev, cutoff_time: e.target.value }))}
+              className="w-full px-3 py-2 border rounded-lg text-sm font-medium"
+              placeholder="Ej: 14:00"
+            />
+            <p className="text-[10px] text-gray-400 mt-1">
+              Pedidos recibidos después de esta hora pasan al siguiente día hábil de despacho.
+            </p>
+          </div>
+
+          <div>
+            <label className="block font-bold text-gray-700 mb-1.5">Días de Despacho Semanales</label>
+            <input
+              type="text"
+              value={
+                Array.isArray(shippingData.dispatch_days)
+                  ? shippingData.dispatch_days.join(', ')
+                  : shippingData.dispatch_days || 'Lunes, Martes, Miércoles, Jueves, Viernes'
+              }
+              onChange={(e) =>
+                setShippingData((prev) => ({
+                  ...prev,
+                  dispatch_days: e.target.value.split(',').map((s) => s.trim()).filter(Boolean),
+                }))
+              }
+              className="w-full px-3 py-2 border rounded-lg text-sm font-medium"
+              placeholder="Lunes, Martes, Miércoles, Jueves, Viernes"
+            />
+            <p className="text-[10px] text-gray-400 mt-1">Separados por coma.</p>
+          </div>
+
+          <div>
+            <label className="block font-bold text-gray-700 mb-1.5">Tiempo de Preparación (Días)</label>
+            <input
+              type="number"
+              min="0"
+              max="30"
+              value={shippingData.preparation_days ?? 0}
+              onChange={(e) =>
+                setShippingData((prev) => ({ ...prev, preparation_days: parseInt(e.target.value, 10) || 0 }))
+              }
+              className="w-full px-3 py-2 border rounded-lg text-sm font-medium"
+              placeholder="0"
+            />
+            <p className="text-[10px] text-gray-400 mt-1">Días hábiles de preparación antes de despachar.</p>
           </div>
         </div>
-      </div>
+      </section>
 
-      {/* SECCIÓN ENVÍO GRATIS POR MONTO MÍNIMO */}
-      <div className="border border-emerald-200 rounded-xl p-6 bg-emerald-50/20 shadow-sm space-y-4">
+      {/* SECCIÓN 4: ENVÍO GRATUITO */}
+      <section className="border border-emerald-200 rounded-xl p-6 bg-emerald-50/20 shadow-sm space-y-4">
         <div className="flex justify-between items-center pb-3 border-b border-emerald-100">
           <div className="flex items-center gap-2.5">
             <Sparkles className="w-5 h-5 text-emerald-600 shrink-0" />
             <div>
-              <h3 className="text-base font-bold text-gray-900">Envío Gratis por Monto Mínimo</h3>
+              <h3 className="text-base font-bold text-gray-900">4. Envío gratuito</h3>
               <p className="text-xs text-gray-500 mt-0.5">
-                Ofrecé envío gratis a los compradores que alcancen un monto mínimo en compras de tus productos.
+                Ofrecé envío gratis por subpedido cuando la compra de tus productos alcance un monto mínimo.
               </p>
             </div>
           </div>
           <label className="relative inline-flex items-center cursor-pointer shrink-0">
             <input
               type="checkbox"
+              aria-label="Activar envío gratuito"
               checked={shippingData.free_shipping.active}
               onChange={(e) => updateSection('free_shipping', 'active', e.target.checked)}
               className="sr-only peer"
             />
-            <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-600"></div>
+            <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-600" />
             <span className="ml-3 text-xs font-bold text-gray-700">
               {shippingData.free_shipping.active ? 'Activado' : 'Desactivado'}
             </span>
@@ -966,7 +1410,7 @@ export default function VShipping() {
         </div>
 
         {shippingData.free_shipping.active && (
-          <div className="pt-2 grid grid-cols-1 md:grid-cols-2 gap-4 animate-fade-in">
+          <div className="pt-2 grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-bold text-gray-700 mb-1">
                 Monto mínimo de compra para Envío Gratis ($ UYU)
@@ -979,353 +1423,128 @@ export default function VShipping() {
                   step="100"
                   value={shippingData.free_shipping.min_amount}
                   onChange={(e) => updateSection('free_shipping', 'min_amount', e.target.value)}
-                  className="w-full pl-7 pr-3 py-2 text-xs border border-gray-300 rounded-lg focus:ring-1 focus:ring-emerald-500 focus:border-emerald-500 bg-white"
+                  className="w-full pl-7 pr-3 py-2 text-xs border border-gray-300 rounded-lg focus:ring-1 focus:ring-emerald-500 bg-white"
                   placeholder="Ej: 2500"
                 />
               </div>
-              <p className="text-[11px] text-gray-500 mt-1.5 leading-normal">
-                Si la suma de tus productos en el carrito del cliente es igual o superior a este monto, el costo de envío de tus artículos será $0.
+              <p className="text-[11px] text-gray-500 mt-1.5">
+                Se calcula sobre el subtotal de tus productos dentro del carrito.
               </p>
             </div>
           </div>
         )}
-      </div>
+      </section>
 
-      {/* CONFIGURACIÓN ADICIONAL DE RETIRO / ENVÍO PROPIO */}
-      {(shippingData.dac.active || shippingData.pickup.active || shippingData.manual.active) && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          
-          {/* DAC CONFIGURATION FIELDS */}
-          {shippingData.dac.active && (
-            <div className="border border-blue-500 rounded-xl p-6 bg-white shadow-sm space-y-4 animate-fade-in">
-              <div className="flex items-center gap-2 pb-2 border-b border-blue-100">
-                <Truck className="w-5 h-5 text-blue-600" />
-                <h4 className="font-bold text-sm text-gray-900">Configuración de DAC (Collectibles Envíos)</h4>
-              </div>
-              <p className="text-xs text-slate-500 font-semibold">
-                Activá DAC sin cuenta propia. Collectibles genera la guía oficial, vos imprimís la etiqueta y despachás el paquete.
+      {/* SECCIÓN 5: INTEGRACIONES LOGÍSTICAS PROPIAS (AVANZADA) */}
+      <section className="border border-gray-200 rounded-xl bg-white shadow-sm overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowAdvancedByoc((prev) => !prev)}
+          className="w-full p-6 flex items-center justify-between text-left hover:bg-slate-50/70 transition-colors"
+        >
+          <div className="flex items-start gap-3">
+            <Shield className="w-5 h-5 text-purple-700 shrink-0 mt-0.5" />
+            <div>
+              <h3 className="text-lg font-bold text-gray-900">5. Integraciones logísticas propias (Avanzado)</h3>
+              <p className="text-xs text-gray-500 mt-0.5">
+                Infraestructura opcional para conectar cuentas comerciales propias de DAC, SoyDelivery o Distrilogic según habilitación administrativa. No es requerida para operar con las tarifas generales.
               </p>
-              <div className="space-y-4 text-xs">
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Dirección de Despacho (Remitente)</label>
-                  <input
-                    type="text"
-                    value={shippingData.dac.dispatch_address}
-                    onChange={(e) => updateSection('dac', 'dispatch_address', e.target.value)}
-                    className="w-full px-3 py-2 border rounded-lg focus:ring-1 focus:ring-blue-500"
-                    placeholder="Calle y Nro de donde retira el courier o desde donde despachás"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-bold text-gray-700 mb-1">Ciudad</label>
-                    <input
-                      type="text"
-                      value={shippingData.dac.city}
-                      onChange={(e) => updateSection('dac', 'city', e.target.value)}
-                      className="w-full px-3 py-2 border rounded-lg focus:ring-1 focus:ring-blue-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-gray-700 mb-1">Departamento</label>
-                    <select
-                      value={shippingData.dac.department}
-                      onChange={(e) => updateSection('dac', 'department', e.target.value)}
-                      className="w-full px-3 py-2 border rounded-lg bg-white focus:ring-1 focus:ring-blue-500"
-                    >
-                      {departments.map(d => <option key={d} value={d}>{d}</option>)}
-                    </select>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-bold text-gray-700 mb-1">Teléfono de Despacho</label>
-                    <input
-                      type="text"
-                      value={shippingData.dac.phone}
-                      onChange={(e) => updateSection('dac', 'phone', e.target.value)}
-                      className="w-full px-3 py-2 border rounded-lg focus:ring-1 focus:ring-blue-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-gray-700 mb-1">Horario de Despacho</label>
-                    <input
-                      type="text"
-                      value={shippingData.dac.hours}
-                      onChange={(e) => updateSection('dac', 'hours', e.target.value)}
-                      className="w-full px-3 py-2 border rounded-lg focus:ring-1 focus:ring-blue-500"
-                      placeholder="Ej: Lun a Vie 10:00 a 18:00"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Sucursal DAC de Origen Preferida (si aplica)</label>
-                  <select
-                    value={shippingData.dac.preferred_agency}
-                    onChange={(e) => updateSection('dac', 'preferred_agency', e.target.value)}
-                    className="w-full px-3 py-2 border rounded-lg bg-white focus:ring-1 focus:ring-blue-500"
-                  >
-                    <option value="">-- Seleccionar Agencia --</option>
-                    {dacOffices.map(o => (
-                      <option key={o.k_oficina} value={String(o.k_oficina)}>
-                        {o.office_name} ({o.department} - {o.city})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="pt-2 border-t flex flex-col gap-2">
-                  <span className="block font-bold text-gray-700 mb-1">Modalidades de Envío Habilitadas</span>
-                  <label className="flex items-center gap-2 font-semibold text-gray-750">
-                    <input
-                      type="checkbox"
-                      checked={shippingData.dac.allow_home_delivery}
-                      onChange={(e) => updateSection('dac', 'allow_home_delivery', e.target.checked)}
-                      className="rounded text-blue-605 focus:ring-blue-500"
-                    />
-                    Entrega a Domicilio (DAC Domicilio)
-                  </label>
-                  <label className="flex items-center gap-2 font-semibold text-gray-755">
-                    <input
-                      type="checkbox"
-                      checked={shippingData.dac.allow_pickup_agency}
-                      onChange={(e) => updateSection('dac', 'allow_pickup_agency', e.target.checked)}
-                      className="rounded text-blue-605 focus:ring-blue-500"
-                    />
-                    Retiro en Agencia DAC (Agencia)
-                  </label>
-                </div>
-              </div>
             </div>
-          )}
-
-          {/* RETIRO / PICKUP FIELDS */}
-          {shippingData.pickup.active && (
-            <div className="border border-black rounded-xl p-6 bg-white shadow-sm space-y-4 animate-fade-in">
-              <div className="flex items-center gap-2 pb-2 border-b">
-                <Store className="w-5 h-5 text-black" />
-                <h4 className="font-bold text-sm text-gray-900">Configuración de Retiro en Local</h4>
-              </div>
-              <div className="space-y-4 text-xs">
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Dirección Física de Retiro</label>
-                  <input type="text" value={shippingData.pickup.address} onChange={(e) => updateSection('pickup', 'address', e.target.value)} className="w-full px-3 py-2 border rounded-lg" placeholder="Av Italia 1234" />
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-bold text-gray-700 mb-1">Ciudad</label>
-                    <input type="text" value={shippingData.pickup.city} onChange={(e) => updateSection('pickup', 'city', e.target.value)} className="w-full px-3 py-2 border rounded-lg" />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-gray-700 mb-1">Departamento</label>
-                    <select value={shippingData.pickup.department} onChange={(e) => updateSection('pickup', 'department', e.target.value)} className="w-full px-3 py-2 border rounded-lg bg-white">
-                      {departments.map(d => <option key={d} value={d}>{d}</option>)}
-                    </select>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-bold text-gray-700 mb-1">Teléfono Comercial</label>
-                    <input type="text" value={shippingData.pickup.phone} onChange={(e) => updateSection('pickup', 'phone', e.target.value)} className="w-full px-3 py-2 border rounded-lg" />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-gray-700 mb-1">Horarios de Retiro</label>
-                    <input type="text" value={shippingData.pickup.hours} onChange={(e) => updateSection('pickup', 'hours', e.target.value)} className="w-full px-3 py-2 border rounded-lg" placeholder="Lun a Vie 10 a 18" />
-                  </div>
-                </div>
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Instrucciones Adicionales</label>
-                  <textarea rows={2} value={shippingData.pickup.instructions} onChange={(e) => updateSection('pickup', 'instructions', e.target.value)} className="w-full px-3 py-2 border rounded-lg" placeholder="Tocar timbre azul, etc." />
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* MANUAL / ENVIO PROPIO FIELDS */}
-          {shippingData.manual.active && (
-            <div className="border border-black rounded-xl p-6 bg-white shadow-sm space-y-4 animate-fade-in">
-              <div className="flex items-center gap-2 pb-2 border-b">
-                <Package className="w-5 h-5 text-black" />
-                <h4 className="font-bold text-sm text-gray-900">Configuración de Envío Propio</h4>
-              </div>
-              <div className="space-y-4 text-xs">
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Nombre del Método (ej: Envíos en Ciudad de la Costa)</label>
-                  <input type="text" value={shippingData.manual.method_name} onChange={(e) => updateSection('manual', 'method_name', e.target.value)} className="w-full px-3 py-2 border rounded-lg" />
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-bold text-gray-700 mb-1">Costo Fijo (UYU)</label>
-                    <input type="number" value={shippingData.manual.fixed_cost} onChange={(e) => updateSection('manual', 'fixed_cost', e.target.value)} className="w-full px-3 py-2 border rounded-lg" />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-gray-700 mb-1">Tiempo Estimado (ej: 24 - 48 hs)</label>
-                    <input type="text" value={shippingData.manual.estimated_time} onChange={(e) => updateSection('manual', 'estimated_time', e.target.value)} className="w-full px-3 py-2 border rounded-lg" />
-                  </div>
-                </div>
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Instrucciones de Despacho</label>
-                  <textarea rows={3} value={shippingData.manual.instructions} onChange={(e) => updateSection('manual', 'instructions', e.target.value)} className="w-full px-3 py-2 border rounded-lg" placeholder="Coordinación telefónica post-venta." />
-                </div>
-              </div>
-            </div>
-          )}
-
-        </div>
-      )}
-
-      {/* SECCIÓN DIRECCIONES DE DESPACHO (REMITENTE) */}
-      <div id="dispatch-address-section" className="border border-gray-200 rounded-xl p-6 bg-white shadow-sm">
-        <div className="flex justify-between items-center mb-6">
-          <div>
-            <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
-              <MapPin className="w-5 h-5 text-gray-600" />
-              Direcciones de Despacho (Remitente)
-            </h3>
-            <p className="text-sm text-gray-500 mt-1">Configurá las direcciones que se utilizarán como origen en tus etiquetas logísticas.</p>
           </div>
-          <button 
-            onClick={() => setShowAddressForm(!showAddressForm)}
-            className="flex items-center gap-1.5 text-xs font-bold bg-gray-100 hover:bg-gray-200 text-gray-800 px-3 py-2 rounded-lg transition-colors border border-gray-200"
-          >
-            <Plus className="w-4 h-4" />
-            Nueva Dirección
-          </button>
-        </div>
+          {showAdvancedByoc ? <ChevronUp className="w-5 h-5 text-gray-500 shrink-0" /> : <ChevronDown className="w-5 h-5 text-gray-500 shrink-0" />}
+        </button>
 
-        {showAddressForm && (
-          <form onSubmit={handleAddAddress} className="mb-6 p-4 border border-gray-200 rounded-lg bg-gray-50/50 space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {showAdvancedByoc && (
+          <div className="px-6 pb-6 pt-2 border-t border-gray-100 grid grid-cols-1 md:grid-cols-3 gap-4">
+            {/* DAC BYOC */}
+            <div className="p-4 border border-blue-200 bg-blue-50/20 rounded-xl space-y-3 flex flex-col justify-between">
               <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">Nombre Descriptivo (ej: Depósito Principal)</label>
-                <input required type="text" value={newAddress.name} onChange={(e) => setNewAddress(p => ({ ...p, name: e.target.value }))} className="w-full text-xs px-3 py-2 border border-gray-300 rounded-lg" />
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-sm text-gray-900">DAC</span>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-100 text-blue-800">
+                    {dacConn?.account_mode === 'byoc' ? 'Cuenta propia' : 'Tarifa general'}
+                  </span>
+                </div>
+                <p className="text-xs text-gray-600 mt-1.5">
+                  Consultá o vinculá una cuenta propia DAC si tu tienda cuenta con habilitación BYOC.
+                </p>
               </div>
-              <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">Dirección de Despacho (Calle y Nro)</label>
-                <input required type="text" value={newAddress.address} onChange={(e) => setNewAddress(p => ({ ...p, address: e.target.value }))} className="w-full text-xs px-3 py-2 border border-gray-300 rounded-lg" />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">Ciudad</label>
-                <input required type="text" value={newAddress.city} onChange={(e) => setNewAddress(p => ({ ...p, city: e.target.value }))} className="w-full text-xs px-3 py-2 border border-gray-300 rounded-lg" />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">Departamento</label>
-                <select value={newAddress.department} onChange={(e) => setNewAddress(p => ({ ...p, department: e.target.value }))} className="w-full text-xs px-3 py-2 border border-gray-300 rounded-lg bg-white">
-                  {departments.map(d => <option key={d} value={d}>{d}</option>)}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">Código Postal</label>
-                <input type="text" value={newAddress.postal_code} onChange={(e) => setNewAddress(p => ({ ...p, postal_code: e.target.value }))} className="w-full text-xs px-3 py-2 border border-gray-300 rounded-lg" />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">Teléfono de Contacto</label>
-                <input type="text" value={newAddress.phone} onChange={(e) => setNewAddress(p => ({ ...p, phone: e.target.value }))} className="w-full text-xs px-3 py-2 border border-gray-300 rounded-lg" />
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <input type="checkbox" id="is_default" checked={newAddress.is_default} onChange={(e) => setNewAddress(p => ({ ...p, is_default: e.target.checked }))} className="rounded text-black focus:ring-black" />
-              <label htmlFor="is_default" className="text-xs font-medium text-gray-700 cursor-pointer select-none">Establecer como dirección predeterminada</label>
-            </div>
-            <div className="flex gap-2 justify-end pt-2">
-              <button type="button" onClick={() => setShowAddressForm(false)} className="text-xs px-4 py-2 bg-white border rounded-lg">Cancelar</button>
-              <button type="submit" disabled={savingAddress} className="text-xs px-4 py-2 bg-black text-white rounded-lg disabled:opacity-50">
-                {savingAddress ? 'Guardando...' : 'Guardar Dirección'}
+              <button
+                type="button"
+                onClick={() => setShowDacModal(true)}
+                className="px-3 py-1.5 text-xs font-bold rounded-lg bg-white border border-gray-300 text-gray-800 hover:bg-slate-50 transition flex items-center justify-center gap-1"
+              >
+                <Settings className="w-3.5 h-3.5 text-blue-600" />
+                Configurar DAC
               </button>
             </div>
-          </form>
-        )}
 
-        {dispatchAddresses.length === 0 ? (
-          <div className="p-8 text-center text-xs text-gray-400 border border-dashed rounded-lg">
-            No tenés direcciones de despacho configuradas. Agregá una para usar como origen.
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {dispatchAddresses.map(addr => (
-              <div key={addr.id} className={`p-4 border rounded-xl relative ${addr.is_default ? 'border-black bg-gray-50/30' : 'border-gray-200'}`}>
-                {addr.is_default && (
-                  <span className="absolute top-3 right-3 bg-black text-white text-[9px] font-bold uppercase px-2 py-0.5 rounded tracking-wide">
-                    Predeterminado
+            {/* SoyDelivery BYOC */}
+            <div className="p-4 border border-orange-200 bg-orange-50/20 rounded-xl space-y-3 flex flex-col justify-between">
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-sm text-gray-900">SoyDelivery / Flex</span>
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${getSoyDeliveryBadge().class}`}>
+                    {getSoyDeliveryBadge().text}
                   </span>
-                )}
-                <div className="font-bold text-gray-800 text-sm">{addr.name}</div>
-                <div className="text-xs text-gray-600 mt-2 space-y-0.5">
-                  <div>{addr.address}</div>
-                  <div>{addr.city}, {addr.department} {addr.postal_code ? `(${addr.postal_code})` : ''}</div>
-                  {addr.phone && <div>Teléfono: {addr.phone}</div>}
                 </div>
-                <div className="flex gap-3 mt-4 border-t pt-3 border-gray-100">
-                  {!addr.is_default && (
-                    <button 
-                      onClick={() => handleSetDefaultAddress(addr.id)}
-                      className="text-[10px] font-bold text-black hover:underline flex items-center gap-0.5"
-                    >
-                      <Check className="w-3.5 h-3.5" /> Predeterminado
-                    </button>
-                  )}
-                  <button 
-                    onClick={() => handleDeleteAddress(addr.id)}
-                    className="text-[10px] font-bold text-red-600 hover:underline flex items-center gap-0.5 ml-auto"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" /> Eliminar
-                  </button>
-                </div>
+                <p className="text-xs text-gray-600 mt-1.5">
+                  Credenciales propias de SoyDelivery para operar con tu cuenta comercial directa.
+                </p>
               </div>
-            ))}
+              <button
+                type="button"
+                onClick={() => setShowSoyDeliveryModal(true)}
+                className="px-3 py-1.5 text-xs font-bold rounded-lg bg-orange-600 text-white hover:bg-orange-700 transition flex items-center justify-center gap-1"
+              >
+                <Settings className="w-3.5 h-3.5" />
+                {soyDeliveryConn ? 'Editar credenciales' : 'Configurar cuenta'}
+              </button>
+            </div>
+
+            {/* Distrilogic BYOC */}
+            <div className="p-4 border border-purple-200 bg-purple-50/20 rounded-xl space-y-3 flex flex-col justify-between">
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-sm text-gray-900">Distrilogic</span>
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${getDistrilogicBadge().class}`}>
+                    {getDistrilogicBadge().text}
+                  </span>
+                </div>
+                <p className="text-xs text-gray-600 mt-1.5">
+                  Conectá tu cuenta Distrilogic para cotizar, generar etiquetas y hacer seguimiento.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDistrilogicModalTab('credentials');
+                    setShowDistrilogicModal(true);
+                  }}
+                  className="flex-1 px-3 py-1.5 text-xs font-bold rounded-lg bg-purple-700 text-white hover:bg-purple-800 transition flex items-center justify-center gap-1"
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                  {distrilogicConn ? 'Editar' : 'Configurar'}
+                </button>
+                {distrilogicConn && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDistrilogicModalTab('services');
+                      setShowDistrilogicModal(true);
+                    }}
+                    className="px-3 py-1.5 text-xs font-bold rounded-lg bg-white border border-gray-300 text-gray-700 hover:bg-slate-50 transition flex items-center gap-1"
+                  >
+                    <Sliders className="w-3.5 h-3.5" />
+                    Servicios
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
         )}
-      </div>
-
-      {/* SECCIÓN CONFIGURACIÓN OPERATIVA (DESPACHO) */}
-      <div className="border border-gray-200 rounded-xl p-6 bg-white shadow-sm space-y-4 animate-fade-in">
-        <div>
-          <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
-            <Settings className="w-5 h-5 text-gray-600" />
-            Configuración Operativa de Despacho
-          </h3>
-          <p className="text-xs text-gray-500 mt-1">Configurá tus horarios de procesamiento y los días que despachás mercadería.</p>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 text-xs">
-          <div>
-            <label className="block font-bold text-gray-700 mb-1.5">Horario de Corte de Pedidos</label>
-            <input 
-              type="text" 
-              value={shippingData.cutoff_time || '14:00'} 
-              onChange={(e) => setShippingData(prev => ({ ...prev, cutoff_time: e.target.value }))} 
-              className="w-full px-3 py-2 border rounded-lg text-sm font-medium" 
-              placeholder="Ej: 14:00" 
-            />
-            <p className="text-[10px] text-gray-400 mt-1">Pedidos recibidos después de esta hora se despachan al siguiente día de despacho.</p>
-          </div>
-
-          <div>
-            <label className="block font-bold text-gray-700 mb-1.5">Días de Despacho Semanales</label>
-            <input 
-              type="text" 
-              value={Array.isArray(shippingData.dispatch_days) ? shippingData.dispatch_days.join(', ') : (shippingData.dispatch_days || 'Lunes a Viernes')} 
-              onChange={(e) => setShippingData(prev => ({ ...prev, dispatch_days: e.target.value.split(',').map(s => s.trim()) }))} 
-              className="w-full px-3 py-2 border rounded-lg text-sm font-medium" 
-              placeholder="Ej: Lunes, Martes, Miércoles, Jueves, Viernes" 
-            />
-            <p className="text-[10px] text-gray-400 mt-1">Separados por coma. Ejemplo: Lunes, Miércoles, Viernes</p>
-          </div>
-
-          <div>
-            <label className="block font-bold text-gray-700 mb-1.5">Tiempo de Preparación (Días)</label>
-            <input 
-              type="number"
-              min="0"
-              max="30"
-              value={shippingData.preparation_days ?? 0} 
-              onChange={(e) => setShippingData(prev => ({ ...prev, preparation_days: parseInt(e.target.value, 10) || 0 }))} 
-              className="w-full px-3 py-2 border rounded-lg text-sm font-medium" 
-              placeholder="0" 
-            />
-            <p className="text-[10px] text-gray-400 mt-1">Días hábiles requeridos de preparación antes de enviar.</p>
-          </div>
-        </div>
-      </div>
+      </section>
 
       {/* MERCADO LIBRE LOGISTICS ASSISTANT */}
       {mlAccountConnected && (
@@ -1340,7 +1559,8 @@ export default function VShipping() {
                 Detectá automáticamente tus zonas de cobertura y métodos activos de Mercado Libre para onboarding rápido.
               </p>
             </div>
-            <button 
+            <button
+              type="button"
               onClick={runMlWizard}
               className="bg-indigo-600 text-white px-5 py-2 rounded-lg font-bold text-xs hover:bg-indigo-700 transition-colors shadow-sm self-start md:self-center flex items-center gap-1.5"
             >
@@ -1355,59 +1575,39 @@ export default function VShipping() {
                   <RefreshCw className="w-4 h-4 animate-spin" />
                   Analizando local_pick_up, shipping.mode, logistic_type y seller address...
                 </div>
-              ) : wizardResult && (
-                <div className="space-y-4 animate-fade-in">
-                  <div className="bg-white p-4 rounded-lg border border-indigo-100 space-y-2 text-xs">
-                    <div className="font-bold text-indigo-900 border-b border-indigo-50 pb-2 mb-2">Datos Detectados en Mercado Libre:</div>
-                    <div className="grid grid-cols-2 gap-2 text-gray-700">
-                      <div><span className="font-semibold">Retiro Local:</span> {wizardResult.pickup ? '✓ Habilitado (local_pick_up)' : '✗ Deshabilitado'}</div>
-                      <div><span className="font-semibold">Modo Envío:</span> {wizardResult.shippingMode || 'No detectado'}</div>
-                      <div><span className="font-semibold">Logística:</span> {wizardResult.logisticType || 'No detectado'}</div>
-                      <div><span className="font-semibold">Zona Vendedor:</span> {wizardResult.location}</div>
-                      <div>
-                        <span className="font-semibold">Dirección Comercial:</span>{' '}
-                        {wizardResult.address ? (
-                          wizardResult.address
-                        ) : (
-                          <span className="text-red-500 font-bold block mt-1">
-                            ⚠️ No pudimos detectar dirección de despacho desde Mercado Libre. Configurá una dirección manualmente.
-                          </span>
-                        )}
+              ) : (
+                wizardResult && (
+                  <div className="space-y-4">
+                    <div className="bg-white p-4 rounded-lg border border-indigo-100 space-y-2 text-xs">
+                      <div className="font-bold text-indigo-900 border-b border-indigo-50 pb-2 mb-2">
+                        Datos Detectados en Mercado Libre:
                       </div>
-                      <div><span className="font-semibold">Tags Especiales:</span> {wizardResult.shippingTags?.join(', ') || 'Ninguno'}</div>
-                    </div>
-                  </div>
-                  
-                  {wizardResult.shippingTags && (wizardResult.shippingTags.includes('flex') || wizardResult.shippingTags.includes('envios_rapidos')) && !isSoyDeliveryAvailable && (
-                    <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 text-xs text-amber-800 flex items-start gap-2">
-                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                      <div>
-                        <p className="font-bold mb-1">SoyDelivery no disponible</p>
-                        <p>
-                          Detectamos que usás Flex en Mercado Libre, pero tu dirección de despacho no está dentro de la zona cubierta por SoyDelivery en Collectibles. Te sugerimos activar <strong>DAC, UES o Correo Uruguayo</strong> como alternativa de envío.
-                        </p>
+                      <div className="grid grid-cols-2 gap-2 text-gray-700">
+                        <div>
+                          <span className="font-semibold">Retiro Local:</span>{' '}
+                          {wizardResult.pickup ? '✓ Habilitado' : '✗ Deshabilitado'}
+                        </div>
+                        <div>
+                          <span className="font-semibold">Modo Envío:</span> {wizardResult.shippingMode || 'No detectado'}
+                        </div>
+                        <div>
+                          <span className="font-semibold">Logística:</span> {wizardResult.logisticType || 'No detectado'}
+                        </div>
+                        <div>
+                          <span className="font-semibold">Zona Vendedor:</span> {wizardResult.location}
+                        </div>
                       </div>
                     </div>
-                  )}
 
-                  <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-4 text-xs text-emerald-800">
-                    <div className="font-bold mb-1">Recomendamos Activar:</div>
-                    <p className="mb-3">
-                      En base a tu ubicación en {wizardResult.location} y tu logística activa, te sugerimos habilitar:
-                      <span className="block mt-1 font-semibold text-emerald-950">
-                        {(!isSoyDeliveryAvailable && (wizardResult.shippingTags?.includes('flex') || wizardResult.shippingTags?.includes('envios_rapidos'))) 
-                          ? "✓ DAC, UES, Correo Uruguayo (Alternativas por falta de cobertura SoyDelivery)" 
-                          : "✓ DAC, UES, SoyDelivery/Flex (En zona cubierta)"}
-                      </span>
-                    </p>
-                    <button 
-                      onClick={applyWizardSuggestions} 
+                    <button
+                      type="button"
+                      onClick={applyWizardSuggestions}
                       className="bg-emerald-600 text-white font-bold px-4 py-2 rounded hover:bg-emerald-700 transition-colors shadow-sm text-xs"
                     >
                       Aplicar Sugerencias Automáticamente
                     </button>
                   </div>
-                </div>
+                )
               )}
             </div>
           )}
@@ -1417,12 +1617,11 @@ export default function VShipping() {
       {showPreviewModal && vendorObj && (
         <VendorLabelPreviewModal
           vendor={vendorObj}
-          defaultAddress={dispatchAddresses.find(a => a.is_default) || null}
+          defaultAddress={defaultAddress || null}
           onClose={() => setShowPreviewModal(false)}
         />
       )}
 
-      {/* MODAL DISTRILOGIC CONFIGURATION & SERVICES */}
       <VDistrilogicIntegration
         isOpen={showDistrilogicModal}
         onClose={() => setShowDistrilogicModal(false)}
@@ -1430,14 +1629,12 @@ export default function VShipping() {
         onConnectionChange={loadData}
       />
 
-      {/* MODAL DAC HYBRID CONFIGURATION */}
       <VDacIntegrationModal
         isOpen={showDacModal}
         onClose={() => setShowDacModal(false)}
         onSaved={loadData}
       />
 
-      {/* MODAL SOYDELIVERY BYOC CONFIGURATION */}
       <VSoyDeliveryIntegrationModal
         isOpen={showSoyDeliveryModal}
         onClose={() => setShowSoyDeliveryModal(false)}

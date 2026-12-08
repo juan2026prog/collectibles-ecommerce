@@ -105,7 +105,11 @@ Deno.serve(async (req: Request) => {
 
         if (suborders && suborders.length > 0) {
           for (const sub of suborders) {
-            const vendorNetAmount = Number(sub.product_subtotal) + Number(sub.shipping_cost) - Number(sub.marketplace_fee);
+            const creditShippingToVendor = sub.shipping_paid_by !== 'collectibles';
+            const vendorNetAmount =
+              Number(sub.product_subtotal) +
+              (creditShippingToVendor ? Number(sub.shipping_cost) : 0) -
+              Number(sub.marketplace_fee);
             const { error: subUpdErr } = await supabaseAdmin
               .from("order_suborders")
               .update({

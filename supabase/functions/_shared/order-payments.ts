@@ -593,7 +593,12 @@ export async function finalizeOrderIfNeeded(
     for (const sub of suborders) {
       const suborderTotal = Number(sub.product_subtotal) + Number(sub.shipping_cost) - Number(sub.discount_total);
       const feeShare = orderTotal > 0 ? (totalPaymentFee * suborderTotal / orderTotal) : 0;
-      const vendorNetAmount = Number(sub.product_subtotal) + Number(sub.shipping_cost) - Number(sub.marketplace_fee) - feeShare;
+      const creditShippingToVendor = sub.shipping_paid_by !== 'collectibles';
+      const vendorNetAmount =
+        Number(sub.product_subtotal) +
+        (creditShippingToVendor ? Number(sub.shipping_cost) : 0) -
+        Number(sub.marketplace_fee) -
+        feeShare;
 
       await supabaseClient
         .from('order_suborders')
