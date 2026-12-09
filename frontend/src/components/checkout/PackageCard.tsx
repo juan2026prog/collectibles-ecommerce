@@ -1,8 +1,7 @@
 import React from 'react';
-import { Package, Store, CheckCircle2, Info, Sparkles, MapPin, Tag } from 'lucide-react';
+import { Package, Store, Info, MapPin } from 'lucide-react';
 import ShippingMethodCard from './ShippingMethodCard';
 import { useImageProtection } from '../../hooks/useImageProtection';
-import { formatUSD } from '../../lib/formatters';
 
 export interface PackageCardProps {
   packageIndex: number;
@@ -73,11 +72,11 @@ export const PackageCard: React.FC<PackageCardProps> = ({
   onSelectAgency,
   collectiblesPickupInfo,
 }) => {
-  const { getImageProps, handleDragStart } = useImageProtection({ isProduct: true });
+  const { handleDragStart } = useImageProtection({ isProduct: true });
   const isPlatform = storeKey === 'collectibles' || storeKey === 'platform';
   const isInternational = storeKey === 'international';
 
-  // Calculate free shipping progress for this vendor
+  // Calculate free shipping qualification for this vendor (used to badge shipping options)
   const thresholdToUse = vendorFreeShippingActive && vendorFreeShippingMin > 0 
     ? vendorFreeShippingMin 
     : isPlatform 
@@ -85,17 +84,6 @@ export const PackageCard: React.FC<PackageCardProps> = ({
     : 0;
 
   const isFreeShippingQualified = thresholdToUse > 0 && groupTotal >= thresholdToUse;
-  const amountNeededForFreeShipping = thresholdToUse > 0 && groupTotal < thresholdToUse 
-    ? thresholdToUse - groupTotal 
-    : 0;
-  const progressPercent = thresholdToUse > 0 
-    ? Math.min(100, Math.round((groupTotal / thresholdToUse) * 100)) 
-    : 100;
-
-  // Selected option cost
-  const selectedOption = shippingOptions.find(o => o.id === selectedMethodId);
-  const selectedCost = selectedOption?.cost ?? 0;
-  const isPickupSelected = selectedMethodId === 'pickup';
 
   return (
     <div className={`rounded-2xl p-5 md:p-6 shadow-xl mb-6 transition-all duration-300 ${
@@ -135,82 +123,14 @@ export const PackageCard: React.FC<PackageCardProps> = ({
                 </span>
               )}
             </div>
-            <p className="text-xs text-neutral-400">
-              Paquete {packageIndex} de {totalPackages} · {items.length} {items.length === 1 ? 'producto' : 'productos'} · Subtotal:{' '}
-              <span className={`font-semibold ${isInternational ? 'text-sky-400' : 'text-white'}`}>
-                {isInternational ? formatUSD(groupTotal) : `$ ${groupTotal.toLocaleString('es-UY')}`}
-              </span>
-            </p>
+            {totalPackages > 1 && (
+              <p className="text-xs text-neutral-400">
+                Paquete {packageIndex} de {totalPackages}
+              </p>
+            )}
           </div>
         </div>
-
-        {/* Selected status summary badge */}
-        <div className="flex items-center gap-2">
-          {isInternational ? (
-            <span className="text-xs font-bold px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-              Sin cargo adicional
-            </span>
-          ) : isPickupSelected ? (
-            <span className="text-xs font-bold px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-              Retiro Gratis
-            </span>
-          ) : selectedCost === 0 ? (
-            <span className="text-xs font-bold px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-              Envío Gratis
-            </span>
-          ) : (
-            <span className="text-xs font-bold px-3 py-1 rounded-full bg-neutral-800 text-neutral-300 border border-neutral-700">
-              Envío: ${selectedCost.toLocaleString('es-UY')}
-            </span>
-          )}
-        </div>
       </div>
-
-      {/* Items Preview */}
-      <div className={`rounded-xl p-3 mb-5 border ${isInternational ? 'bg-neutral-950/80 border-sky-500/20' : 'bg-neutral-950/60 border-neutral-800/60'}`}>
-        <div className="flex items-center gap-3 overflow-x-auto pb-1 scrollbar-thin">
-          {items.map((item) => (
-            <div key={item.id} className={`flex items-center gap-2 flex-shrink-0 p-2 rounded-lg border ${isInternational ? 'bg-neutral-900/90 border-sky-500/30' : 'bg-neutral-900/80 border-neutral-800'}`}>
-              <img
-                src={item.image_url || '/placeholder.png'}
-                alt={item.title}
-                {...getImageProps("w-10 h-10 object-cover rounded-md bg-neutral-800")}
-              />
-              <div className="max-w-[140px] md:max-w-[180px]">
-                <p className="text-xs font-medium text-white truncate">{item.title}</p>
-                <p className="text-[11px] text-neutral-400">
-                  Cant: {item.quantity} · <span className={isInternational ? 'text-sky-300 font-semibold' : ''}>{isInternational ? formatUSD(item.price) : `$ ${item.price.toLocaleString('es-UY')}`}</span>
-                </p>
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Vendor Free Shipping Progress Banner */}
-      {!isInternational && thresholdToUse > 0 && (
-        <div className="mb-5 p-3.5 rounded-xl bg-neutral-950 border border-neutral-800">
-          {isFreeShippingQualified ? (
-            <div className="flex items-center gap-2 text-xs md:text-sm font-semibold text-emerald-400">
-              <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
-              <span>¡Genial! Calificás para envío gratis en este paquete</span>
-            </div>
-          ) : (
-            <div>
-              <div className="flex justify-between items-center text-xs md:text-sm font-medium text-neutral-300 mb-1.5">
-                <span>Te faltan <strong className="text-[#f00856]">${amountNeededForFreeShipping.toLocaleString('es-UY')}</strong> para envío gratis en {vendorName}</span>
-                <span className="text-xs font-bold text-neutral-400">{progressPercent}%</span>
-              </div>
-              <div className="w-full h-2 rounded-full bg-neutral-800 overflow-hidden">
-                <div 
-                  className="h-full bg-gradient-to-r from-[#f00856] to-emerald-400 transition-all duration-500"
-                  style={{ width: `${progressPercent}%` }}
-                />
-              </div>
-            </div>
-          )}
-        </div>
-      )}
 
       {/* Shipping Options Header */}
       <h4 className="text-sm font-bold text-neutral-200 mb-3 uppercase tracking-wider text-[11px]">

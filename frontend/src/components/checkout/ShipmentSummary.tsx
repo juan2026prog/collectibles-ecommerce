@@ -28,6 +28,7 @@ export interface ShipmentSummaryProps {
   formatAmount: (amount: number) => string;
   activeCoupon?: any;
   onRemoveCoupon?: () => void;
+  embedded?: boolean;
 }
 
 export const ShipmentSummary: React.FC<ShipmentSummaryProps> = ({
@@ -44,6 +45,7 @@ export const ShipmentSummary: React.FC<ShipmentSummaryProps> = ({
   formatAmount,
   activeCoupon,
   onRemoveCoupon,
+  embedded = false,
 }) => {
   // Missing a courier quote is not a free shipment. Only actual zero-valued
   // quotes or pickup should receive the GRATIS badge.
@@ -55,83 +57,87 @@ export const ShipmentSummary: React.FC<ShipmentSummaryProps> = ({
   const hasUnquotedShipping = unquotedShippingKeys.length > 0;
 
   return (
-    <div className="bg-neutral-900/90 border border-neutral-800 rounded-2xl p-5 md:p-6 shadow-xl sticky top-6">
-      <h3 className="font-bold text-lg text-white mb-4 flex items-center justify-between border-b border-neutral-800 pb-3">
-        <span className="flex items-center gap-2">
-          <ShoppingBag className="w-5 h-5 text-[#f00856]" />
-          Resumen de tu compra
-        </span>
-        <span className="text-xs font-normal text-neutral-400">
-          {items.length} {items.length === 1 ? 'producto' : 'productos'}
-        </span>
-      </h3>
+    <div className={embedded ? 'pt-4 border-t border-white/10' : 'bg-neutral-900/90 border border-neutral-800 rounded-2xl p-5 md:p-6 shadow-xl sticky top-6'}>
+      {!embedded && (
+        <>
+          <h3 className="font-bold text-lg text-white mb-4 flex items-center justify-between border-b border-neutral-800 pb-3">
+            <span className="flex items-center gap-2">
+              <ShoppingBag className="w-5 h-5 text-[#f00856]" />
+              Resumen de tu compra
+            </span>
+            <span className="text-xs font-normal text-neutral-400">
+              {items.length} {items.length === 1 ? 'producto' : 'productos'}
+            </span>
+          </h3>
 
-      {/* Selected Shipping Methods Breakdown per Vendor */}
-      <div className="mb-5 bg-neutral-950/80 rounded-xl p-3.5 border border-neutral-800/80">
-        <h4 className="text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
-          <Truck className="w-3.5 h-3.5 text-[#f00856]" />
-          Envíos Seleccionados ({uniqueStoreKeys.length} {uniqueStoreKeys.length === 1 ? 'paquete' : 'paquetes'})
-        </h4>
+          {/* Selected Shipping Methods Breakdown per Vendor */}
+          <div className="mb-5 bg-neutral-950/80 rounded-xl p-3.5 border border-neutral-800/80">
+            <h4 className="text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
+              <Truck className="w-3.5 h-3.5 text-[#f00856]" />
+              Envíos Seleccionados ({uniqueStoreKeys.length} {uniqueStoreKeys.length === 1 ? 'paquete' : 'paquetes'})
+            </h4>
 
-        <div className="space-y-2">
-          {uniqueStoreKeys.map((key) => {
-            const vName = getVendorName(key);
-            const subSel = subordersShipping[key];
-            const method = subSel?.method || 'delivery';
-            const hasVerifiedCost = Object.prototype.hasOwnProperty.call(vendorShippingCosts, key);
-            const cost = hasVerifiedCost ? vendorShippingCosts[key] : null;
-            const isPickup = method === 'pickup';
-            const isFree = isPickup || (hasVerifiedCost && cost === 0);
+            <div className="space-y-2">
+              {uniqueStoreKeys.map((key) => {
+                const vName = getVendorName(key);
+                const subSel = subordersShipping[key];
+                const method = subSel?.method || 'delivery';
+                const hasVerifiedCost = Object.prototype.hasOwnProperty.call(vendorShippingCosts, key);
+                const cost = hasVerifiedCost ? vendorShippingCosts[key] : null;
+                const isPickup = method === 'pickup';
+                const isFree = isPickup || (hasVerifiedCost && cost === 0);
 
-            let methodLabel = 'Envío a domicilio';
-            if (key === 'international' || method === 'international_courier_direct') methodLabel = 'Entrega en casilla EE.UU.';
-            else if (isPickup) methodLabel = 'Retiro en local';
-            else if (method === 'dac_home') methodLabel = 'DAC a domicilio';
-            else if (method === 'dac_agency') methodLabel = 'Retiro en agencia DAC';
-            else if (method === 'soydelivery') methodLabel = 'Envío rápido a domicilio — Flex';
+                let methodLabel = 'Envío a domicilio';
+                if (key === 'international' || method === 'international_courier_direct') methodLabel = 'Entrega en casilla EE.UU.';
+                else if (isPickup) methodLabel = 'Retiro en local';
+                else if (method === 'dac_home') methodLabel = 'DAC a domicilio';
+                else if (method === 'dac_agency') methodLabel = 'Retiro en agencia DAC';
+                else if (method === 'soydelivery') methodLabel = 'Envío rápido a domicilio — Flex';
 
-            const isIntlDirect = key === 'international' || method === 'international_courier_direct';
+                const isIntlDirect = key === 'international' || method === 'international_courier_direct';
 
-            return (
-              <div key={key} className="flex items-center justify-between text-xs py-1.5 border-b border-neutral-900 last:border-none">
-                <div className="flex items-center gap-2 min-w-0 pr-2">
-                  {isIntlDirect ? (
-                    <span className="text-xs flex-shrink-0">🌎</span>
-                  ) : isPickup ? (
-                    <Store className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
-                  ) : (
-                    <Truck className="w-3.5 h-3.5 text-neutral-400 flex-shrink-0" />
-                  )}
-                  <span className="text-neutral-300 font-medium truncate">
-                    {key === 'international' ? 'Collectibles · Internacional' : vName}
-                  </span>
+                return (
+                  <div key={key} className="flex items-center justify-between text-xs py-1.5 border-b border-neutral-900 last:border-none">
+                    <div className="flex items-center gap-2 min-w-0 pr-2">
+                      {isIntlDirect ? (
+                        <span className="text-xs flex-shrink-0">🌎</span>
+                      ) : isPickup ? (
+                        <Store className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
+                      ) : (
+                        <Truck className="w-3.5 h-3.5 text-neutral-400 flex-shrink-0" />
+                      )}
+                      <span className="text-neutral-300 font-medium truncate">
+                        {key === 'international' ? 'Collectibles · Internacional' : vName}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 flex-shrink-0">
+                      <span className="text-[11px] text-neutral-400">{methodLabel}</span>
+                      {isIntlDirect ? (
+                        <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400">
+                          SIN CARGO
+                        </span>
+                      ) : isFree ? (
+                        <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400">GRATIS</span>
+                      ) : cost === null ? (
+                        <span className="text-[10px] font-medium text-amber-300">Por calcular</span>
+                      ) : (
+                        <span className="font-semibold text-white">{formatAmount(cost)}</span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {items.some(i => i.is_international) && (
+                <div className="pt-2 border-t border-neutral-900 text-[10px] text-sky-400 flex items-center justify-between">
+                  <span>Courier EE.UU. → Uruguay</span>
+                  <span className="font-semibold text-slate-400">No incluido</span>
                 </div>
-                <div className="flex items-center gap-2 flex-shrink-0">
-                  <span className="text-[11px] text-neutral-400">{methodLabel}</span>
-                  {isIntlDirect ? (
-                    <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400">
-                      SIN CARGO
-                    </span>
-                  ) : isFree ? (
-                    <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400">GRATIS</span>
-                  ) : cost === null ? (
-                    <span className="text-[10px] font-medium text-amber-300">Por calcular</span>
-                  ) : (
-                    <span className="font-semibold text-white">{formatAmount(cost)}</span>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-
-          {items.some(i => i.is_international) && (
-            <div className="pt-2 border-t border-neutral-900 text-[10px] text-sky-400 flex items-center justify-between">
-              <span>Courier EE.UU. → Uruguay</span>
-              <span className="font-semibold text-slate-400">No incluido</span>
+              )}
             </div>
-          )}
-        </div>
-      </div>
+          </div>
+        </>
+      )}
 
       {/* Applied Coupon Indicator */}
       {activeCoupon && (
