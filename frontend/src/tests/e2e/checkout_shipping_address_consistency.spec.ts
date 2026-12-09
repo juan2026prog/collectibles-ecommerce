@@ -120,10 +120,10 @@ async function setupCheckoutFixture(
       ]);
     }
 
-    if (url.pathname.includes('/shipping_providers')) {
+    if (url.pathname.endsWith('/rpc/get_public_shipping_providers') || url.pathname.includes('/shipping_providers')) {
       return json([
-        { provider_key: 'dac', is_active: true },
-        { provider_key: 'soydelivery', is_active: true },
+        { code: 'dac', is_active: true, status: 'active' },
+        { code: 'soydelivery', is_active: true, status: 'active' },
       ]);
     }
 

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { supabase } from '../../lib/supabase';
+import { fetchPublicShippingProviders } from '../../lib/shippingProviders';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../components/admin/Toast';
 import {
@@ -214,7 +215,7 @@ export default function VShipping() {
           .select('id, nickname, seller_id')
           .eq('vendor_id', user.id)
           .maybeSingle(),
-        supabase.from('shipping_providers').select('code, name, is_active, status'),
+        fetchPublicShippingProviders(),
         supabase
           .from('vendor_shipping_connections')
           .select('*')
@@ -243,7 +244,12 @@ export default function VShipping() {
       setDistrilogicConn(distrilogicRes.data || null);
       setDacConn(dacRes.data || null);
       setSoyDeliveryConn(soyDeliveryRes.data || null);
-      if (provRes.data) setGlobalProviders(provRes.data);
+      if (provRes.status === 'ready') {
+        setGlobalProviders(provRes.providers);
+      } else {
+        console.error('Error loading shipping providers:', provRes.errorMessage);
+        setGlobalProviders([]);
+      }
 
       if (pickupPointRes.data?.value) {
         try {

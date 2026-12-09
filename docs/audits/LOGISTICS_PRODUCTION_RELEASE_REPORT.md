@@ -103,3 +103,88 @@ Ejecutados con Playwright (`prod_smoke_test.mjs`) sin generar órdenes ni pagos:
 1. **Frontend (Vercel):** En Vercel Dashboard → Deployments → promover el deployment inmediatamente anterior (`dae7101f`, `id: 8383321295`) o ejecutar `git revert -m 1 39e1af3f` y push a `origin/main`.
 2. **Edge Functions (Supabase):** Redesplegar desde el commit anterior (`dae7101f`) las 12 funciones modificadas mediante `npx supabase functions deploy ... --project-ref cobtsgkwcftvexaarwmo`.
 3. **Base de Datos (Supabase):** Las dos migraciones son aditivas y retrocompatibles; no requieren revert destructivo. En caso de requerir desactivación inmediata de funcionalidades nuevas, mantener `collectibles_pickup_point.is_active = false` en `site_settings`.
+
+---
+
+## POST-PRODUCTION OPERATIONAL CERTIFICATION
+
+**Fecha de auditoría:** 2026-12-08  
+**Metodología:** Verificación no destructiva en vivo sobre `https://collectibles.com.uy`, consultas SQL de solo lectura en `cobtsgkwcftvexaarwmo`, inspección de logs Edge Functions y validación de redirecciones/headers (`curl`). Sin órdenes reales, sin cobros, sin migraciones ni despliegues adicionales.
+
+### 1. Matriz de resultados post-producción
+
+| Área | Estado | Evidencia / Hallazgo |
+| :--- | :---: | :--- |
+| **1. Checkout real (productos propios, vendors, multivendedor, cambios de dirección)** | **PASS / PARTIAL** | Probado en vivo en `/checkout` Paso 2 con Deku ($2.500, propio con peso), Grogu ($5.690, propio sin peso), Gunther ($7.990, `JorgiToys` con peso), Jigglypuff ($2.650, `JorgiToys` sin peso) y carrito multivendedor (`Gunther` + `Deku`). Cambio de dirección Montevideo → Canelones → Salto actualiza agencias DAC (`SALTO CERRITO`, `SALTO TERMINAL`, `TERMAS DAY`) sin errores 5xx. Todos los ítems superaban `$1.500` y activaron la promo `"Envíos GRATIS en compras mayores a $ 1.500 UYU"` (`$0`). Envío propio de vendedor y envío gratuito sin promo > `$1.500`: **NOT TESTED** en vivo por ausencia de producto publicado con esas condiciones en el muestreo. |
+| **2. Flex y experiencia de usuario en Producción** | **FAIL (CRÍTICO)** | En ficha de producto aparece `"Envío rápido a domicilio — Flex"` (sin `"Soy Delivery"`). **Sin embargo, en `/checkout` Paso 2 Flex NO se renderiza para compradores en Montevideo ni Canelones.** Causa raíz verificada: `GET /rest/v1/shipping_providers?select=code,is_active,status` retorna `[]` porque `public.shipping_providers` en Producción (`cobtsgkwcftvexaarwmo`) solo tiene la política RLS `shipping_providers_admin_service` (admin/`service_role`), a diferencia de Staging (`staging_shipping_providers_public_select`). `globalProviders.soydelivery` queda en `false`. Por ello, el tooltip `CircleAlert` de horarios Flex en Paso 2 queda **BLOCKED** en vivo. Layout Mobile (`390x844`): **PASS** (sin overflow horizontal). |
+| **3. Auditoría de productos sin peso (`83` vs `119`)** | **PASS** | Diferencia explicada exactamente por filtro SQL en `public.products` (`1,577` filas): **`83`** corresponde a `status = 'published' AND is_active = true AND weight_kg IS NULL` (`15` plataforma + `68` `JorgiToys`; `0` con peso `<= 0`). **`119`** incluye además `36` productos en `status = 'draft' AND is_active = true` (`83 + 36 = 119`). Degradación confirmada: Grogu (propio sin peso) no bloquea checkout y mantiene `Retiro en local`. Herramientas Admin/Vendor disponibles. |
+| **4. Panel del vendedor (`/vendor?tab=shipping`)** | **PASS / NOT TESTED (UI viva)** | Verificado en código desplegado ([VShipping.tsx](file:///c:/Projects/Collectibles2026/frontend/src/components/vendor/VShipping.tsx#L202-L205)): consulta `store_name, slug, shipping_settings` (sin columnas inexistentes `logo_url`, `contact_phone`, `pickup_address`). Sesión autenticada de vendedor en vivo en Producción: **NOT TESTED** (sin credenciales de vendor QA en Producción). |
+| **5. Retiro de productos de vendors en Collectibles** | **PASS** | Confirmado en `site_settings`: `collectibles_pickup_point.is_active = false` (`name: "Local Collectibles"`, `address: "Vázquez 1418"`, `department: "Montevideo"`, `city: "Montevideo"`, `barrio: "Cordón"`, `phone: ""`, `hours: "Lunes a Viernes 10:00 a 18:00"`). Procedimiento documentado abajo. |
+| **6. Liquidaciones financieras (solo lectura + código)** | **PASS** | Verificado en `create-order` v73, `order-payments.ts` y `shipping-worker` v24: `0%` comisión sobre envío, reintegro al vendedor cuando `shipping_paid_by !== 'collectibles'`, preservación de `vendor_direct_transport` / `vendor`, diferencias DAC asumidas por el vendedor, subórdenes independientes. |
+| **7. Estado de pasarelas en Producción** | **PASS** | `handy` (`payment_providers`: `is_active: true`, `status: "active"`, `updated_at: 2026-11-27`); `payments_mercadopago_enabled = "true"` (`updated_at: 2026-11-01`); `payments_paypal_enabled = "true"`, `payments_paypal_sandbox = "false"` (`updated_at: 2026-04-04` / `2026-05-17`); `payments_dlocal_go_enabled = "false"` (`updated_at: 2026-05-17`, **previo al release**, no modificado durante el despliegue). |
+| **8. Dominios e infraestructura** | **PASS** | `https://collectibles.uy/checkout?test=1` → `HTTP/1.1 308 Permanent Redirect` → `Location: https://collectibles.com.uy/checkout?test=1` con `Strict-Transport-Security: max-age=63072000`. `https://collectibles.com.uy/` → `HTTP/1.1 200 OK` (`X-Vercel-Cache: HIT`). Sin bucles de redirección ni errores CORS. |
+| **9. Monitorización inicial de logs (Producción)** | **PASS** | Últimos `100` eventos Edge Functions: `93` HTTP `200`, `0` HTTP `4xx`, `7` HTTP `500` todos en `zinc-sync-order-tracking` (no relacionado con logística nacional). **Cero** `SHIPPING_COST_MISMATCH`, **cero** `MISSING_PRODUCT_WEIGHT` y **cero** `5xx` en `create-order`, `create-payment`, `dac-get-cost`, `dac-create-shipment`, `shipping-worker`, `soydelivery-sync` y webhooks. `0` órdenes reales creadas post-release (`>= 2026-12-08T15:50:00Z`). |
+
+### 2. Fallo crítico detectado e impacto (NO rollback automático)
+- **Defecto técnico puntual:** En Producción (`cobtsgkwcftvexaarwmo`), la tabla `public.shipping_providers` carece de permiso de lectura público (`SELECT` para `anon` y `authenticated`), por lo que `Checkout.tsx` recibe `[]` y mantiene `globalProviders.soydelivery = false`.
+- **Impacto comercial:** Los compradores no ven la opción **"Envío rápido a domicilio — Flex"** en `/checkout` Paso 2 (Montevideo/Canelones), aunque `shipping_soydelivery_enabled` sea `"true"`. DAC y Retiro en local siguen operando normalmente.
+- **Recomendación:** **No requiere rollback.** Aplicar una **corrección puntual** (previa autorización del propietario): crear un RPC `SECURITY DEFINER` o vista pública (o política `SELECT` restringiendo columnas mediante `GRANT SELECT (code, is_active, status)` para nunca exponer `settings`) que devuelva exclusivamente `(code, is_active, status)` de `public.shipping_providers` para `anon`/`authenticated`.
+
+### 3. Guía operativa para habilitar "Retiro en Collectibles" cuando corresponda
+1. **Configuración administrativa:** Ir a **Admin → Logística → Retiro en Collectibles** (persiste en `site_settings.collectibles_pickup_point`): completar `address`, `department`, `city`, `barrio`, `phone`, `hours` y activar `is_active = true`.
+2. **Habilitación por vendedores:** Cada vendedor habilita voluntariamente su participación en `/vendor?tab=shipping` → **Retiro en Collectibles** (`vendors.shipping_settings.collectibles_pickup.active`).
+3. **Recepción, consolidación y entrega:** El vendedor despacha hacia la dirección configurada; Admin registra recepción en **Retiro en Collectibles** (`awaiting_vendor_dispatch` → `in_transit_to_collectibles` → `received_at_collectibles`). Al recibirse todas las subórdenes `collectibles_pickup` del pedido, pasa a `ready_for_pickup`, dispara notificación idempotente vía `notification_outbox` y al entregarse al comprador pasa a `picked_up`.
+
+### 4. Acciones pendientes del propietario y dictamen final
+1. **Autorizar corrección puntual RLS/RPC de `shipping_providers`** para desbloquear la visibilidad de **Flex** en `/checkout` en Producción.
+2. **Completar `weight_kg` real** en los `83` productos publicados activos (`15` plataforma + `68` `JorgiToys`) y `36` borradores activos desde **Admin → Productos** (`Sin peso`).
+3. **Confirmar dirección/teléfono/horarios oficiales** en **Admin → Logística → Retiro en Collectibles** cuando se decida activar `collectibles_pickup_point.is_active = true`.
+4. **Revisar `zinc-sync-order-tracking` (`7` HTTP `500` en logs)** de forma independiente al release logístico nacional.
+
+**DECISIÓN FINAL DE ESTABILIDAD OPERATIVA:** **ESTABILIDAD PARCIAL / ACCIÓN PUNTUAL REQUERIDA** — El release logístico no generó errores `5xx`, ni fallos en DAC/Retiro en local/pasarelas/dominios; **sin embargo, Flex en `/checkout` está oculto en Producción por falta de política `SELECT` pública en `public.shipping_providers`**, por lo que se recomienda aplicar esa corrección puntual (sin rollback) tras autorización del propietario.
+
+---
+
+## P0 SHIPPING PROVIDERS RLS HOTFIX
+
+- **Rama del hotfix:** `fix/production-shipping-providers-rls` (sin merge a `main` y sin ejecución en Producción hasta autorización expresa).
+- **Causa raíz confirmada:** En Producción (`cobtsgkwcftvexaarwmo`), `public.shipping_providers` posee únicamente la política RLS `shipping_providers_admin_service` (admin / `service_role`), mientras `Checkout.tsx` y `VShipping.tsx` consultaban directamente la tabla vía PostgREST, recibiendo `[]` y dejando `globalProviders.soydelivery = false`.
+
+### 1. Solución implementada (`P0.2`–`P0.3`)
+- **Migración SQL aditiva:** [20271201000000_get_public_shipping_providers_rpc.sql](file:///c:/Projects/Collectibles2026/supabase/migrations/20271201000000_get_public_shipping_providers_rpc.sql)
+  - Crea `public.get_public_shipping_providers()` (`LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public`) devolviendo exclusivamente `(code text, is_active boolean, status text)` desde `public.shipping_providers`.
+  - `REVOKE ALL ... FROM PUBLIC` y `GRANT EXECUTE ... TO anon, authenticated, service_role`.
+  - Mantiene intactas todas las políticas RLS administrativas sobre `public.shipping_providers` y nunca expone `settings` ni credenciales.
+- **Consumidores frontend corregidos (`P0.1`):**
+  - Nuevo helper centralizado [shippingProviders.ts](file:///c:/Projects/Collectibles2026/frontend/src/lib/shippingProviders.ts) (`fetchPublicShippingProviders`), diferenciando `'loading' | 'ready' | 'error'` sin interpretar errores como operadores deshabilitados ni habilitarlos ante fallos.
+  - [Checkout.tsx](file:///c:/Projects/Collectibles2026/frontend/src/pages/Checkout.tsx): sustituye `from('shipping_providers')` por `fetchPublicShippingProviders()`, inicia `globalProviders` en `{}` y muestra estado explícito de carga/error en Paso 2.
+  - [VShipping.tsx](file:///c:/Projects/Collectibles2026/frontend/src/components/vendor/VShipping.tsx): sustituye `from('shipping_providers')` por `fetchPublicShippingProviders()`.
+
+### 2. Evidencia de seguridad y pruebas en Staging (`csnudufkpfzveoonjumy`)
+- **Migración aplicada en Staging:** `get_public_shipping_providers_rpc` (`prosecdef: true`, `search_path = pg_catalog, public`, grants `anon/authenticated/postgres/service_role`).
+- **Prueba RLS / RPC con clave `anon` contra Staging:**
+  - `POST /rest/v1/rpc/get_public_shipping_providers` → HTTP `200`, `3` filas, claves exactas `["code", "is_active", "status"]`, `hasSettingsLeak: false`.
+  - `POST` / `PATCH` / `DELETE` directo sobre `/rest/v1/shipping_providers` como `anon` → rechazados con HTTP `401`.
+- **Build, Lint y Tests automatizados:**
+  - `npm run build` (`tsc --noEmit && vite build`): **PASS** (`0` errores).
+  - `npx eslint` (`shippingProviders.ts`, `Checkout.tsx`, `VShipping.tsx`): **PASS** (`0` errores, `27` warnings).
+  - Vitest (`5` archivos: `shipping_providers_rls.test.ts`, `vendor_collectibles_pickup_certification.test.ts`, `checkout_shipping_address_consistency.test.ts`, `dac_weight_based_shipping.test.ts`, `flex_dynamic_shipping_and_cutoff.test.ts`): **PASS — 5/5 archivos, 36/36 tests**.
+  - Playwright (`checkout_shipping_address_consistency.spec.ts`): **PASS — 4/4 tests (`24.0s`)**.
+- **Verificación en vivo en Staging con producto debajo de `$1.500` (`sandbox-dlocalgo-uruguay-prueba`, `$100 UYU`):**
+  - Llamada real a `/rest/v1/rpc/get_public_shipping_providers` → HTTP `200`, `directProviderCallsCount: 0`.
+  - Montevideo: `"Envío rápido a domicilio — Flex"` visible con tarifa positiva **`$169`** (sin texto `"Soy Delivery"`), `Retiro en local GRATIS ($0)`, tooltip `CircleAlert` (`Lunes a viernes: hasta las 15:00 h.`, `Sábados: hasta las 13:00 h.`) operativo, Canelones con Flex (`hasFlexCanelones: true`) y Salto sin Flex (`hasFlexSalto: false`).
+  - Mobile (`390x844`): `mobileOverflow: false`.
+  - Evidencias visuales: [p0_hotfix_flex_desktop.png](file:///c:/Projects/Collectibles2026/docs/audits/screenshots/p0_hotfix_flex_desktop.png) y [p0_hotfix_flex_mobile.png](file:///c:/Projects/Collectibles2026/docs/audits/screenshots/p0_hotfix_flex_mobile.png).
+
+### 3. Diagnóstico independiente de `zinc-sync-order-tracking` (`P1` — solo lectura)
+- **Causa raíz:** [zinc-sync-order-tracking/index.ts](file:///c:/Projects/Collectibles2026/supabase/functions/zinc-sync-order-tracking/index.ts#L17-L23) invoca `resolveZincApiKey(serviceClient, "production")` y `"sandbox"` antes de consultar si existen ítems activos. En Producción no hay claves Zinc cargadas en `site_settings` (`0` filas `%zinc%`) y `active_zinc_items = 0` en `international_order_items`.
+- **Alcance e impacto:** Pre-existente e independiente de PR #71 (`0` pedidos afectados). No se mezcla con este hotfix nacional.
+
+### 4. Plan de despliegue puntual en Producción y Rollback (NO EJECUTADO)
+1. **Base de datos (`cobtsgkwcftvexaarwmo`):** Aplicar únicamente la migración aditiva [20271201000000_get_public_shipping_providers_rpc.sql](file:///c:/Projects/Collectibles2026/supabase/migrations/20271201000000_get_public_shipping_providers_rpc.sql). *(No requiere redesplegar ninguna de las 12 Edge Functions existentes).*
+2. **Frontend (Vercel):** Mergear PR de `fix/production-shipping-providers-rls` a `main` y verificar `https://collectibles.com.uy/checkout` Paso 2 mostrando `"Envío rápido a domicilio — Flex"` en Montevideo/Canelones.
+3. **Rollback puntual:** Instant Rollback en Vercel al deployment previo de `main` (`46008c31`); en DB la RPC es solo lectura y puede conservarse o revocarse con `DROP FUNCTION IF EXISTS public.get_public_shipping_providers();`.
+
+### DECISIÓN FINAL DEL HOTFIX: **GO PARA APLICAR EN PRODUCCIÓN (PENDIENTE DE AUTORIZACIÓN EXPRESA)**
+
+
