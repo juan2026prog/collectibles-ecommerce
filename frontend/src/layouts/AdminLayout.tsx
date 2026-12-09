@@ -5,7 +5,7 @@ import {
   Tag, Image, CreditCard, LayoutTemplate, Star, Percent, Megaphone,
   Mail, BarChart3, Search, ShieldCheck, Store, Share2, ExternalLink, Library, FileText,
   Globe, Download, RefreshCw, Award, Layers, KeyRound, Scale,
-  Sparkles, Radio, Archive, GraduationCap, Sliders, Truck, MessageSquare, Brain, DollarSign
+  Sparkles, Radio, Archive, GraduationCap, Sliders, Truck, MessageSquare, Brain, DollarSign, Handshake
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import LocaleSwitcher from '../components/LocaleSwitcher';
@@ -48,6 +48,7 @@ export default function AdminLayout() {
     ...(features.marketplaceEnabled ? [
       { name: 'Marketplace', path: '/admin/marketplace', icon: Store },
     ] : []),
+    ...(features.marketplaceEnabled ? [{ name: 'Mercado Libre', path: '/admin/marketplace?tab=conexiones', icon: Handshake }] : []),
     { name: 'Afiliados', path: '/admin/affiliates', icon: Megaphone },
     { name: 'Pedidos', path: '/admin/orders', icon: ShoppingBag },
     { name: 'Notificaciones', path: '/admin/notifications', icon: Bell },
@@ -82,15 +83,19 @@ export default function AdminLayout() {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }));
   };
 
-  const currentTitle = navItems.find(
-    item => item.path === location.pathname || (location.pathname.startsWith(item.path) && item.path !== '/admin')
-  )?.name || 'Admin';
+  const isMercadoLibre = location.pathname === '/admin/marketplace' && new URLSearchParams(location.search).get('tab') === 'conexiones';
+  const isNavActive = (path: string) => {
+    if (path === '/admin/marketplace?tab=conexiones') return isMercadoLibre;
+    if (path === '/admin/marketplace' && isMercadoLibre) return false;
+    return location.pathname === path || (location.pathname.startsWith(path) && path !== '/admin');
+  };
+  const currentTitle = navItems.find(item => isNavActive(item.path))?.name || 'Admin';
 
   const renderNavContent = (closeOnClick = false) => (
     <>
       <nav className="flex-1 px-2.5 py-2 space-y-0.5">
         {navItems.map((item) => {
-          const isActive = location.pathname === item.path || (location.pathname.startsWith(item.path) && item.path !== '/admin');
+          const isActive = isNavActive(item.path);
           const Icon = item.icon;
           return (
             <Link
