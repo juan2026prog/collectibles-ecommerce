@@ -10,6 +10,7 @@ import {
 export default function AdminVendorsOnboarding() {
   const [vendors, setVendors] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState<{ message: string; isUnauthorized: boolean } | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedVendor, setSelectedVendor] = useState<any | null>(null);
   const [vendorOnbStatus, setVendorOnbStatus] = useState<any | null>(null);
@@ -27,16 +28,33 @@ export default function AdminVendorsOnboarding() {
     fetchVendors();
   }, []);
 
+  function isUnauthorizedError(err: any): boolean {
+    const code = String(err?.code || '').toUpperCase();
+    const status = Number(err?.status || 0);
+    const msg = String(err?.message || '').toLowerCase();
+    return (
+      status === 401 ||
+      status === 403 ||
+      code === '42501' ||
+      code === 'PGRST301' ||
+      msg.includes('permission denied') ||
+      msg.includes('unauthorized') ||
+      msg.includes('forbidden') ||
+      msg.includes('jwt')
+    );
+  }
+
   async function fetchVendors() {
     setLoading(true);
+    setFetchError(null);
     try {
-      // Fetch vendors with profiles & onboarding progress
+      // Fetch vendors with profiles & onboarding progress using explicit FK hints
       const { data: vendorList, error } = await supabase
         .from('vendors')
         .select(`
           *,
-          profiles:id(email, first_name, last_name),
-          vendor_onboarding_progress(*)
+          profiles:profiles!vendors_id_fkey(email, first_name, last_name),
+          vendor_onboarding_progress!vendor_onboarding_progress_vendor_id_fkey(*)
         `)
         .order('created_at', { ascending: false });
 
@@ -44,7 +62,15 @@ export default function AdminVendorsOnboarding() {
       setVendors(vendorList || []);
     } catch (err: any) {
       console.error('Error fetching vendors for onboarding review:', err);
-      toast.error('Error al cargar vendedores: ' + err.message);
+      const unauthorized = isUnauthorizedError(err);
+      setFetchError({
+        message: unauthorized
+          ? 'No tienes permisos suficientes para consultar los vendedores.'
+          : err?.message || 'Error desconocido al cargar vendedores.',
+        isUnauthorized: unauthorized
+      });
+      setVendors([]);
+      toast.error('Error al cargar vendedores: ' + (err?.message || 'Error desconocido'));
     } finally {
       setLoading(false);
     }
@@ -52,14 +78,16 @@ export default function AdminVendorsOnboarding() {
 
   async function openReviewModal(vendor: any) {
     setSelectedVendor(vendor);
+    setVendorOnbStatus(null);
     setLoadingDetails(true);
     setAdminNotes('');
     setRejectedStepsMap({});
 
     try {
-      const { data } = await supabase.rpc('get_vendor_onboarding_status', {
+      const { data, error } = await supabase.rpc('get_vendor_onboarding_status', {
         p_vendor_id: vendor.id
       });
+      if (error) throw error;
       setVendorOnbStatus(data);
     } catch (err: any) {
       console.error('Error loading vendor onboarding status:', err);
@@ -174,9 +202,43 @@ export default function AdminVendorsOnboarding() {
       {/* Vendors Table */}
       <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
         {loading ? (
-          <div className="p-12 text-center text-gray-400">Cargando vendedores...</div>
+          <div className="p-12 text-center text-gray-500 flex flex-col items-center gap-2">
+            <RefreshCw className="w-6 h-6 animate-spin text-primary-600" />
+            <span className="text-sm font-medium">Cargando vendedores...</span>
+          </div>
+        ) : fetchError ? (
+          <div className="p-12 text-center space-y-3">
+            <div className={`w-12 h-12 mx-auto rounded-full flex items-center justify-center ${fetchError.isUnauthorized ? 'bg-amber-100 text-amber-700' : 'bg-red-100 text-red-700'}`}>
+              {fetchError.isUnauthorized ? <ShieldCheck className="w-6 h-6" /> : <AlertTriangle className="w-6 h-6" />}
+            </div>
+            <h3 className="text-base font-bold text-gray-900">
+              {fetchError.isUnauthorized ? 'Acceso no autorizado' : 'Error al cargar vendedores'}
+            </h3>
+            <p className="text-sm text-gray-600 max-w-md mx-auto">{fetchError.message}</p>
+            <div>
+              <button
+                onClick={fetchVendors}
+                className="px-4 py-2 bg-primary-600 hover:bg-primary-700 text-white text-xs font-bold rounded-xl transition-colors inline-flex items-center gap-1.5"
+              >
+                <RefreshCw className="w-4 h-4" /> Reintentar
+              </button>
+            </div>
+          </div>
+        ) : vendors.length === 0 ? (
+          <div className="p-12 text-center text-gray-500 space-y-1">
+            <p className="text-sm font-semibold text-gray-700">No existen vendedores registrados.</p>
+            <p className="text-xs text-gray-400">Cuando se registren tiendas en el Marketplace aparecerán aquí para su revisión.</p>
+          </div>
         ) : filteredVendors.length === 0 ? (
-          <div className="p-12 text-center text-gray-400">No se encontraron vendedores.</div>
+          <div className="p-12 text-center text-gray-500 space-y-3">
+            <p className="text-sm font-semibold text-gray-700">No hay coincidencias con la búsqueda.</p>
+            <button
+              onClick={() => setSearchTerm('')}
+              className="px-3.5 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold rounded-xl transition-colors"
+            >
+              Limpiar búsqueda
+            </button>
+          </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left divide-y divide-gray-200">
@@ -192,7 +254,9 @@ export default function AdminVendorsOnboarding() {
               </thead>
               <tbody className="divide-y divide-gray-100 text-sm text-gray-700">
                 {filteredVendors.map((v) => {
-                  const onbProg = v.vendor_onboarding_progress?.[0];
+                  const onbProg = Array.isArray(v.vendor_onboarding_progress)
+                    ? v.vendor_onboarding_progress[0]
+                    : v.vendor_onboarding_progress;
                   const onbStatus = onbProg?.status || v.status || 'onboarding';
 
                   return (
@@ -259,8 +323,12 @@ export default function AdminVendorsOnboarding() {
             </div>
 
             <div className="flex-1 overflow-y-auto p-6 space-y-6">
-              {loadingDetails || !vendorOnbStatus ? (
+              {loadingDetails ? (
                 <div className="p-8 text-center text-gray-400">Evaluando datos reales del vendedor...</div>
+              ) : !vendorOnbStatus ? (
+                <div className="p-8 text-center text-red-600 text-sm font-medium">
+                  No se pudo cargar la evaluación de onboarding de esta tienda.
+                </div>
               ) : (
                 <>
                   {/* Progress Header */}

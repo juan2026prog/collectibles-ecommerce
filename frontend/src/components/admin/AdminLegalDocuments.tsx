@@ -36,10 +36,15 @@ export default function AdminLegalDocuments() {
     try {
       const [docsRes, acceptRes, prefRes, vendorsRes] = await Promise.all([
         supabase.from('legal_documents').select('*').order('created_at', { ascending: false }),
-        supabase.from('vendor_terms_acceptances').select('*, profiles:accepted_by(email, first_name, last_name)').order('accepted_at', { ascending: false }),
+        supabase.from('vendor_terms_acceptances').select('*, profiles:profiles!vendor_terms_acceptances_accepted_by_fkey(email, first_name, last_name)').order('accepted_at', { ascending: false }),
         supabase.from('vendor_notice_preferences').select('*'),
-        supabase.from('vendors').select('*, profiles:id(email, first_name, last_name)').order('created_at', { ascending: false })
+        supabase.from('vendors').select('*, profiles:profiles!vendors_id_fkey(email, first_name, last_name)').order('created_at', { ascending: false })
       ]);
+
+      if (docsRes.error) throw docsRes.error;
+      if (acceptRes.error) throw acceptRes.error;
+      if (prefRes.error) throw prefRes.error;
+      if (vendorsRes.error) throw vendorsRes.error;
 
       setDocuments(docsRes.data || []);
       setAcceptances(acceptRes.data || []);
