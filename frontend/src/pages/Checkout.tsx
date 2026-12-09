@@ -28,6 +28,7 @@ import { classifyCheckoutHandoff, readCheckoutHandoff, saveCheckoutHandoff, clea
 import { clearRecoveredCheckout, checkoutFingerprint } from '../lib/checkout-recovery';
 import { normalizeUruguayAddress, isUruguayHomeAddressComplete } from '../lib/addressNormalization';
 import { buildShippingQuoteSignature, isAddressCompleteForDelivery, isValidShippingCost, resolveDefaultPackageMethod, resolveCollectiblesPickupPoint, type SuborderShippingSelection } from '../lib/checkoutShipping';
+import { fetchPublicShippingProviders, type ShippingProvidersLoadStatus } from '../lib/shippingProviders';
 import { computeFlexSchedule, computeFlexScheduleFromSettings } from '../lib/flexSchedule';
 
 const PROVINCIAS_ARGENTINA = [
@@ -692,7 +693,9 @@ export default function Checkout() {
     shipping_settings?: any;
     default_address?: { department: string; city: string; address: string; phone?: string } | null;
   }>>({});
-  const [globalProviders, setGlobalProviders] = useState<Record<string, boolean>>({ dac: true, ues: false, soydelivery: false });
+  const [globalProviders, setGlobalProviders] = useState<Record<string, boolean>>({});
+  const [globalProvidersStatus, setGlobalProvidersStatus] = useState<ShippingProvidersLoadStatus>('loading');
+  const [globalProvidersError, setGlobalProvidersError] = useState<string | null>(null);
   const [subordersShipping, setSubordersShipping] = useState<Record<string, SuborderShippingSelection>>({});
 
   const getStoreKey = (item: any): string => {
@@ -1084,20 +1087,18 @@ export default function Checkout() {
     async function loadVendorsShippingInfo() {
       const loaded: Record<string, any> = {};
       
-      // Load global active status of delivery providers
-      try {
-        const { data: provs } = await supabase
-          .from('shipping_providers')
-          .select('code, is_active, status');
-        if (provs) {
-          const mapped: Record<string, boolean> = {};
-          provs.forEach(p => {
-            mapped[p.code] = p.is_active && p.status === 'active';
-          });
-          setGlobalProviders(prev => ({ ...prev, ...mapped }));
-        }
-      } catch (err) {
-        console.error("Error loading delivery providers:", err);
+      // Load global active status of delivery providers via safe SECURITY DEFINER RPC
+      setGlobalProvidersStatus('loading');
+      setGlobalProvidersError(null);
+      const provResult = await fetchPublicShippingProviders();
+      if (provResult.status === 'ready') {
+        setGlobalProviders(provResult.providerMap);
+        setGlobalProvidersStatus('ready');
+      } else {
+        console.error("Error loading delivery providers:", provResult.errorMessage);
+        setGlobalProviders({});
+        setGlobalProvidersStatus('error');
+        setGlobalProvidersError(provResult.errorMessage || 'Error consultando disponibilidad logística.');
       }
       
       for (const item of items) {
@@ -3869,7 +3870,11 @@ export default function Checkout() {
                         const addressComplete = isAddressCompleteForDelivery(form);
                         const hasShownDelivery = options.some(o => o.show && o.id !== 'pickup');
                         const hasAnyShown = options.some(o => o.show);
-                        const emptyDeliveryNotice = !addressComplete && !hasShownDelivery
+                        const emptyDeliveryNotice = globalProvidersStatus === 'loading'
+                          ? 'Consultando disponibilidad de operadores logísticos...'
+                          : globalProvidersStatus === 'error'
+                          ? (globalProvidersError || 'No pudimos verificar los operadores logísticos disponibles. Por favor reintentá en unos instantes.')
+                          : !addressComplete && !hasShownDelivery
                           ? 'Completá tu dirección para consultar las opciones de envío disponibles.'
                           : addressComplete && !hasAnyShown
                           ? 'Por el momento no encontramos opciones de envío disponibles para esta dirección.'
