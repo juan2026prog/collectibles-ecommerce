@@ -177,14 +177,25 @@ Ejecutados con Playwright (`prod_smoke_test.mjs`) sin generar órdenes ni pagos:
   - Evidencias visuales: [p0_hotfix_flex_desktop.png](file:///c:/Projects/Collectibles2026/docs/audits/screenshots/p0_hotfix_flex_desktop.png) y [p0_hotfix_flex_mobile.png](file:///c:/Projects/Collectibles2026/docs/audits/screenshots/p0_hotfix_flex_mobile.png).
 
 ### 3. Diagnóstico independiente de `zinc-sync-order-tracking` (`P1` — solo lectura)
-- **Causa raíz:** [zinc-sync-order-tracking/index.ts](file:///c:/Projects/Collectibles2026/supabase/functions/zinc-sync-order-tracking/index.ts#L17-L23) invoca `resolveZincApiKey(serviceClient, "production")` y `"sandbox"` antes de consultar si existen ítems activos. En Producción no hay claves Zinc cargadas en `site_settings` (`0` filas `%zinc%`) y `active_zinc_items = 0` en `international_order_items`.
-- **Alcance e impacto:** Pre-existente e independiente de PR #71 (`0` pedidos afectados). No se mezcla con este hotfix nacional.
+- **Nota de corrección (ver [PLATFORM_REGRESSION_AND_EXISTING_INTEGRATIONS_AUDIT.md](file:///c:/Projects/Collectibles2026/docs/audits/PLATFORM_REGRESSION_AND_EXISTING_INTEGRATIONS_AUDIT.md)):** El diagnóstico inicial atribuyó erróneamente el fallo a ausencia de claves en `site_settings`. La auditoría independiente confirmó que las credenciales existen en Supabase Vault (`zinc_api_key_production`, `zinc_api_key_sandbox`) vía `get_zinc_vault_secret`, y la causa raíz real es que `await import("../_shared/zinc/index.ts")` no fue empaquetado en el bundle desplegado (`v18`). Se trata en una rama y PR independiente (`fix/zinc-edge-function-bundling`).
 
-### 4. Plan de despliegue puntual en Producción y Rollback (NO EJECUTADO)
-1. **Base de datos (`cobtsgkwcftvexaarwmo`):** Aplicar únicamente la migración aditiva [20271201000000_get_public_shipping_providers_rpc.sql](file:///c:/Projects/Collectibles2026/supabase/migrations/20271201000000_get_public_shipping_providers_rpc.sql). *(No requiere redesplegar ninguna de las 12 Edge Functions existentes).*
-2. **Frontend (Vercel):** Mergear PR de `fix/production-shipping-providers-rls` a `main` y verificar `https://collectibles.com.uy/checkout` Paso 2 mostrando `"Envío rápido a domicilio — Flex"` en Montevideo/Canelones.
-3. **Rollback puntual:** Instant Rollback en Vercel al deployment previo de `main` (`46008c31`); en DB la RPC es solo lectura y puede conservarse o revocarse con `DROP FUNCTION IF EXISTS public.get_public_shipping_providers();`.
+### 4. Ejecución y Certificación Productiva del PR #72
+1. **Base de datos (`cobtsgkwcftvexaarwmo`):** Migración `20271201000000_get_public_shipping_providers_rpc.sql` aplicada (`apply_migration`). Verificada con `anon`:
+   - `POST /rest/v1/rpc/get_public_shipping_providers` → HTTP `200`, `8` filas, claves exactas `["code", "is_active", "status"]`, `has_settings: false`.
+   - `GET /rest/v1/shipping_providers?select=*` como `anon` → `[]` (política administrativa `shipping_providers_admin_service` intacta).
+   - `POST /rest/v1/shipping_providers` como `anon` → rechazado HTTP `401`.
+2. **Frontend (Vercel):** PR #72 mergeado en `main` (`796d629a`), deployment Vercel `8397411673` (`state: success`), `https://collectibles.com.uy/` HTTP `200`, `https://collectibles.uy/checkout?test=1` → HTTP `308` → `https://collectibles.com.uy/checkout?test=1`. Ninguna Edge Function sin cambios fue redesplegada.
+3. **Certificación en vivo en Producción (`https://collectibles.com.uy`, no destructiva, sin órdenes ni cobros):**
+   - Llamadas a `/rest/v1/rpc/get_public_shipping_providers`: HTTP `200` (`directProviderCalls: 0`, `consoleErrors: []`, `http5xx: []`, `permissionErrors: []`).
+   - Producto debajo de `$1.500` (`$1.490 UYU`, `0.54 kg`):
+     - **Montevideo (Cordón):** `"Envío rápido a domicilio — Flex"` visible con tarifa **`$169`** (sin texto `"Soy Delivery"`), `DAC a domicilio` visible, `Retiro en local GRATIS ($0)`. Horarios NO visibles de forma permanente; al interactuar con el ícono circular de exclamación se despliega `15:00` (lun–vie) y `13:00` (sábados).
+     - **Canelones:** Flex visible (`hasFlexLabel: true`).
+     - **Salto:** Flex oculto (`hasFlexLabel: false`), `DAC a domicilio` y `Retiro en agencia DAC` visibles con recálculo dinámico.
+   - Producto en/sobre `$1.500` (`$1.500 UYU`): envío gratuito promocional aplicado (`hasFreePromo: true`).
+   - Carrito multivendedor (`Collectibles` `$1.490` + `JorgiToys` `$590`): paquetes independientes con Flex y DAC disponibles.
+   - Mobile (`390x844`): `mobileOverflow: false`.
+   - Evidencias visuales: [prod_flex_pr72_desktop.png](file:///c:/Projects/Collectibles2026/docs/audits/screenshots/prod_flex_pr72_desktop.png) y [prod_flex_pr72_mobile.png](file:///c:/Projects/Collectibles2026/docs/audits/screenshots/prod_flex_pr72_mobile.png).
 
-### DECISIÓN FINAL DEL HOTFIX: **GO PARA APLICAR EN PRODUCCIÓN (PENDIENTE DE AUTORIZACIÓN EXPRESA)**
+### DECISIÓN FINAL DEL HOTFIX: **CERTIFICADO Y OPERATIVO EN PRODUCCIÓN (PR #72 COMPLETADO)**
 
 
