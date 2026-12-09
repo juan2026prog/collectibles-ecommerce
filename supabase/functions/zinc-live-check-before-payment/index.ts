@@ -3,6 +3,7 @@ import { getCorsHeaders, handleOptions } from "../_shared/cors.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.7";
 import { calculateFee, calculateCanonicalPricing } from "../_shared/pricing.ts";
 import { getEffectiveExchangeRate } from "../_shared/internationalPricing.ts";
+import { resolveZincApiKey } from "../_shared/zinc/index.ts";
 
 serve(async (req) => {
   const optionsResponse = handleOptions(req);
@@ -22,7 +23,6 @@ serve(async (req) => {
 
     const serviceClient = createClient(supabaseUrl, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "");
 
-    const { resolveZincApiKey } = await import("../_shared/zinc/index.ts");
     let ZINC_API_KEY = "";
     try {
       ZINC_API_KEY = await resolveZincApiKey(serviceClient, "production");

@@ -2,6 +2,7 @@ import { guardWorker, workerErrorResponse, workerFetch } from "../_shared/worker
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { getCorsHeaders, handleOptions } from "../_shared/cors.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.7";
+import { resolveZincApiKey } from "../_shared/zinc/index.ts";
 
 serve(async (req) => {
   const optionsResponse = handleOptions(req);
@@ -14,15 +15,7 @@ serve(async (req) => {
     const serviceClient = createClient(supabaseUrl, serviceRoleKey, { global: { fetch: workerFetch } });
     lease = await guardWorker(req, serviceClient, 'zinc-sync-order-tracking', Deno.env);
 
-    const { resolveZincApiKey } = await import("../_shared/zinc/index.ts");
-    let ZINC_API_KEY = "";
-    try {
-      ZINC_API_KEY = await resolveZincApiKey(serviceClient, "production");
-    } catch {
-      ZINC_API_KEY = await resolveZincApiKey(serviceClient, "sandbox");
-    }
-
-    // Fetch active international order items
+    // Fetch active international order items BEFORE resolving credentials
     const activeStatuses = ['zinc_order_created', 'zinc_processing', 'purchased', 'shipped_to_courier'];
     const { data: activeItems, error: activeItemsErr } = await serviceClient
       .from('international_order_items')
@@ -37,6 +30,7 @@ serve(async (req) => {
       });
     }
 
+    const keyCache = new Map<"production" | "sandbox", string>();
     let updatedCount = 0;
 
     for (const item of activeItems) {
@@ -44,12 +38,19 @@ serve(async (req) => {
       if (!item.zinc_order_id) continue;
 
       try {
+        const itemEnv: "production" | "sandbox" = item.zinc_environment === "production" ? "production" : "sandbox";
+        let apiKey = keyCache.get(itemEnv);
+        if (!apiKey) {
+          apiKey = await resolveZincApiKey(serviceClient, itemEnv);
+          keyCache.set(itemEnv, apiKey);
+        }
+
         // Rotate attempted items even when Zinc fails, so a bad order cannot starve the queue.
         const { error: attemptError } = await serviceClient.from('international_order_items')
           .update({ last_zinc_status_check_at: new Date().toISOString() }).eq('id', item.id);
         if (attemptError) throw attemptError;
         const url = `https://api.zinc.com/orders/${item.zinc_order_id}`;
-        const res = await workerFetch(url, { headers: { 'Authorization': `Bearer ${ZINC_API_KEY}` } });
+        const res = await workerFetch(url, { headers: { 'Authorization': `Bearer ${apiKey}` } });
         
         if (!res.ok) {
           console.error(`Error querying Zinc order status for ${item.zinc_order_id}: ${res.status}`);

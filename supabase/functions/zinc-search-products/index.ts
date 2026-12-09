@@ -4,6 +4,7 @@ import { verifyAdmin } from "../_shared/auth.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.7";
 import { resolveInternationalCategory } from "../_shared/categoryResolver.ts";
 import { getNormalizedBrand } from "../_shared/brandUtils.ts";
+import { resolveZincApiKey, searchZincProducts } from "../_shared/zinc/index.ts";
 
 const MAX_DEEP_RESULTS = 1000;
 const MAX_PROVIDER_PAGES = 100;
@@ -71,7 +72,6 @@ serve(async (req) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? ""
     );
 
-    const { resolveZincApiKey, searchZincProducts } = await import("../_shared/zinc/index.ts");
     let ZINC_API_KEY = "";
     try {
       ZINC_API_KEY = await resolveZincApiKey(supabase, "production");
