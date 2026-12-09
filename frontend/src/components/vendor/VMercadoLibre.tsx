@@ -173,7 +173,7 @@ export default function VMercadoLibre() {
             setPollingIntervalId(null);
             loadItemsAndLinks();
             loadImportLogs();
-            toast.success(`ImportaciÃ³n finalizada con estado: ${data.status}`);
+            toast.success(`Importación finalizada con estado: ${data.status}`);
           }
         }
       } catch (err) {
@@ -194,7 +194,7 @@ export default function VMercadoLibre() {
   async function handlePublish(item: any) {
     const catId = selectedCategories[item.ml_item_id] || item.raw_payload?.normalized_metadata?.suggested_category_id;
     if (!catId) {
-      toast.error('Selecciona una categorÃ­a para publicar');
+      toast.error('Selecciona una categoría para publicar');
       return;
     }
 
@@ -246,11 +246,11 @@ export default function VMercadoLibre() {
     });
 
     if (missingCategories.length > 0) {
-      toast.error('Selecciona una categorÃ­a para todos los productos seleccionados');
+      toast.error('Selecciona una categoría para todos los productos seleccionados');
       return;
     }
 
-    if (!confirm(`Â¿EstÃ¡s seguro de publicar ${selectedItemIds.length} productos en tu tienda?`)) return;
+    if (!confirm(`¿Estás seguro de publicar ${selectedItemIds.length} productos en tu tienda?`)) return;
 
     setActionLoading(true);
     let successCount = 0;
@@ -355,7 +355,7 @@ export default function VMercadoLibre() {
       setItems(data || []);
       cachedItems = data || [];
     } catch (err: any) {
-      toast.error('Error al cargar items de catÃ¡logo: ' + err.message);
+      toast.error('Error al cargar items de catálogo: ' + err.message);
     } finally {
       setLoadingItems(false);
     }
@@ -384,7 +384,7 @@ export default function VMercadoLibre() {
   function handleConnect() {
     const clientId = import.meta.env.VITE_ML_CLIENT_ID || dbClientId;
     if (!clientId) {
-      toast.error('ConfiguraciÃ³n de Mercado Libre ausente (Falta Client ID).');
+      toast.error('Configuración de Mercado Libre ausente (Falta Client ID).');
       return;
     }
     const safeOrigin = window.location.hostname.endsWith('collectibles.uy') && !window.location.hostname.endsWith('collectibles.com.uy')
@@ -404,7 +404,7 @@ export default function VMercadoLibre() {
 
   // Disconnect Account
   async function handleDisconnect() {
-    if (!confirm('Â¿Deseas desconectar tu cuenta de Mercado Libre? Se detendrÃ¡n todas las sincronizaciones.')) return;
+    if (!confirm('¿Deseas desconectar tu cuenta de Mercado Libre? Se detendrán todas las sincronizaciones.')) return;
     setActionLoading(true);
     try {
       const { error } = await supabase
@@ -412,7 +412,7 @@ export default function VMercadoLibre() {
         .delete()
         .eq('vendor_id', user!.id);
       if (error) throw error;
-      toast.success('Cuenta desconectada con Ã©xito');
+      toast.success('Cuenta desconectada con éxito');
       setAccount(null);
       // Clear cache
       cachedAccount = null;
@@ -434,10 +434,10 @@ export default function VMercadoLibre() {
         .eq('ml_item_id', mlItemId);
 
       if (error) throw error;
-      toast.success('SincronizaciÃ³n actualizada');
+      toast.success('Sincronización actualizada');
       loadItemsAndLinks();
     } catch (err: any) {
-      toast.error('Error al actualizar sincronizaciÃ³n: ' + err.message);
+      toast.error('Error al actualizar sincronización: ' + err.message);
     }
   }
 
@@ -450,7 +450,7 @@ export default function VMercadoLibre() {
         .update({ status: 'paused', updated_at: new Date().toISOString() })
         .eq('id', activeJob.id);
       if (error) throw error;
-      toast.success("ImportaciÃ³n pausada.");
+      toast.success("Importación pausada.");
       setActiveJob({ ...activeJob, status: 'paused' });
     } catch (err: any) {
       toast.error("Error al pausar: " + err.message);
@@ -465,7 +465,7 @@ export default function VMercadoLibre() {
         .update({ status: 'pending', updated_at: new Date().toISOString() })
         .eq('id', activeJob.id);
       if (error) throw error;
-      toast.success("ImportaciÃ³n reanudada.");
+      toast.success("Importación reanudada.");
       setActiveJob({ ...activeJob, status: 'pending' });
     } catch (err: any) {
       toast.error("Error al reanudar: " + err.message);
@@ -487,7 +487,7 @@ export default function VMercadoLibre() {
         .eq('job_id', activeJob.id)
         .eq('status', 'pending');
       
-      toast.success("ImportaciÃ³n cancelada.");
+      toast.success("Importación cancelada.");
       stopPollingJob();
       setActiveJob(null);
       loadItemsAndLinks();
@@ -524,7 +524,7 @@ export default function VMercadoLibre() {
   async function handleImportListings() {
     if (actionLoading) return;
     setActionLoading(true);
-    setImportProgress('Iniciando importaciÃ³n en segundo plano...');
+    setImportProgress('Iniciando importación en segundo plano...');
 
     try {
       const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
@@ -548,13 +548,13 @@ export default function VMercadoLibre() {
 
       const data = await res.json();
       if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Error al iniciar la importaciÃ³n');
+        throw new Error(data.error || 'Error al iniciar la importación');
       }
 
       if (data.already_running) {
-        toast.success("Ya tenÃ©s una importaciÃ³n en curso.");
+        toast.success("Ya tenés una importación en curso.");
       } else {
-        toast.success(`ImportaciÃ³n iniciada para ${data.total_items} publicaciones.`);
+        toast.success(`Importación iniciada para ${data.total_items} publicaciones.`);
       }
       
       // Update target store on import job if selected
@@ -577,7 +577,7 @@ export default function VMercadoLibre() {
         startPollingJob(jobData.id);
       }
     } catch (err: any) {
-      toast.error(err.message || 'Error al iniciar importaciÃ³n');
+      toast.error(err.message || 'Error al iniciar importación');
     } finally {
       setActionLoading(false);
       setImportProgress('');
@@ -616,8 +616,8 @@ export default function VMercadoLibre() {
       {/* Header */}
       <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-6 border-b border-gray-100 pb-4">
         <div>
-           <h3 className="text-lg font-bold text-gray-900">IntegraciÃ³n con Mercado Libre</h3>
-           <p className="text-sm text-gray-500 mt-1">SincronizaciÃ³n bidireccional de catÃ¡logo, stock y precios</p>
+           <h3 className="text-lg font-bold text-gray-900">Integración con Mercado Libre</h3>
+           <p className="text-sm text-gray-500 mt-1">Sincronización bidireccional de catálogo, stock y precios</p>
         </div>
         
         {account && (
@@ -673,10 +673,10 @@ export default function VMercadoLibre() {
                     disabled={actionLoading}
                   >
                     <option value="-1">Importar Todos</option>
-                    <option value="50">Ãšltimos 50</option>
-                    <option value="100">Ãšltimos 100</option>
-                    <option value="200">Ãšltimos 200</option>
-                    <option value="500">Ãšltimos 500</option>
+                    <option value="50">Últimos 50</option>
+                    <option value="100">Últimos 100</option>
+                    <option value="200">Últimos 200</option>
+                    <option value="500">Últimos 500</option>
                   </select>
 
                   <button
@@ -732,7 +732,7 @@ export default function VMercadoLibre() {
             <div>
               <h4 className="text-xs font-black uppercase tracking-wider flex items-center gap-2">
                 <RefreshCw className={`w-4 h-4 text-yellow-400 ${['fetching_ids', 'running'].includes(activeJob.status) && 'animate-spin'}`} />
-                ImportaciÃ³n en Segundo Plano
+                Importación en Segundo Plano
               </h4>
               <p className="text-[10px] text-slate-400 mt-1 font-mono">Job ID: {activeJob.id}</p>
             </div>
@@ -818,7 +818,7 @@ export default function VMercadoLibre() {
             return (
               <div className="space-y-4 relative z-10">
                 <div className="flex justify-between text-xs font-bold text-slate-300">
-                  <span>Progreso de sincronizaciÃ³n</span>
+                  <span>Progreso de sincronización</span>
                   <span>{percent}% ({activeJob.processed_items} / {activeJob.total_items})</span>
                 </div>
                 
@@ -841,14 +841,14 @@ export default function VMercadoLibre() {
 
                   {activeJob.status === 'fetching_ids' && (
                     <span className="text-indigo-400 animate-pulse font-medium">
-                      Obteniendo catÃ¡logo de Mercado Libre...
+                      Obteniendo catálogo de Mercado Libre...
                     </span>
                   )}
 
                   {isRateLimitPaused && (
                     <span className="text-amber-400 font-bold animate-pulse flex items-center gap-1">
                       <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                      Pausado por Rate Limit (429). Reanudando automÃ¡ticamente...
+                      Pausado por Rate Limit (429). Reanudando automáticamente...
                     </span>
                   )}
                 </div>
@@ -889,7 +889,7 @@ export default function VMercadoLibre() {
           {/* Last Error display if any */}
           {activeJob.last_error && (
             <div className="bg-red-950/20 border border-red-800/40 p-4 rounded-xl text-xs text-red-400 relative z-10 flex gap-2 items-start font-mono">
-              <span className="font-bold uppercase shrink-0">Ãšltimo error:</span>
+              <span className="font-bold uppercase shrink-0">Último error:</span>
               <span>{activeJob.last_error}</span>
             </div>
           )}
@@ -901,7 +901,7 @@ export default function VMercadoLibre() {
           <div className="flex items-center justify-between border-b border-slate-800 pb-3">
             <h4 className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-2">
               <CheckCircle className="w-4 h-4 text-emerald-400" />
-              Resultado de la Ãºltima importaciÃ³n
+              Resultado de la última importación
             </h4>
             <button 
               onClick={() => setImportSummaryReport(null)}
@@ -941,12 +941,12 @@ export default function VMercadoLibre() {
       {account && account.expires_at && new Date(account.expires_at) < new Date() && (
         <div className="bg-red-500/10 border border-red-500/20 p-4 rounded-3xl flex items-center gap-3 text-xs text-red-500 font-bold mb-4">
           <AlertTriangle className="w-5 h-5 shrink-0" />
-          <span>Tu conexiÃ³n con Mercado Libre venciÃ³. VolvÃ© a conectar tu cuenta para reanudar la sincronizaciÃ³n.</span>
+          <span>Tu conexión con Mercado Libre venció. Volvé a conectar tu cuenta para reanudar la sincronización.</span>
         </div>
       )}
       {loadingAccount ? (
         <div className="bg-white rounded-[2.5rem] border border-gray-200 p-12 text-center text-gray-500 animate-pulse text-xs uppercase tracking-widest">
-          Cargando configuraciÃ³n de Mercado Libre...
+          Cargando configuración de Mercado Libre...
         </div>
       ) : !account ? (
         <div className="bg-gray-50 rounded-xl border border-gray-200 p-4 text-center space-y-4">
@@ -959,8 +959,8 @@ export default function VMercadoLibre() {
               Sincroniza stock bidireccionalmente y automatiza tu inventario en la plataforma.
             </p>
             <div className="mt-4 p-4 bg-yellow-50 border border-yellow-200 rounded-lg text-xs text-yellow-800 text-left">
-              <p className="font-bold mb-1">Â¡AtenciÃ³n!</p>
-              <p>Se abrirÃ¡ Mercado Libre para autorizar tu cuenta. Si ya tenÃ©s una sesiÃ³n iniciada, se conectarÃ¡ esa cuenta automÃ¡ticamente. Si querÃ©s conectar otra cuenta distinta, <strong>cerrÃ¡ sesiÃ³n en Mercado Libre antes de continuar</strong>.</p>
+              <p className="font-bold mb-1">¡Atención!</p>
+              <p>Se abrirá Mercado Libre para autorizar tu cuenta. Si ya tenés una sesión iniciada, se conectará esa cuenta automáticamente. Si querés conectar otra cuenta distinta, <strong>cerrá sesión en Mercado Libre antes de continuar</strong>.</p>
             </div>
           </div>
           <button 
@@ -973,12 +973,26 @@ export default function VMercadoLibre() {
       ) : (
         <>
           {/* Quick Connection Stats */}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
-            <MiniStat label="Nick Mercado Libre" value={account.nickname} color="yellow" />
-            <MiniStat label="Vendedor ID" value={account.seller_id} color="blue" />
-            <MiniStat label="Items en Staging" value={items.length} color="purple" />
-            <MiniStat label="Estado de ConexiÃ³n" value="Conectado" color="green" />
-          </div>
+          {(() => {
+            const hasAccessToken = Boolean(account.access_token);
+            const hasRefreshToken = Boolean(account.refresh_token);
+            const isExpired = !account.expires_at || new Date(account.expires_at) <= new Date();
+            const connStatus = !hasAccessToken
+              ? { label: 'Sin credenciales', color: 'red' }
+              : isExpired && !hasRefreshToken
+                ? { label: 'Token expirado', color: 'red' }
+                : isExpired && hasRefreshToken
+                  ? { label: 'Renovación pendiente', color: 'amber' }
+                  : { label: 'Conectado', color: 'green' };
+            return (
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
+                <MiniStat label="Nick Mercado Libre" value={account.nickname} color="yellow" />
+                <MiniStat label="Vendedor ID" value={account.seller_id} color="blue" />
+                <MiniStat label="Items en Staging" value={items.length} color="purple" />
+                <MiniStat label="Estado de Conexión" value={connStatus.label} color={connStatus.color} />
+              </div>
+            );
+          })()}
 
           {/* Sync Matrix */}
           <div className="bg-white rounded-[2.5rem] border border-gray-200 overflow-hidden shadow-sm">
@@ -989,7 +1003,7 @@ export default function VMercadoLibre() {
                  </div>
                  <div>
                    <h3 className="text-[12px] font-black text-gray-900 uppercase tracking-[0.5em]">Staging Catalog Matrix</h3>
-                   <p className="text-[10px] text-gray-500 font-bold uppercase mt-1">Items importados y vinculaciones del catÃ¡logo</p>
+                   <p className="text-[10px] text-gray-500 font-bold uppercase mt-1">Items importados y vinculaciones del catálogo</p>
                  </div>
                </div>
 
@@ -1008,12 +1022,12 @@ export default function VMercadoLibre() {
                              if (item) updates[item.ml_item_id] = newCat;
                            });
                            setSelectedCategories(prev => ({ ...prev, ...updates }));
-                           toast.success(`CategorÃ­a asignada a ${selectedItemIds.length} Ã­tems`);
+                           toast.success(`Categoría asignada a ${selectedItemIds.length} ítems`);
                          }
                        }}
                        className="bg-white border border-gray-200 text-gray-700 text-xs px-2 py-1.5 rounded outline-none w-40 font-bold"
                      >
-                       <option value="">Asignar CategorÃ­a...</option>
+                       <option value="">Asignar Categoría...</option>
                        {categories.map(cat => (
                          <option key={cat.id} value={cat.id}>{cat.name}</option>
                        ))}
@@ -1034,7 +1048,7 @@ export default function VMercadoLibre() {
                    <Search className="w-4 h-4 text-gray-500" />
                    <input 
                      type="text" 
-                     placeholder="Buscar por tÃ­tulo o ID..." 
+                     placeholder="Buscar por título o ID..." 
                      className="text-xs bg-transparent outline-none w-48 border-none ring-0 focus:ring-0 text-gray-900" 
                      value={searchQuery}
                      onChange={e => setSearchQuery(e.target.value)}
@@ -1047,7 +1061,7 @@ export default function VMercadoLibre() {
                    className="text-xs font-bold bg-gray-50 border border-gray-200 text-gray-900 rounded-xl px-2 py-2 outline-none cursor-pointer"
                  >
                    <option value="all">Ver Todos (Estados)</option>
-                   <option value="review_needed">RevisiÃ³n Requerida</option>
+                   <option value="review_needed">Revisión Requerida</option>
                    <option value="pending">Pendientes</option>
                    <option value="approved">Aprobados</option>
                    <option value="ignored">Ignorados</option>
@@ -1058,7 +1072,7 @@ export default function VMercadoLibre() {
                    onChange={e => setMlCategoryFilter(e.target.value)}
                    className="text-xs font-bold bg-gray-50 border border-gray-200 text-gray-900 rounded-xl px-2 py-2 outline-none cursor-pointer"
                  >
-                   <option value="all">Todas las CategorÃ­as ML</option>
+                   <option value="all">Todas las Categorías ML</option>
                    {availableMlCategories.map(cat => (
                      <option key={cat} value={cat}>{cat}</option>
                    ))}
@@ -1079,9 +1093,9 @@ export default function VMercadoLibre() {
 
             <div className="overflow-x-auto ">
               {loadingItems ? (
-                <div className="text-center py-20 text-gray-500 text-xs">Cargando catÃ¡logo en staging...</div>
+                <div className="text-center py-20 text-gray-500 text-xs">Cargando catálogo en staging...</div>
               ) : filteredItems.length === 0 ? (
-                <div className="text-center py-20 text-gray-500 text-xs">No se encontraron Ã­tems.</div>
+                <div className="text-center py-20 text-gray-500 text-xs">No se encontraron ítems.</div>
               ) : (
                 <table className="w-full text-left border-collapse">
                   <thead className="bg-gray-50 border-b border-gray-100">
@@ -1100,7 +1114,7 @@ export default function VMercadoLibre() {
                           }}
                         />
                       </th>
-                      <th className="p-4">PublicaciÃ³n / ID</th>
+                      <th className="p-4">Publicación / ID</th>
                       <th className="p-4 text-left">SKU</th>
                       <th className="p-4 text-center">Estado Staging</th>
                       <th className="p-4 text-right">Precio Staging</th>
@@ -1118,7 +1132,7 @@ export default function VMercadoLibre() {
                       
                       const rawAttrs = item.raw_payload?.attributes || [];
                       const skuFallback = rawAttrs.find((a: any) => a.id === 'SELLER_SKU' || a.id === 'SKU')?.value_name;
-                      const sku = item.raw_payload?.seller_custom_field || item.raw_payload?.normalized_metadata?.extracted_seller_sku || skuFallback || 'â€”';
+                      const sku = item.raw_payload?.seller_custom_field || item.raw_payload?.normalized_metadata?.extracted_seller_sku || skuFallback || '—';
 
                       return (
                         <tr key={item.id} className="hover:bg-gray-50 transition-colors group text-xs">
@@ -1197,7 +1211,7 @@ export default function VMercadoLibre() {
                                ) : (
                                  <span className="text-red-400 flex items-center gap-1" title={link.last_sync_error || 'Fallo desconocido'}><ShieldAlert className="w-3.5 h-3.5" /> Fallido</span>
                                )
-                             ) : 'â€”'}
+                             ) : '—'}
                           </td>
 
                           {/* Acciones */}
@@ -1209,7 +1223,7 @@ export default function VMercadoLibre() {
                                   value={selectedCategories[item.ml_item_id] || item.raw_payload?.normalized_metadata?.suggested_category_id || ''}
                                   onChange={(e) => setSelectedCategories(prev => ({ ...prev, [item.ml_item_id]: e.target.value }))}
                                 >
-                                  <option value="" disabled>Selecciona categorÃ­a...</option>
+                                  <option value="" disabled>Selecciona categoría...</option>
                                   {categories.map(cat => (
                                     <option key={cat.id} value={cat.id}>{cat.name}</option>
                                   ))}
@@ -1225,7 +1239,7 @@ export default function VMercadoLibre() {
                             ) : isLinked ? (
                               <span className="text-[10px] text-gray-400 italic">Producto Activo</span>
                             ) : (
-                              <span className="text-[10px] text-gray-400 italic">â€”</span>
+                              <span className="text-[10px] text-gray-400 italic">—</span>
                             )}
                           </td>
                         </tr>
@@ -1336,15 +1350,15 @@ export default function VMercadoLibre() {
               }
 
               if (totalErrors > 0) {
-                toast.error(`ImportaciÃ³n finalizada con ${totalErrors} errores (${totalStaged} nuevos, ${totalLinked} vinculados).`);
+                toast.error(`Importación finalizada con ${totalErrors} errores (${totalStaged} nuevos, ${totalLinked} vinculados).`);
               } else {
-                toast.success(`ImportaciÃ³n completada: ${totalStaged} nuevos, ${totalLinked} vinculados, ${totalSkipped} ya importados.`);
+                toast.success(`Importación completada: ${totalStaged} nuevos, ${totalLinked} vinculados, ${totalSkipped} ya importados.`);
               }
               if (errorDetails.length) toast.error(errorDetails.slice(0, 3).join(' · '));
               await loadItemsAndLinks();
               await loadImportLogs();
             } catch (err: any) {
-              toast.error('Error importando selecciÃ³n: ' + (err.message || err));
+              toast.error('Error importando selección: ' + (err.message || err));
             } finally {
               setActionLoading(false);
             }
@@ -1360,6 +1374,8 @@ function MiniStat({ label, value, color }: { label: string; value: number | stri
     if (color === 'yellow') return 'text-[#FFE600] group-hover:text-[#FFE600]';
     if (color === 'blue') return 'text-blue-400 group-hover:text-blue-500';
     if (color === 'green') return 'text-emerald-400 group-hover:text-emerald-500';
+    if (color === 'amber') return 'text-amber-500 group-hover:text-amber-600';
+    if (color === 'red') return 'text-red-500 group-hover:text-red-600';
     return 'text-purple-400 group-hover:text-purple-500';
   };
 
