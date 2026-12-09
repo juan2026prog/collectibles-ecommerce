@@ -3852,26 +3852,6 @@ export default function Checkout() {
                       </div>
                     </div>
 
-                    {/* Quick Multi-Vendor Shipping Summary Banner */}
-                    <div className="p-4 rounded-xl bg-neutral-950 border border-neutral-800 flex flex-wrap items-center justify-between gap-3 text-xs md:text-sm font-semibold text-neutral-200">
-                      <div className="flex items-center gap-2">
-                        <span className="w-2.5 h-2.5 rounded-full bg-[#f00856] animate-pulse" />
-                        <span>{uniqueStoreKeys.length} {uniqueStoreKeys.length === 1 ? 'paquete' : 'paquetes en total'}</span>
-                      </div>
-                      <div className="flex items-center gap-3 text-xs">
-                        <span className="text-emerald-400 font-bold">
-                          {uniqueStoreKeys.filter(key => {
-                            const method = subordersShipping[key]?.method;
-                            return method === 'pickup' || (Object.prototype.hasOwnProperty.call(vendorShippingCosts, key) && vendorShippingCosts[key] === 0);
-                          }).length} envíos gratis
-                        </span>
-                        <span className="text-neutral-500">·</span>
-                        <span className="text-white font-bold">
-                          Total de envío: {hasUnquotedShipping ? 'Por calcular' : formatCheckoutTotal(shipping)}
-                        </span>
-                      </div>
-                    </div>
-
                     {/* Package Cards list per vendor */}
                     <div id="shipping-packages-block" className="space-y-6">
                       {uniqueStoreKeys.map((storeKey, idx) => {
@@ -5161,6 +5141,48 @@ export default function Checkout() {
                           })}
                         </div>
 
+                        {/* Dynamic Vendor Free Shipping Progress Bar (below products) */}
+                        {(() => {
+                          const isPlatformStore = storeKey === 'collectibles' || storeKey === 'platform';
+                          const isIntlStore = storeKey === 'international';
+                          const vendorFsMin = Number(v?.shipping_settings?.free_shipping?.min_amount || 0);
+                          const vendorFsActive = !!v?.shipping_settings?.free_shipping?.active;
+                          const thresholdToUse = vendorFsActive && vendorFsMin > 0
+                            ? vendorFsMin
+                            : isPlatformStore
+                            ? freeShippingThreshold
+                            : 0;
+                          if (isIntlStore || thresholdToUse <= 0) return null;
+                          const isFsQualified = groupTotal >= thresholdToUse;
+                          const amountNeeded = Math.max(0, thresholdToUse - groupTotal);
+                          const progressPct = Math.min(100, Math.round((groupTotal / thresholdToUse) * 100));
+                          return (
+                            <div className="mt-3 p-3 rounded-xl bg-neutral-950/90 border border-neutral-800/90">
+                              {isFsQualified ? (
+                                <div className="flex items-center gap-2 text-xs font-semibold text-emerald-400">
+                                  <CheckCircle className="w-4 h-4 flex-shrink-0" />
+                                  <span>¡Genial! Calificás para envío gratis en {group.name}</span>
+                                </div>
+                              ) : (
+                                <div>
+                                  <div className="flex justify-between items-center text-xs font-medium text-neutral-300 mb-1.5 gap-2">
+                                    <span>
+                                      Te faltan <strong className="text-[#f00856]">${amountNeeded.toLocaleString('es-UY')}</strong> para envío gratis en {group.name}
+                                    </span>
+                                    <span className="text-[11px] font-bold text-neutral-400 shrink-0">{progressPct}%</span>
+                                  </div>
+                                  <div className="w-full h-2 rounded-full bg-neutral-800 overflow-hidden">
+                                    <div
+                                      className="h-full bg-gradient-to-r from-[#f00856] to-emerald-400 transition-all duration-500"
+                                      style={{ width: `${progressPct}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
+
                         {/* Shipping Info for Package */}
                         {isLocationSelected && (
                           <div className="mt-3 pt-3 border-t border-white/5 space-y-2 text-xs">
@@ -5209,71 +5231,73 @@ export default function Checkout() {
                     );
                   })}
                 </div>
-              </div>
-              <ShipmentSummary
-                items={items}
-                uniqueStoreKeys={uniqueStoreKeys}
-                getVendorName={getVendorName}
-                subordersShipping={subordersShipping}
-                vendorShippingCosts={vendorShippingCosts}
-                subtotal={subtotal}
-                shippingTotal={shipping}
-                couponDiscount={couponDiscount}
-                autoDiscount={autoDiscountAmount}
-                finalTotal={grandTotal}
-                formatAmount={formatCheckoutTotal}
-                activeCoupon={activeCoupon}
-                onRemoveCoupon={handleRemoveCoupon}
-              />
-              
-              {/* Sección de Cupón de Descuento */}
-              <div className="border-t border-white/10 pt-4 mt-4">
-                <label className="text-xs font-bold uppercase tracking-wider text-slate-400 block mb-2">
-                  ¿Tenés un cupón de descuento?
-                </label>
-                <div className="flex gap-2">
-                  <div className="relative flex-1">
-                    <Ticket className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
-                    <input
-                      type="text"
-                      className="form-input pl-9 py-2 text-sm uppercase"
-                      placeholder="Ingresá tu cupón"
-                      value={couponInput}
-                      onChange={(e) => setCouponInput(e.target.value)}
-                      disabled={!!couponCode}
-                    />
+
+                {/* Sección de Cupón de Descuento */}
+                <div className="border-t border-white/10 pt-4 mt-4 mb-5">
+                  <label className="text-xs font-bold uppercase tracking-wider text-slate-400 block mb-2">
+                    ¿Tenés un cupón de descuento?
+                  </label>
+                  <div className="flex gap-2">
+                    <div className="relative flex-1">
+                      <Ticket className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
+                      <input
+                        type="text"
+                        className="form-input pl-9 py-2 text-sm uppercase"
+                        placeholder="Ingresá tu cupón"
+                        value={couponInput}
+                        onChange={(e) => setCouponInput(e.target.value)}
+                        disabled={!!couponCode}
+                      />
+                    </div>
+                    {couponCode ? (
+                      <button
+                        type="button"
+                        onClick={handleRemoveCoupon}
+                        className="px-4 py-2 text-sm font-semibold border-2 border-red-500/30 hover:border-red-500/50 bg-red-950/20 text-red-400 hover:text-red-300 transition-all duration-200"
+                      >
+                        Quitar
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleApplyCoupon}
+                        disabled={couponLoading}
+                        className="px-4 py-2 text-sm font-semibold btn-primary shrink-0 transition-all duration-200"
+                      >
+                        {couponLoading ? 'Aplicando...' : 'Aplicar'}
+                      </button>
+                    )}
                   </div>
-                  {couponCode ? (
-                    <button
-                      type="button"
-                      onClick={handleRemoveCoupon}
-                      className="px-4 py-2 text-sm font-semibold border-2 border-red-500/30 hover:border-red-500/50 bg-red-950/20 text-red-400 hover:text-red-300 transition-all duration-200"
-                    >
-                      Quitar
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleApplyCoupon}
-                      disabled={couponLoading}
-                      className="px-4 py-2 text-sm font-semibold btn-primary shrink-0 transition-all duration-200"
-                    >
-                      {couponLoading ? 'Aplicando...' : 'Aplicar'}
-                    </button>
+                  {couponError && (
+                    <p className="text-xs text-red-400 mt-1.5 flex items-center gap-1">
+                      <AlertCircle className="w-3.5 h-3.5" />
+                      {couponError}
+                    </p>
+                  )}
+                  {couponSuccess && (
+                    <p className="text-xs text-green-400 mt-1.5 flex items-center gap-1">
+                      <Check className="w-3.5 h-3.5" />
+                      {couponSuccess}
+                    </p>
                   )}
                 </div>
-                {couponError && (
-                  <p className="text-xs text-red-400 mt-1.5 flex items-center gap-1">
-                    <AlertCircle className="w-3.5 h-3.5" />
-                    {couponError}
-                  </p>
-                )}
-                {couponSuccess && (
-                  <p className="text-xs text-green-400 mt-1.5 flex items-center gap-1">
-                    <Check className="w-3.5 h-3.5" />
-                    {couponSuccess}
-                  </p>
-                )}
+
+                <ShipmentSummary
+                  embedded
+                  items={items}
+                  uniqueStoreKeys={uniqueStoreKeys}
+                  getVendorName={getVendorName}
+                  subordersShipping={subordersShipping}
+                  vendorShippingCosts={vendorShippingCosts}
+                  subtotal={subtotal}
+                  shippingTotal={shipping}
+                  couponDiscount={couponDiscount}
+                  autoDiscount={autoDiscountAmount}
+                  finalTotal={grandTotal}
+                  formatAmount={formatCheckoutTotal}
+                  activeCoupon={activeCoupon}
+                  onRemoveCoupon={handleRemoveCoupon}
+                />
               </div>
               {checkoutError && (
                 <div className="mt-4 p-3 bg-red-900/30 border border-red-500/30 text-xs text-red-400 rounded-lg flex items-start justify-between">
