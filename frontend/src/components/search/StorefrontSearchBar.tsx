@@ -3,7 +3,6 @@ import { useNavigate, Link } from "react-router-dom";
 import { Search, Sparkles, X, Clock, TrendingUp, ArrowRight, Tag, Shield } from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { getProductImage } from "../../lib/imageUtils";
-import { useCurrency } from "../../contexts/CurrencyContext";
 import { resolveSearchTokens, buildProductSearchOrClause } from "../../lib/search/searchQueryNormalizer";
 
 interface BrandItem {
@@ -66,7 +65,6 @@ export default function StorefrontSearchBar({
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
-  const { formatCurrencyPrice } = useCurrency();
 
   const saveRecentSearch = (searchTerm: string) => {
     const trimmed = searchTerm.trim();
@@ -267,7 +265,7 @@ export default function StorefrontSearchBar({
       </div>
 
       {isOpen && (
-        <div className="absolute top-full left-0 right-0 mt-2 bg-[#0a0f1d] border border-white/15 rounded-2xl shadow-2xl shadow-black/90 overflow-hidden z-[150] animate-in fade-in zoom-in-95 duration-150">
+        <div className="absolute top-full right-0 w-full min-w-[320px] sm:min-w-[360px] max-w-[calc(100vw-2rem)] mt-2 bg-[#0a0f1d] border border-white/15 rounded-2xl shadow-2xl shadow-black/90 overflow-hidden z-[150] animate-in fade-in zoom-in-95 duration-150">
           {!isTyping && (
             <div className="p-4 space-y-4">
               {recentSearches.length > 0 && (
@@ -416,7 +414,6 @@ export default function StorefrontSearchBar({
                     const imgUrl = (p.product_images && p.product_images.length > 0)
                       ? (p.product_images.find(img => img.is_primary)?.url || p.product_images[0]?.url)
                       : getProductImage(p);
-                    const displayPrice = p.base_price ?? p.price ?? 0;
                     return (
                       <Link
                         key={p.id}
@@ -434,12 +431,9 @@ export default function StorefrontSearchBar({
                             className="w-full h-full object-contain group-hover:scale-105 transition-transform"
                           />
                         </div>
-                        <div className="flex-1 min-w-0">
-                          <p className="text-xs font-bold text-white truncate group-hover:text-[#f00856] transition-colors">
+                        <div className="flex-1 min-w-0 flex items-center">
+                          <p className="text-xs font-bold text-white line-clamp-2 leading-snug group-hover:text-[#f00856] transition-colors">
                             {p.title}
-                          </p>
-                          <p className="text-[11px] font-black text-[#f00856]">
-                            {formatCurrencyPrice(displayPrice)}
                           </p>
                         </div>
                       </Link>
