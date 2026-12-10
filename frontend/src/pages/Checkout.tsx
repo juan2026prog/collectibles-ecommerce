@@ -3547,11 +3547,109 @@ export default function Checkout() {
                 <div className="bg-neutral-900/90 border border-neutral-800 rounded-2xl p-6 shadow-xl space-y-6">
                   {/* Step 2 Header */}
                   <CheckoutSectionHeader
-                    title="Dirección y envío"
-                    subtitle="Ingresá tu dirección para ver los métodos y costos disponibles para cada paquete."
+                    title="¿Cómo querés recibir tu pedido?"
+                    subtitle="Elegí entre retiro en local o envío a domicilio / retiro en agencia."
                     icon={Truck}
                     badgeText={`${uniqueStoreKeys.length} ${uniqueStoreKeys.length === 1 ? 'Paquete' : 'Paquetes'}`}
                   />
+
+                  {/* Modalidades de recepción visibles desde el inicio (sin enlaces secundarios) */}
+                  {form.country === 'Uruguay' && uniqueStoreKeys.some(k => k !== 'international') && (() => {
+                    const domesticKeys = uniqueStoreKeys.filter(k => k !== 'international');
+                    const anyPickupEligible = domesticKeys.some(k => {
+                      const opts = getVendorShippingOptions(k, items.filter(i => getStoreKey(i) === k).reduce((s, it) => s + it.price * it.quantity, 0));
+                      return opts.some(o => o.id === 'pickup' && o.available);
+                    });
+                    const isPickupModeActive = !hasAnyDelivery && !showAddressInputForPickup && anyPickupEligible;
+                    const isDeliveryModeActive = hasAnyDelivery || showAddressInputForPickup || !anyPickupEligible;
+
+                    return (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" data-testid="checkout-reception-mode-selector">
+                        <button
+                          type="button"
+                          disabled={!anyPickupEligible}
+                          onClick={() => {
+                            setShowAddressInputForPickup(false);
+                            setSubordersShipping(prev => {
+                              const next = { ...prev };
+                              for (const k of domesticKeys) {
+                                const groupTot = items.filter(i => getStoreKey(i) === k).reduce((s, it) => s + it.price * it.quantity, 0);
+                                const opts = getVendorShippingOptions(k, groupTot);
+                                const pickupOpt = opts.find(o => o.id === 'pickup' && o.available);
+                                if (pickupOpt) {
+                                  userSelectedMethodsRef.current.add(k);
+                                  next[k] = { method: 'pickup', selectedAgency: null };
+                                }
+                              }
+                              return next;
+                            });
+                          }}
+                          className={`p-4 rounded-xl border-2 text-left transition-all flex items-start gap-3 ${
+                            !anyPickupEligible
+                              ? 'border-white/5 bg-white/[0.02] opacity-50 cursor-not-allowed'
+                              : isPickupModeActive
+                              ? 'border-[#f00856] bg-[#f00856]/10 shadow-md shadow-[#f00856]/10'
+                              : 'border-white/10 bg-white/[0.03] hover:border-white/25'
+                          }`}
+                        >
+                          <div className={`p-2 rounded-lg shrink-0 ${isPickupModeActive ? 'bg-[#f00856] text-white' : 'bg-white/10 text-slate-300'}`}>
+                            <Store className="w-5 h-5" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="font-bold text-sm text-white">Retiro en local</div>
+                            <p className="text-xs text-slate-400 mt-0.5">
+                              {anyPickupEligible
+                                ? 'Retirá gratis en el local correspondiente.'
+                                : 'No disponible para los productos del carrito.'}
+                            </p>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowAddressInputForPickup(true);
+                            if (isAddressCompleteForDelivery(form)) {
+                              setSubordersShipping(prev => {
+                                const next = { ...prev };
+                                for (const k of domesticKeys) {
+                                  if (next[k]?.method === 'pickup') {
+                                    const groupTot = items.filter(i => getStoreKey(i) === k).reduce((s, it) => s + it.price * it.quantity, 0);
+                                    const opts = getVendorShippingOptions(k, groupTot);
+                                    const preferred =
+                                      opts.find(o => o.id === 'soydelivery' && o.available) ||
+                                      opts.find(o => o.id === 'dac_home' && o.available) ||
+                                      opts.find(o => o.id === 'dac_agency' && o.available) ||
+                                      opts.find(o => o.id === 'collectibles_pickup' && o.available);
+                                    if (preferred) {
+                                      userSelectedMethodsRef.current.add(k);
+                                      next[k] = { method: preferred.id as any, selectedAgency: prev[k]?.selectedAgency || null };
+                                    }
+                                  }
+                                }
+                                return next;
+                              });
+                            }
+                          }}
+                          className={`p-4 rounded-xl border-2 text-left transition-all flex items-start gap-3 ${
+                            isDeliveryModeActive
+                              ? 'border-[#f00856] bg-[#f00856]/10 shadow-md shadow-[#f00856]/10'
+                              : 'border-white/10 bg-white/[0.03] hover:border-white/25'
+                          }`}
+                        >
+                          <div className={`p-2 rounded-lg shrink-0 ${isDeliveryModeActive ? 'bg-[#f00856] text-white' : 'bg-white/10 text-slate-300'}`}>
+                            <Truck className="w-5 h-5" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="font-bold text-sm text-white">Recibir mi pedido</div>
+                            <p className="text-xs text-slate-400 mt-0.5">
+                              Envío a domicilio o retiro en agencia
+                            </p>
+                          </div>
+                        </button>
+                      </div>
+                    );
+                  })()}
 
                   {items.some(i => i.is_international) && (
                     <div className="mb-6 bg-sky-950/20 border border-sky-500/30 p-4 rounded-xl">
@@ -4095,17 +4193,6 @@ export default function Checkout() {
                       })}
                     </div>
                   </div>
-                  {!hasAnyDelivery && !isAddressCompleteForDelivery(form) && !showAddressInputForPickup && form.country === 'Uruguay' && (
-                    <div className="pt-1">
-                      <button
-                        type="button"
-                        onClick={() => setShowAddressInputForPickup(true)}
-                        className="text-xs font-semibold text-primary-400 hover:text-primary-300 underline underline-offset-4 transition-colors"
-                      >
-                        ¿Preferís envío a domicilio o retiro en agencia? Ingresá tu dirección
-                      </button>
-                    </div>
-                  )}
                   {(hasAnyDelivery || showAddressInputForPickup || form.country === 'Argentina') && (
                     <div className="space-y-4">
                   {/* SECCIÓN 2: DIRECCIÓN DE ENTREGA (solo si hay envío a domicilio, ingreso manual de dirección o internacional Argentina) */}
