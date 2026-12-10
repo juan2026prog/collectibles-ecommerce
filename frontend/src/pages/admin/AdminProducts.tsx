@@ -21,6 +21,11 @@ import { validateProductForPublication, type PublicationValidationError } from '
 import { mapDatabaseErrorToUserMessage } from '../../lib/databaseErrorMapper';
 import { classifyProductLogisticsHealth, buildLogisticsHealthCsv } from '../../lib/logisticsHealth';
 import {
+  DAC_PACKAGE_CLASSIFICATIONS,
+  DacPackageTypeId,
+  resolveProductDacClassification,
+} from '../../lib/dacClassifications';
+import {
   sanitizeMbePackagingType,
   isValidMbePackagingType,
   getMbePackagingLabel,
@@ -179,6 +184,7 @@ export default function AdminProducts() {
   const [filterImageStatus, setFilterImageStatus] = useState<string>(''); // '', 'valid', 'missing', 'broken', 'placeholder', 'merchant_ready', 'not_merchant_ready'
   const [filterCommercialStatus, setFilterCommercialStatus] = useState<string>(''); // '', 'published', 'draft', 'inactive'
   const [filterLogisticsHealth, setFilterLogisticsHealth] = useState<string>(''); // '', 'missing_weight', 'invalid_weight', 'no_delivery'
+  const [filterDacClassification, setFilterDacClassification] = useState<string>(''); // '', 'inherited', 'manual', 'auto', 'inconsistent', 'pkg_1'..'pkg_9'
   const [showWeightColumn, setShowWeightColumn] = useState<boolean>(true);
   const [logisticsAuditRows, setLogisticsAuditRows] = useState<any[]>([]);
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
@@ -205,6 +211,7 @@ export default function AdminProducts() {
     condition: '', condition_notes: '',
     image_url: '', video_url: '',
     weight_kg: '',
+    dac_package_type: '',
     dimensions_length: '',
     dimensions_width: '',
     dimensions_height: '',
@@ -352,6 +359,7 @@ export default function AdminProducts() {
     setForm({ 
       title: '', slug: '', description: '', short_description: '', base_price: '', compare_at_price: '', sku: `${Date.now()}`, stock: '10', status: 'published', badge: '', is_featured: false, is_active: true, category_id: '', brand_id: '', license_id: '', vendor_id: 'platform', condition: '', condition_notes: '', image_url: '', video_url: '', 
       weight_kg: '',
+      dac_package_type: '',
       dimensions_length: '',
       dimensions_width: '',
       dimensions_height: '',
@@ -378,6 +386,7 @@ export default function AdminProducts() {
     const existingCardDetails = (product as any).metadata?.card_details || {};
     const existingPkg = sanitizeMbePackagingType((product as any).metadata?.packaging_type || (product as any).metadata?.mbe_service_type) || '';
     const weightVal = (product as any).weight_kg !== null && (product as any).weight_kg !== undefined ? String((product as any).weight_kg) : '';
+    const dacPkgVal = (product as any).dac_package_type ?? (product as any).metadata?.dac_package_type ?? '';
     const dimLen = (product as any).dimensions?.length ?? (product as any).dimensions?.l ?? '';
     const dimWid = (product as any).dimensions?.width ?? (product as any).dimensions?.w ?? '';
     const dimHei = (product as any).dimensions?.height ?? (product as any).dimensions?.h ?? '';
@@ -404,6 +413,7 @@ export default function AdminProducts() {
       image_url: product.images?.[0]?.url || '', 
       video_url: '',
       weight_kg: weightVal,
+      dac_package_type: dacPkgVal !== '' && dacPkgVal !== null ? String(dacPkgVal) : '',
       dimensions_length: dimLen !== '' ? String(dimLen) : '',
       dimensions_width: dimWid !== '' ? String(dimWid) : '',
       dimensions_height: dimHei !== '' ? String(dimHei) : '',
@@ -559,6 +569,15 @@ export default function AdminProducts() {
       const normalizedCondition = normalizeCondition(form.condition || 'new');
       const normalizedNotes = form.condition_notes ? form.condition_notes.trim() : null;
 
+      const parsedDacType = form.dac_package_type !== '' && form.dac_package_type !== null && form.dac_package_type !== undefined
+        ? Number(form.dac_package_type)
+        : null;
+      if (parsedDacType !== null && Number.isInteger(parsedDacType) && parsedDacType >= 1 && parsedDacType <= 9) {
+        mergedMeta.dac_package_type = parsedDacType;
+      } else {
+        delete mergedMeta.dac_package_type;
+      }
+
       const payload: any = {
         title: form.title.trim(),
         slug,
@@ -578,6 +597,7 @@ export default function AdminProducts() {
         condition_notes: normalizedNotes,
         weight_kg: weightParsed,
         dimensions: dimensionsParsed,
+        dac_package_type: parsedDacType,
         metadata: mergedMeta
       };
 
@@ -1355,9 +1375,29 @@ export default function AdminProducts() {
         if (filterLogisticsHealth === 'no_delivery' && !health.noDeliveryMethods) return false;
       }
 
+      // DAC classification filter
+      if (filterDacClassification) {
+        const res = resolveProductDacClassification({
+          product_id: p.id,
+          weight_kg: p.weight_kg,
+          dimensions: p.dimensions,
+          metadata: p.metadata,
+          dac_package_type: p.dac_package_type,
+          category_dac_package_type: p.category?.dac_package_type ?? null,
+        });
+        if (filterDacClassification === 'inherited' && res.source !== 'global_default' && res.source !== 'category') return false;
+        if (filterDacClassification === 'manual' && res.source !== 'manual') return false;
+        if (filterDacClassification === 'auto' && res.source !== 'auto') return false;
+        if (filterDacClassification === 'inconsistent' && !res.hasInconsistency && !res.outOfLimits) return false;
+        if (filterDacClassification.startsWith('pkg_')) {
+          const pkgNum = Number(filterDacClassification.replace('pkg_', ''));
+          if (res.effectivePackageType !== pkgNum) return false;
+        }
+      }
+
       return true;
     });
-  }, [products, filterMbe, filterArgentina, filterCommercialStatus, filterImageStatus, filterLogisticsHealth]);
+  }, [products, filterMbe, filterArgentina, filterCommercialStatus, filterImageStatus, filterLogisticsHealth, filterDacClassification]);
 
   const logisticsHealthSummary = useMemo(() => {
     const affected: any[] = [];
@@ -1537,9 +1577,19 @@ export default function AdminProducts() {
                   </select>
                   <select className="border-gray-200 border rounded-lg px-2 py-1.5 text-xs outline-none bg-white font-bold text-slate-700" value={filterLogisticsHealth} onChange={e => { setFilterLogisticsHealth(e.target.value); setCurrentPage(1); }}>
                     <option value="">Logística: Todos</option>
-                    <option value="missing_weight">Sin peso (DAC bloqueado)</option>
+                    <option value="missing_weight">Sin peso registrado</option>
                     <option value="invalid_weight">Peso inválido (≤ 0)</option>
                     <option value="no_delivery">Sin métodos de entrega</option>
+                  </select>
+                  <select className="border-gray-200 border rounded-lg px-2 py-1.5 text-xs outline-none bg-white font-bold text-slate-700" value={filterDacClassification} onChange={e => { setFilterDacClassification(e.target.value); setCurrentPage(1); }}>
+                    <option value="">DAC: Todos</option>
+                    <option value="inherited">Clasificación heredada</option>
+                    <option value="manual">Clasificación específica (manual)</option>
+                    <option value="auto">Clasificación automática</option>
+                    <option value="inconsistent">Inconsistencias logísticas</option>
+                    {DAC_PACKAGE_CLASSIFICATIONS.map(c => (
+                      <option key={c.id} value={`pkg_${c.id}`}>{c.name} (≤ {c.maxWeightKg} kg)</option>
+                    ))}
                   </select>
                   <button
                     type="button"
@@ -1610,6 +1660,48 @@ export default function AdminProducts() {
                      <option value="mbe_pak">MBE PAK</option>
                      <option value="mbe_caja">MBE Caja</option>
                      <option value="mbe_none">Quitar clasificación MBE</option>
+                  </select>
+                  <select
+                    onChange={async (e) => {
+                      const val = e.target.value;
+                      e.target.value = '';
+                      if (!val) return;
+                      const targetType = val === 'inherit' ? null : Number(val);
+                      const label = targetType === null ? 'restaurar la configuración heredada (Paquete 1)' : `asignar Paquete ${targetType}`;
+                      if (!(await confirm(`¿Confirmas ${label} para ${selectedProducts.length} producto(s)?`))) return;
+                      try {
+                        const { data: existingProds } = await supabase
+                          .from('products')
+                          .select('id, metadata')
+                          .in('id', selectedProducts);
+                        for (const row of existingProds || []) {
+                          const nextMeta = { ...(row.metadata || {}) };
+                          if (targetType === null) delete nextMeta.dac_package_type;
+                          else nextMeta.dac_package_type = targetType;
+                          const { error: updErr } = await supabase
+                            .from('products')
+                            .update({ dac_package_type: targetType, metadata: nextMeta })
+                            .eq('id', row.id);
+                          if (updErr && (updErr.code === '42703' || String(updErr.message || '').includes('dac_package_type'))) {
+                            await supabase.from('products').update({ metadata: nextMeta }).eq('id', row.id);
+                          } else if (updErr) {
+                            throw updErr;
+                          }
+                        }
+                        setSelectedProducts([]);
+                        fetchProducts();
+                        toast.success(`Clasificación DAC actualizada en ${selectedProducts.length} producto(s)`);
+                      } catch (err: any) {
+                        toast.error(err?.message || 'Error actualizando clasificación DAC masiva');
+                      }
+                    }}
+                    className="bg-white border border-orange-300 text-xs rounded px-2 py-1 font-bold text-orange-950 outline-none"
+                  >
+                    <option value="">Clasificación DAC...</option>
+                    <option value="inherit">Restaurar configuración heredada</option>
+                    {DAC_PACKAGE_CLASSIFICATIONS.map(c => (
+                      <option key={c.id} value={c.id}>{c.shortLabel}</option>
+                    ))}
                   </select>
                   <button onClick={() => handleBulkDelete()} className="btn-danger text-xs px-3 py-1 flex items-center gap-1">
                      <Trash2 className="w-3.5 h-3.5" /> Eliminar seleccionados
@@ -1716,6 +1808,7 @@ export default function AdminProducts() {
                    {showWeightColumn && (
                      <th className="px-4 py-4">Peso logístico</th>
                    )}
+                   <th className="px-4 py-4">DAC</th>
                    <th className="px-4 py-4">MBE</th>
                    <th className="px-4 py-4">Argentina</th>
                    <th className="px-4 py-4">Estado Imagen</th>
@@ -1861,6 +1954,39 @@ export default function AdminProducts() {
                        })()}
                      </td>
                    )}
+                   <td className="px-4 py-4 whitespace-nowrap">
+                     {(() => {
+                       const dacRes = resolveProductDacClassification({
+                         product_id: p.id,
+                         weight_kg: p.weight_kg,
+                         dimensions: p.dimensions,
+                         metadata: p.metadata,
+                         dac_package_type: p.dac_package_type,
+                         category_dac_package_type: p.category?.dac_package_type ?? null,
+                       });
+                       const sourceLabel =
+                         dacRes.source === 'manual' ? 'Específica' :
+                         dacRes.source === 'auto' ? 'Auto' :
+                         dacRes.source === 'category' ? 'Categoría' : 'Heredada';
+                       return (
+                         <div className="flex flex-col gap-0.5" title={dacRes.inconsistencyReason || dacRes.spec.description}>
+                           <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-black border ${
+                             dacRes.hasInconsistency
+                               ? 'bg-red-50 text-red-800 border-red-200'
+                               : dacRes.source === 'manual'
+                               ? 'bg-orange-100 text-orange-900 border-orange-200'
+                               : dacRes.source === 'auto'
+                               ? 'bg-blue-50 text-blue-800 border-blue-200'
+                               : 'bg-gray-100 text-gray-700 border-gray-200'
+                           }`}>
+                             {dacRes.hasInconsistency && <AlertTriangle className="w-3 h-3 text-red-600" />}
+                             {dacRes.spec.name}
+                           </span>
+                           <span className="text-[9px] text-gray-500 font-semibold">{sourceLabel}</span>
+                         </div>
+                       );
+                     })()}
+                   </td>
                    <td className="px-4 py-4 whitespace-nowrap">
                      {(() => {
                        const pkg = sanitizeMbePackagingType(p.metadata?.packaging_type || p.metadata?.mbe_service_type);
@@ -2162,25 +2288,79 @@ export default function AdminProducts() {
                     {/* Sidebar Widgets (Right) */}
                     <div className="lg:col-span-1 space-y-6">
                        
-                       {/* WIDGET: LOGÍSTICA Y PESO DEL PAQUETE */}
-                       <SidebarWidget title="Logística y Peso del Paquete">
-                          <div className="space-y-2">
-                             <label className="text-[10px] font-black text-gray-500 uppercase tracking-widest block">
-                               Peso logístico del paquete preparado (kg)
-                             </label>
-                             <input
-                               type="number"
-                               step="0.01"
-                               min="0.01"
-                               placeholder="Ej: 0.45"
-                               value={form.weight_kg}
-                               onChange={e => setForm({ ...form, weight_kg: e.target.value })}
-                               className="w-full border-gray-200 border rounded p-2 text-xs font-bold bg-white outline-none focus:border-blue-500"
-                             />
-                             <p className="text-[10px] text-gray-500 leading-relaxed">
-                               Corresponde al paquete listo para despacho (caja/sobre + protección), distinto al peso neto de fábrica. Requerido para cotizar DAC con precisión.
-                             </p>
-                          </div>
+                       {/* WIDGET: LOGÍSTICA NACIONAL — DAC */}
+                       <SidebarWidget title="Logística nacional — DAC">
+                          {(() => {
+                            const previewWeight = form.weight_kg !== '' ? parseFloat(String(form.weight_kg)) : null;
+                            const dL = parseFloat(String(form.dimensions_length || 0));
+                            const dW = parseFloat(String(form.dimensions_width || 0));
+                            const dH = parseFloat(String(form.dimensions_height || 0));
+                            const previewDims = dL > 0 && dW > 0 && dH > 0 ? { length: dL, width: dW, height: dH } : null;
+                            const previewRes = resolveProductDacClassification({
+                              weight_kg: Number.isFinite(previewWeight as number) ? previewWeight : null,
+                              dimensions: previewDims,
+                              dac_package_type: form.dac_package_type !== '' ? Number(form.dac_package_type) : null,
+                            });
+                            const sourceText =
+                              previewRes.source === 'manual' ? 'Asignada manualmente' :
+                              previewRes.source === 'auto' ? 'Calculada automáticamente' :
+                              previewRes.source === 'category' ? 'Heredada de categoría' : 'Heredada de configuración global';
+                            return (
+                              <div className="space-y-3">
+                                <div>
+                                  <label className="text-[10px] font-black text-gray-500 uppercase tracking-widest block mb-1">
+                                    Clasificación DAC
+                                  </label>
+                                  <select
+                                    value={form.dac_package_type}
+                                    onChange={e => setForm({ ...form, dac_package_type: e.target.value })}
+                                    className="w-full border-gray-200 border rounded p-2 text-xs font-bold bg-white outline-none focus:border-orange-500"
+                                  >
+                                    <option value="">Heredar configuración general — Paquete Tipo 1</option>
+                                    {DAC_PACKAGE_CLASSIFICATIONS.map(c => (
+                                      <option key={c.id} value={String(c.id)}>{c.shortLabel}</option>
+                                    ))}
+                                  </select>
+                                </div>
+
+                                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] space-y-1">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-gray-500 font-semibold">Clasificación efectiva:</span>
+                                    <span className="font-black text-slate-900">{previewRes.spec.name}</span>
+                                  </div>
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-gray-500 font-semibold">Procedencia:</span>
+                                    <span className="font-bold text-slate-700">{sourceText}</span>
+                                  </div>
+                                </div>
+
+                                {previewRes.hasInconsistency && (
+                                  <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-[11px] text-red-800 flex items-start gap-2">
+                                    <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                                    <span>{previewRes.inconsistencyReason}</span>
+                                  </div>
+                                )}
+
+                                <div>
+                                  <label className="text-[10px] font-black text-gray-500 uppercase tracking-widest block mb-1">
+                                    Peso logístico real (kg, opcional)
+                                  </label>
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0.01"
+                                    placeholder="Opcional (hereda Paquete 1 si está vacío)"
+                                    value={form.weight_kg}
+                                    onChange={e => setForm({ ...form, weight_kg: e.target.value })}
+                                    className="w-full border-gray-200 border rounded p-2 text-xs font-bold bg-white outline-none focus:border-blue-500"
+                                  />
+                                  <p className="text-[10px] text-gray-500 leading-relaxed mt-1">
+                                    Opcional para cotizar DAC cuando aplica una clasificación. Si se ingresa peso o dimensiones reales, se usan para validar o escalar la clasificación automáticamente.
+                                  </p>
+                                </div>
+                              </div>
+                            );
+                          })()}
                        </SidebarWidget>
 
                        {/* WIDGET: VENDEDOR / PROPIEDAD */}

@@ -13,6 +13,9 @@ import {
   resolveAuthoritativeItems,
   computePackagesFromItems,
 } from "../_shared/dac-package-engine.ts";
+import {
+  resolveCommercialConfigFromSettings,
+} from "../_shared/dac-classifications.ts";
 
 serve(async (req) => {
   const optionsResponse = handleOptions(req);
@@ -75,6 +78,29 @@ serve(async (req) => {
 
     const platformSettings = provider.settings || {};
     const allowByoc = platformSettings.allow_byoc === true;
+    const commercialConfig = resolveCommercialConfigFromSettings(platformSettings);
+
+    if (mode === "home" && !commercialConfig.homeDeliveryEnabled) {
+      return new Response(JSON.stringify({
+        success: false,
+        error: "DAC a domicilio no está habilitado actualmente.",
+        technical_error: "home_delivery_enabled is false in platform settings"
+      }), {
+        status: 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" }
+      });
+    }
+
+    if (mode === "agency" && !commercialConfig.agencyPickupEnabled) {
+      return new Response(JSON.stringify({
+        success: false,
+        error: "Retiro en agencia DAC no está habilitado actualmente.",
+        technical_error: "agency_pickup_enabled is false in platform settings"
+      }), {
+        status: 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" }
+      });
+    }
 
     // Resolve credentials (BYOC only when explicitly enabled in platform policy, else platform general account)
     let dacCreds: { username: string; password_encrypted: string; api_url: string; settings: any } | null = null;
@@ -253,7 +279,7 @@ serve(async (req) => {
 
     console.log("[DAC Get Cost] Resolved destination office:", selectedOffice);
 
-    // 2.5 Calculate real package weights & counts (authoritative DB resolution when items are provided)
+    // 2.5 Calculate real package weights, classifications & counts (authoritative DB resolution when items are provided)
     const fallbackWeightKg =
       settings.fallback_weight_kg !== undefined && Number(settings.fallback_weight_kg) > 0
         ? Number(settings.fallback_weight_kg)
@@ -262,6 +288,10 @@ serve(async (req) => {
       settings.max_package_weight_kg !== undefined && Number(settings.max_package_weight_kg) > 0
         ? Number(settings.max_package_weight_kg)
         : 25;
+    const paquete1QuoteWeightKg =
+      settings.paquete_1_quote_weight_kg !== undefined && Number(settings.paquete_1_quote_weight_kg) > 0
+        ? Number(settings.paquete_1_quote_weight_kg)
+        : 1;
 
     let pkgCalc;
     if (rawItems.length > 0) {
@@ -269,19 +299,27 @@ serve(async (req) => {
       pkgCalc = computePackagesFromItems(authoritativeItems, {
         fallbackWeightKg,
         maxPackageWeightKg,
+        defaultPackageType: commercialConfig.defaultPackageType,
+        defaultClassificationEnabled: commercialConfig.defaultClassificationEnabled,
+        autoClassificationEnabled: commercialConfig.autoClassificationEnabled,
+        conservativeMaxUnitsPerDefaultPackage: commercialConfig.conservativeMaxUnitsPerDefaultPackage,
+        paquete1QuoteWeightKg,
       });
     } else {
       pkgCalc = computePackagesFromItems([], {
-        explicitWeightKg: explicitWeightKg !== null ? Number(explicitWeightKg) : (fallbackWeightKg ?? 1),
+        explicitWeightKg: explicitWeightKg !== null ? Number(explicitWeightKg) : (fallbackWeightKg ?? paquete1QuoteWeightKg),
         explicitPackageCount: explicitPackageCount !== null ? Number(explicitPackageCount) : 1,
         maxPackageWeightKg,
+        defaultPackageType: commercialConfig.defaultPackageType,
+        defaultClassificationEnabled: commercialConfig.defaultClassificationEnabled,
+        autoClassificationEnabled: commercialConfig.autoClassificationEnabled,
       });
     }
 
     if (!pkgCalc.ok) {
       return new Response(JSON.stringify({
         success: false,
-        error: pkgCalc.errorMessage || "No pudimos determinar el peso de los productos para cotizar DAC.",
+        error: pkgCalc.errorMessage || "No pudimos determinar la clasificación logística de los productos para cotizar DAC.",
         error_code: pkgCalc.errorCode,
         missing_items: pkgCalc.missingItems,
         account_mode,
@@ -290,6 +328,12 @@ serve(async (req) => {
         status: 200,
         headers: { ...corsHeaders, "Content-Type": "application/json" }
       });
+    }
+
+    // Log inconsistencies or escalations only (Paquete Tipo 1 fallback is an authorized policy, not an alert)
+    const inconsistentItems = pkgCalc.itemResolutions.filter((r) => r.hasInconsistency || r.escalationReason);
+    if (inconsistentItems.length > 0) {
+      console.warn("[DAC Classification Audit] Inconsistencies/escalations detected:", inconsistentItems);
     }
 
     // Fail-closed Staging-only simulation (never active in production)
@@ -319,6 +363,11 @@ serve(async (req) => {
         total_weight_kg: pkgCalc.totalWeightKg,
         paquetes_ampara: pkgCalc.paquetesAmpara,
         detalle_paquetes: pkgCalc.packages,
+        effective_package_type: pkgCalc.effectivePackageType,
+        classification_source: pkgCalc.classificationSource,
+        is_estimated_quote: pkgCalc.isEstimatedQuote,
+        used_default_fallback: pkgCalc.usedDefaultFallback,
+        item_resolutions: pkgCalc.itemResolutions,
       }), {
         status: 200,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -454,6 +503,11 @@ serve(async (req) => {
       paquetes_ampara: pkgCalc.paquetesAmpara,
       detalle_paquetes: pkgCalc.packages,
       used_fallback_weight: pkgCalc.usedFallbackWeight,
+      effective_package_type: pkgCalc.effectivePackageType,
+      classification_source: pkgCalc.classificationSource,
+      is_estimated_quote: pkgCalc.isEstimatedQuote,
+      used_default_fallback: pkgCalc.usedDefaultFallback,
+      item_resolutions: pkgCalc.itemResolutions,
       raw_response: {
         costo: cost,
         oficina: selectedOffice.office_name,
@@ -465,6 +519,10 @@ serve(async (req) => {
         total_weight_kg: pkgCalc.totalWeightKg,
         paquetes_ampara: pkgCalc.paquetesAmpara,
         detalle_paquetes: pkgCalc.packages,
+        effective_package_type: pkgCalc.effectivePackageType,
+        classification_source: pkgCalc.classificationSource,
+        is_estimated_quote: pkgCalc.isEstimatedQuote,
+        used_default_fallback: pkgCalc.usedDefaultFallback,
         tiempo_estimado: "24-48 hs hábiles"
       }
     }), {

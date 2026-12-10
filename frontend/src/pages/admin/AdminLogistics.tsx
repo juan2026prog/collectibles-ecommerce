@@ -9,6 +9,12 @@ import { supabase } from '../../lib/supabase';
 import { updateCachedSettings } from '../../hooks/useSiteSettings';
 import ShipmentLabelModal from '../../components/ShipmentLabelModal';
 import AdminCollectiblesPickupPanel from '../../components/admin/AdminCollectiblesPickupPanel';
+import {
+  DAC_PACKAGE_CLASSIFICATIONS,
+  DacPackageTypeId,
+  DacTariffEntry,
+  resolveCommercialConfigFromSettings,
+} from '../../lib/dacClassifications';
 
 const INITIAL_ZONES = {
   near: { price: 169, label: 'Zonas cercanas', id: 'near', subzones: ['Zona 5', 'Zona 6', 'Zona 7'], barrios: [
@@ -392,12 +398,22 @@ Intentos Cola: ${qItem?.attempts || 0}
   const [dacKTipoGuia, setDacKTipoGuia] = useState(4);
   const [dacKTipoEnvio, setDacKTipoEnvio] = useState(1);
   const [dacKClienteDestinatario, setDacKClienteDestinatario] = useState(5);
-  const [dacEntregaDomicilio, setDacEntregaDomicilio] = useState(1);
-  const [dacEntregaAgencia, setDacEntregaAgencia] = useState(2);
+  const [dacEntregaDomicilio, setDacEntregaDomicilio] = useState(2);
+  const [dacEntregaAgencia, setDacEntregaAgencia] = useState(1);
   const [dacEsRecoleccion, setDacEsRecoleccion] = useState(1);
   const [dacUsaBolsa, setDacUsaBolsa] = useState(0);
   const [dacKOficinaOrigen, setDacKOficinaOrigen] = useState("800");
   const [dacKOficinaDestinoDefault, setDacKOficinaDestinoDefault] = useState<number>(601);
+  const [dacExistingSettings, setDacExistingSettings] = useState<Record<string, any>>({});
+  const [dacDefaultPackageType, setDacDefaultPackageType] = useState<DacPackageTypeId>(1);
+  const [dacDefaultClassificationEnabled, setDacDefaultClassificationEnabled] = useState(true);
+  const [dacAutoClassificationEnabled, setDacAutoClassificationEnabled] = useState(true);
+  const [dacHomeDeliveryEnabled, setDacHomeDeliveryEnabled] = useState(true);
+  const [dacAgencyPickupEnabled, setDacAgencyPickupEnabled] = useState(true);
+  const [dacMaxUnitsDefaultPkg, setDacMaxUnitsDefaultPkg] = useState(3);
+  const [dacTariffTable, setDacTariffTable] = useState<Record<number, DacTariffEntry>>({});
+  const [dacTariffUpdatedAt, setDacTariffUpdatedAt] = useState<string | null>(null);
+  const [isRefreshingTariff, setIsRefreshingTariff] = useState(false);
 
   // UES Config States
   const [uesEnabled, setUesEnabled] = useState(false);
@@ -495,31 +511,58 @@ Intentos Cola: ${qItem?.attempts || 0}
         }));
       }
 
-      // Load DAC settings
+      // Load DAC settings (authoritative shipping_providers_admin first, fallback delivery_providers_admin)
       try {
-        const { data: dacProv } = await supabase
-          .from('delivery_providers_admin')
-          .select('id, provider_key, provider_name, is_active, environment, api_url, username, settings')
-          .eq('provider_key', 'dac')
+        const { data: spDac } = await supabase
+          .from('shipping_providers_admin')
+          .select('id, code, name, is_active, environment, api_url, username, settings')
+          .eq('code', 'dac')
           .maybeSingle();
 
+        const { data: dpDac } = !spDac
+          ? await supabase
+              .from('delivery_providers_admin')
+              .select('id, provider_key, provider_name, is_active, environment, api_url, username, settings')
+              .eq('provider_key', 'dac')
+              .maybeSingle()
+          : { data: null };
+
+        const dacProv = spDac || dpDac;
         if (dacProv) {
           setDacEnabled(dacProv.is_active);
           setDacUsername(dacProv.username || '');
           setDacPassword('');
           setDacEnv(dacProv.environment || 'uat');
           setDacApiUrl(dacProv.api_url || 'https://altis-ws.grupoagencia.com:444/GAgencia/GAgencia.asmx');
-          
+
           const s = dacProv.settings || {};
+          setDacExistingSettings(s);
           setDacKTipoGuia(s.k_tipo_guia !== undefined ? Number(s.k_tipo_guia) : 4);
           setDacKTipoEnvio(s.k_tipo_envio !== undefined ? Number(s.k_tipo_envio) : 1);
           setDacKClienteDestinatario(s.k_cliente_destinatario !== undefined ? Number(s.k_cliente_destinatario) : 5);
-          setDacEntregaDomicilio(s.entrega_domicilio !== undefined ? Number(s.entrega_domicilio) : (s.entrega !== undefined ? Number(s.entrega) : 1));
-          setDacEntregaAgencia(s.entrega_agencia !== undefined ? Number(s.entrega_agencia) : 2);
+          // Official DAC codes: 1 = Agencia, 2 = Domicilio
+          const isLegacyInverted = Number(s.entrega_domicilio) === 1 && Number(s.entrega_agencia) === 2;
+          setDacEntregaDomicilio(isLegacyInverted ? 2 : (s.entrega_domicilio !== undefined ? Number(s.entrega_domicilio) : 2));
+          setDacEntregaAgencia(isLegacyInverted ? 1 : (s.entrega_agencia !== undefined ? Number(s.entrega_agencia) : 1));
           setDacEsRecoleccion(s.es_recoleccion !== undefined ? Number(s.es_recoleccion) : 1);
           setDacUsaBolsa(s.usa_bolsa !== undefined ? Number(s.usa_bolsa) : 0);
           setDacKOficinaOrigen(s.k_oficina_origen !== undefined ? String(s.k_oficina_origen) : "800");
           setDacKOficinaDestinoDefault(s.k_oficina_destino_default !== undefined ? Number(s.k_oficina_destino_default) : 601);
+
+          const commercial = resolveCommercialConfigFromSettings(s);
+          setDacDefaultPackageType(commercial.defaultPackageType);
+          setDacDefaultClassificationEnabled(commercial.defaultClassificationEnabled);
+          setDacAutoClassificationEnabled(commercial.autoClassificationEnabled);
+          setDacHomeDeliveryEnabled(commercial.homeDeliveryEnabled);
+          setDacAgencyPickupEnabled(commercial.agencyPickupEnabled);
+          setDacMaxUnitsDefaultPkg(commercial.conservativeMaxUnitsPerDefaultPackage);
+
+          if (s.tariff_table && typeof s.tariff_table === 'object') {
+            setDacTariffTable(s.tariff_table);
+          }
+          if (s.tariff_updated_at) {
+            setDacTariffUpdatedAt(String(s.tariff_updated_at));
+          }
         }
       } catch (err) {
         console.error("Error loading DAC provider config:", err);
@@ -853,34 +896,56 @@ Intentos Cola: ${qItem?.attempts || 0}
       }
       updateCachedSettings(settingsMap);
 
+      const mergedDacSettings = {
+        ...dacExistingSettings,
+        k_tipo_guia: dacKTipoGuia,
+        k_tipo_envio: dacKTipoEnvio,
+        k_cliente_destinatario: dacKClienteDestinatario,
+        entrega_domicilio: dacEntregaDomicilio,
+        entrega_agencia: dacEntregaAgencia,
+        es_recoleccion: dacEsRecoleccion,
+        usa_bolsa: dacUsaBolsa,
+        k_oficina_origen: dacKOficinaOrigen,
+        k_oficina_destino_default: dacKOficinaDestinoDefault,
+        solicitud_predeterminada: 'mostrador',
+        tipo_envio_predeterminado: 'paquete',
+        default_package_type: dacDefaultPackageType,
+        default_classification_enabled: dacDefaultClassificationEnabled,
+        auto_classification_enabled: dacAutoClassificationEnabled,
+        home_delivery_enabled: dacHomeDeliveryEnabled,
+        agency_pickup_enabled: dacAgencyPickupEnabled,
+        conservative_max_units_per_default_package: dacMaxUnitsDefaultPkg,
+        tariff_table: dacTariffTable,
+        tariff_updated_at: dacTariffUpdatedAt,
+      };
+
       const dacUpdateData: any = {
         is_active: dacEnabled,
+        status: dacEnabled ? 'active' : 'inactive',
         username: dacUsername,
         environment: dacEnv,
         api_url: dacApiUrl,
-        settings: {
-          k_tipo_guia: dacKTipoGuia,
-          k_tipo_envio: dacKTipoEnvio,
-          k_cliente_destinatario: dacKClienteDestinatario,
-          entrega_domicilio: dacEntregaDomicilio,
-          entrega_agencia: dacEntregaAgencia,
-          es_recoleccion: dacEsRecoleccion,
-          usa_bolsa: dacUsaBolsa,
-          k_oficina_origen: dacKOficinaOrigen,
-          k_oficina_destino_default: dacKOficinaDestinoDefault
-        },
+        settings: mergedDacSettings,
         updated_at: new Date().toISOString()
       };
       if (dacPassword) {
         dacUpdateData.password_encrypted = dacPassword;
       }
 
-      const { error: dacErr } = await supabase
-        .from('delivery_providers')
+      const { error: spDacErr } = await supabase
+        .from('shipping_providers')
         .update(dacUpdateData)
-        .eq('provider_key', 'dac');
+        .eq('code', 'dac');
 
-      if (dacErr) throw dacErr;
+      if (spDacErr) throw spDacErr;
+
+      // Keep legacy delivery_providers in sync
+      const legacyDacUpdate = { ...dacUpdateData };
+      delete legacyDacUpdate.status;
+      await supabase
+        .from('delivery_providers')
+        .update(legacyDacUpdate)
+        .eq('provider_key', 'dac');
 
       // Save UES Settings
       const uesUpdateData: any = {
@@ -2065,6 +2130,177 @@ Intentos Cola: ${qItem?.attempts || 0}
                     onChange={e => setDacKOficinaDestinoDefault(Number(e.target.value))} 
                     placeholder="Ej. 601"
                   />
+                </div>
+              </div>
+            </div>
+
+            {/* Configuración comercial y clasificaciones DAC */}
+            <div className="border-t border-orange-100 pt-6 mt-6 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h4 className="text-xs font-black text-orange-950 uppercase tracking-wider">Configuración General y Clasificación Predeterminada DAC</h4>
+                  <p className="text-[11px] text-gray-500 mt-0.5">
+                    Política comercial: Solicitud <strong>Mostrador</strong> · Tipo de envío <strong>Paquete</strong> · Clasificación predeterminada <strong>Paquete {dacDefaultPackageType}</strong>.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 text-[11px] font-bold">
+                  <span className="px-2.5 py-1 rounded-md bg-orange-100 text-orange-900">Solicitud: Mostrador</span>
+                  <span className="px-2.5 py-1 rounded-md bg-orange-100 text-orange-900">Envío: Paquete</span>
+                </div>
+              </div>
+
+              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4 bg-white p-4 rounded-xl border border-orange-100">
+                <div>
+                  <label className="block text-[10px] font-black text-orange-900 uppercase tracking-widest mb-1.5">Clasificación Predeterminada Global</label>
+                  <select
+                    className="form-input w-full text-xs border-orange-200 font-semibold"
+                    value={dacDefaultPackageType}
+                    onChange={e => setDacDefaultPackageType(Number(e.target.value) as DacPackageTypeId)}
+                  >
+                    {DAC_PACKAGE_CLASSIFICATIONS.map(c => (
+                      <option key={c.id} value={c.id}>{c.shortLabel}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-black text-orange-900 uppercase tracking-widest mb-1.5">Máx. unidades por Paquete 1 (sin peso)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    className="form-input w-full font-mono text-xs border-orange-200"
+                    value={dacMaxUnitsDefaultPkg}
+                    onChange={e => setDacMaxUnitsDefaultPkg(Math.max(1, Number(e.target.value) || 1))}
+                  />
+                  <span className="text-[9px] text-gray-500 mt-0.5 block">Regla conservadora de consolidación para productos sin peso</span>
+                </div>
+
+                <div className="flex flex-col justify-center gap-2 text-xs">
+                  <label className="flex items-center gap-2 cursor-pointer font-semibold text-gray-800">
+                    <input type="checkbox" checked={dacDefaultClassificationEnabled} onChange={e => setDacDefaultClassificationEnabled(e.target.checked)} className="rounded border-orange-300 text-orange-600" />
+                    Activar clasificación predeterminada (Tipo {dacDefaultPackageType})
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer font-semibold text-gray-800">
+                    <input type="checkbox" checked={dacAutoClassificationEnabled} onChange={e => setDacAutoClassificationEnabled(e.target.checked)} className="rounded border-orange-300 text-orange-600" />
+                    Activar clasificación automática por peso/medidas
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer font-semibold text-gray-800">
+                    <input type="checkbox" checked={dacHomeDeliveryEnabled} onChange={e => setDacHomeDeliveryEnabled(e.target.checked)} className="rounded border-orange-300 text-orange-600" />
+                    DAC a domicilio habilitado
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer font-semibold text-gray-800">
+                    <input type="checkbox" checked={dacAgencyPickupEnabled} onChange={e => setDacAgencyPickupEnabled(e.target.checked)} className="rounded border-orange-300 text-orange-600" />
+                    DAC a agencia habilitado
+                  </label>
+                </div>
+              </div>
+
+              {/* Clasificaciones oficiales y tarifario */}
+              <div className="bg-white rounded-xl border border-orange-100 overflow-hidden">
+                <div className="px-4 py-3 bg-orange-50/70 border-b border-orange-100 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h5 className="text-xs font-black text-orange-950 uppercase tracking-wider">Clasificaciones Oficiales DAC y Tarifario</h5>
+                    <p className="text-[10px] text-gray-500">
+                      Fuente oficial: dac.com.uy/tarifas · Última actualización:{' '}
+                      {dacTariffUpdatedAt ? new Date(dacTariffUpdatedAt).toLocaleString('es-UY') : 'Sin sincronizar'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isRefreshingTariff}
+                    onClick={async () => {
+                      setIsRefreshingTariff(true);
+                      try {
+                        const nextTable: Record<number, DacTariffEntry> = {};
+                        const officeCode = Number(dacKOficinaDestinoDefault) || 601;
+                        const nowIso = new Date().toISOString();
+                        for (const c of DAC_PACKAGE_CLASSIFICATIONS) {
+                          const [agRes, homeRes] = await Promise.all([
+                            supabase.functions.invoke('dac-get-cost', {
+                              body: { mode: 'agency', k_oficina_destino: officeCode, weight_kg: c.maxWeightKg, package_quantity: 1 }
+                            }),
+                            supabase.functions.invoke('dac-get-cost', {
+                              body: { mode: 'home', k_oficina_destino: officeCode, address: 'Tarifario Oficial', weight_kg: c.maxWeightKg, package_quantity: 1 }
+                            }),
+                          ]);
+                          const agCost = agRes.data?.success && typeof agRes.data.cost === 'number' ? Number(agRes.data.cost) : null;
+                          const hmCost = homeRes.data?.success && typeof homeRes.data.cost === 'number' ? Number(homeRes.data.cost) : null;
+                          nextTable[c.id] = {
+                            packageType: c.id,
+                            agencyPriceUyu: agCost,
+                            homePriceUyu: hmCost,
+                            available: agCost !== null || hmCost !== null,
+                            updatedAt: nowIso,
+                          };
+                        }
+                        setDacTariffTable(nextTable);
+                        setDacTariffUpdatedAt(nowIso);
+                        toast.success('Tarifario DAC actualizado desde wsObtieneCosto_Nuevo');
+                      } catch (err: any) {
+                        toast.error(`Error consultando tarifario DAC: ${err?.message || 'Error'}`);
+                      } finally {
+                        setIsRefreshingTariff(false);
+                      }
+                    }}
+                    className="btn-secondary py-1.5 px-3 text-[11px] font-bold border-orange-200 text-orange-950 gap-1.5"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingTariff ? 'animate-spin' : ''}`} />
+                    {isRefreshingTariff ? 'Consultando DAC...' : `Actualizar tarifas (Oficina ${dacKOficinaDestinoDefault || 601})`}
+                  </button>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-gray-50 text-[10px] font-black uppercase text-gray-500 border-b border-gray-100">
+                      <tr>
+                        <th className="px-3 py-2">Clasificación</th>
+                        <th className="px-3 py-2">Peso Máx.</th>
+                        <th className="px-3 py-2">Dimensiones Máx.</th>
+                        <th className="px-3 py-2">Tarifa Agencia</th>
+                        <th className="px-3 py-2">Tarifa Domicilio</th>
+                        <th className="px-3 py-2">Estado</th>
+                        <th className="px-3 py-2">Actualización</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {DAC_PACKAGE_CLASSIFICATIONS.map((c) => {
+                        const row = dacTariffTable[c.id];
+                        const isDefault = c.id === dacDefaultPackageType;
+                        return (
+                          <tr key={c.id} className={isDefault ? 'bg-orange-50/40' : ''}>
+                            <td className="px-3 py-2 font-bold text-gray-900">
+                              {c.name}
+                              {isDefault && <span className="ml-1.5 px-1.5 py-0.5 text-[9px] rounded bg-orange-600 text-white">PREDETERMINADO</span>}
+                            </td>
+                            <td className="px-3 py-2 font-mono">{c.maxWeightKg} kg</td>
+                            <td className="px-3 py-2 font-mono text-gray-600">
+                              {c.dimensionsSpecified ? `${c.maxLengthCm} × ${c.maxWidthCm} × ${c.maxHeightCm} cm` : 'No especificado'}
+                            </td>
+                            <td className="px-3 py-2 font-mono font-semibold">
+                              {row?.agencyPriceUyu !== null && row?.agencyPriceUyu !== undefined ? `$${row.agencyPriceUyu} UYU` : '—'}
+                            </td>
+                            <td className="px-3 py-2 font-mono font-semibold">
+                              {row?.homePriceUyu !== null && row?.homePriceUyu !== undefined ? `$${row.homePriceUyu} UYU` : '—'}
+                            </td>
+                            <td className="px-3 py-2">
+                              {row ? (
+                                row.available ? (
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-green-100 text-green-800">Disponible</span>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">No disponible</span>
+                                )
+                              ) : (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-gray-100 text-gray-600">Habilitado</span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2 text-[10px] text-gray-500">
+                              {row?.updatedAt ? new Date(row.updatedAt).toLocaleDateString('es-UY') : '—'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             </div>

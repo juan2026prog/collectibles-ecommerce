@@ -76,6 +76,32 @@ export function isValidShippingCost(cost: unknown): cost is number {
 }
 
 /**
+ * Ensures technical/internal catalog logistics errors (e.g. missing weights or internal classifications)
+ * are never exposed to buyers in public checkout, returning a commercial-friendly message instead.
+ */
+export function sanitizeDacCheckoutError(rawMessage: unknown): string {
+  const msg = typeof rawMessage === 'string' ? rawMessage.trim() : '';
+  if (!msg) {
+    return 'No pudimos cotizar el envío DAC en este momento. Elegí otro método o consultanos por WhatsApp.';
+  }
+  const lower = msg.toLowerCase();
+  if (
+    lower.includes('peso logístico') ||
+    lower.includes('missing_product_weight') ||
+    lower.includes('clasificación') ||
+    lower.includes('límite') ||
+    lower.includes('out_of_limits') ||
+    lower.includes('technical_error') ||
+    lower.includes('soap') ||
+    lower.includes('sesion') ||
+    lower.includes('sesión')
+  ) {
+    return 'No pudimos cotizar el envío DAC para los productos seleccionados en este momento. Elegí otro método de envío o consultanos por WhatsApp.';
+  }
+  return msg;
+}
+
+/**
  * Checks whether the buyer's address has enough detail to evaluate home-delivery
  * carrier coverage and tariffs dynamically (department, city/barrio, and street).
  */

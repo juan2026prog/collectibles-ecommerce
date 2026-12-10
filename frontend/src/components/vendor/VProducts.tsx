@@ -2,6 +2,10 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import { supabase } from '../../lib/supabase';
 import { Plus, Pencil, Trash2, Search, Eye, X, Upload, Download, Save, AlertCircle, AlertTriangle, Check, Loader2, ImageIcon, ChevronUp, ChevronDown, Trash, Copy } from 'lucide-react';
 import { classifyProductLogisticsHealth } from '../../lib/logisticsHealth';
+import {
+  DAC_PACKAGE_CLASSIFICATIONS,
+  resolveProductDacClassification,
+} from '../../lib/dacClassifications';
 import { MediaPickerModal } from '../../components/MediaPickerModal';
 import ImportModal from '../../components/admin/ImportModal';
 import ExportModal from '../../components/admin/ExportModal';
@@ -154,6 +158,7 @@ export default function VProducts() {
     condition: '',
     condition_notes: '',
     weight_kg: '',
+    dac_package_type: '',
     image_url: '', video_url: '',
     card_details: {
       sport: '', player_character: '', team: '', set_collection: '', year_season: '',
@@ -357,6 +362,7 @@ export default function VProducts() {
       condition: '',
       condition_notes: '',
       weight_kg: '',
+      dac_package_type: '',
       image_url: '', video_url: '',
       card_details: {
         sport: '', player_character: '', team: '', set_collection: '', year_season: '',
@@ -381,11 +387,12 @@ export default function VProducts() {
 
     const { data: prodWeightRow } = await supabase
       .from('products')
-      .select('weight_kg')
+      .select('weight_kg, metadata')
       .eq('id', product.id)
       .eq('vendor_id', user?.id)
       .maybeSingle();
     const resolvedWeight = prodWeightRow?.weight_kg ?? (product as any).weight_kg;
+    const resolvedDacPkgType = (product as any).dac_package_type ?? prodWeightRow?.metadata?.dac_package_type ?? (product as any).metadata?.dac_package_type ?? '';
 
     setForm({
       title: product.title, 
@@ -407,6 +414,7 @@ export default function VProducts() {
       condition: (product as any).condition || '',
       condition_notes: (product as any).condition_notes || '',
       weight_kg: resolvedWeight !== null && resolvedWeight !== undefined ? String(resolvedWeight) : '',
+      dac_package_type: resolvedDacPkgType !== '' && resolvedDacPkgType !== null ? String(resolvedDacPkgType) : '',
       image_url: product.images?.[0]?.url || '', 
       video_url: '',
       card_details: {
@@ -532,15 +540,23 @@ export default function VProducts() {
       const selectedBrandId = form.brands[0] || null;
 
       const currentMetadata = (editing as any)?.metadata || {};
-      const updatedMetadata = {
+      const parsedDacType = form.dac_package_type !== '' && form.dac_package_type !== null && form.dac_package_type !== undefined
+        ? Number(form.dac_package_type)
+        : null;
+      const updatedMetadata: Record<string, any> = {
         ...currentMetadata,
         ...(vendorStoreType === 'tcg' ? { card_details: form.card_details } : {})
       };
+      if (parsedDacType !== null && Number.isInteger(parsedDacType) && parsedDacType >= 1 && parsedDacType <= 9) {
+        updatedMetadata.dac_package_type = parsedDacType;
+      } else {
+        delete updatedMetadata.dac_package_type;
+      }
 
       const basePriceParsed = form.base_price !== '' && form.base_price !== null && form.base_price !== undefined ? parseFloat(String(form.base_price)) : null;
       const weightParsed = form.weight_kg !== '' && form.weight_kg !== null && form.weight_kg !== undefined ? parseFloat(String(form.weight_kg)) : null;
 
-      const payload = {
+      const payload: any = {
         title: form.title.trim(),
         slug,
         description: form.description || null,
@@ -558,6 +574,7 @@ export default function VProducts() {
         condition: normalizedCondition,
         condition_notes: form.condition_notes ? form.condition_notes.trim() : null,
         weight_kg: weightParsed !== null && Number.isFinite(weightParsed) ? weightParsed : null,
+        dac_package_type: parsedDacType,
         metadata: updatedMetadata
       };
 
@@ -1835,23 +1852,68 @@ export default function VProducts() {
                              </div>
                           </div>
 
-                          <div className="bg-amber-50/50 border border-amber-200/80 rounded-lg p-3.5 space-y-1.5">
-                             <label className="text-[10px] font-black text-amber-900 uppercase tracking-widest block">
-                               Peso logístico del paquete preparado (kg)
-                             </label>
-                             <input
-                               type="number"
-                               step="0.01"
-                               min="0.01"
-                               placeholder="Ej: 0.45"
-                               className="w-full p-2.5 border border-amber-300 rounded-lg text-sm bg-white outline-none focus:border-blue-500 font-bold"
-                               value={form.weight_kg}
-                               onChange={e => setForm({ ...form, weight_kg: e.target.value })}
-                             />
-                             <p className="text-[11px] text-amber-800">
-                               Ingresá el peso real del paquete listo para envío (caja/sobre + embalaje), distinto al peso neto del producto. Es obligatorio para cotizar envíos DAC.
-                             </p>
-                          </div>
+                          {/* Logística nacional — DAC */}
+                          {(() => {
+                            const previewWeight = form.weight_kg !== '' ? parseFloat(String(form.weight_kg)) : null;
+                            const previewRes = resolveProductDacClassification({
+                              weight_kg: Number.isFinite(previewWeight as number) ? previewWeight : null,
+                              dac_package_type: form.dac_package_type !== '' ? Number(form.dac_package_type) : null,
+                            });
+                            const sourceText =
+                              previewRes.source === 'manual' ? 'Asignada manualmente' :
+                              previewRes.source === 'auto' ? 'Calculada automáticamente' :
+                              previewRes.source === 'category' ? 'Heredada de categoría' : 'Heredada de configuración global';
+                            return (
+                              <div className="bg-orange-50/40 border border-orange-200/80 rounded-lg p-3.5 space-y-3">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[11px] font-black text-orange-950 uppercase tracking-widest">
+                                    Logística nacional — DAC
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded bg-white border border-orange-200 text-[10px] font-bold text-orange-900">
+                                    {previewRes.spec.name} ({sourceText})
+                                  </span>
+                                </div>
+                                <div>
+                                  <label className="text-[10px] font-black text-orange-900 uppercase tracking-widest block mb-1">
+                                    Clasificación DAC
+                                  </label>
+                                  <select
+                                    className="w-full p-2.5 border border-orange-200 rounded-lg text-xs bg-white outline-none focus:border-orange-500 font-bold"
+                                    value={form.dac_package_type}
+                                    onChange={e => setForm({ ...form, dac_package_type: e.target.value })}
+                                  >
+                                    <option value="">Heredar configuración general — Paquete Tipo 1</option>
+                                    {DAC_PACKAGE_CLASSIFICATIONS.map(c => (
+                                      <option key={c.id} value={String(c.id)}>{c.shortLabel}</option>
+                                    ))}
+                                  </select>
+                                </div>
+                                {previewRes.hasInconsistency && (
+                                  <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-[11px] text-red-800 flex items-start gap-2">
+                                    <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                                    <span>{previewRes.inconsistencyReason}</span>
+                                  </div>
+                                )}
+                                <div>
+                                  <label className="text-[10px] font-black text-orange-900 uppercase tracking-widest block mb-1">
+                                    Peso logístico del paquete preparado (kg, opcional)
+                                  </label>
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0.01"
+                                    placeholder="Opcional (hereda Paquete 1 si está vacío)"
+                                    className="w-full p-2.5 border border-orange-200 rounded-lg text-sm bg-white outline-none focus:border-blue-500 font-bold"
+                                    value={form.weight_kg}
+                                    onChange={e => setForm({ ...form, weight_kg: e.target.value })}
+                                  />
+                                  <p className="text-[11px] text-orange-800 mt-1">
+                                    Opcional para cotizar DAC cuando aplica una clasificación. Si ingresás peso real, se valida automáticamente contra la clasificación elegida.
+                                  </p>
+                                </div>
+                              </div>
+                            );
+                          })()}
 
                          {/* 🃏 CARD DETAILS (TCG STORE & SPECIALIZED CATEGORIES) */}
                          {vendorStoreType === 'tcg' && (

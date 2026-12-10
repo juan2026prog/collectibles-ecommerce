@@ -1,6 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.7";
 import { getCorsHeaders, handleOptions } from "../_shared/cors.ts";
+import { extractMlLogisticsData } from "../_shared/dac-classifications.ts";
 import { verifyAuth } from "./auth-v113.ts";
 import { workerFetch } from "../_shared/workerGuard.ts";
 import { fetchWithWorkerReadBackoff } from "../_shared/workerReadBackoff.ts";
@@ -2311,6 +2312,11 @@ Deno.serve(async (req) => {
           }
         }
 
+        const mlLogistics = extractMlLogisticsData(rawItem.raw_payload);
+        if (mlLogistics.hasInconsistency && mlLogistics.inconsistencyReason) {
+          metadata.ml_logistics_inconsistency = mlLogistics.inconsistencyReason;
+        }
+
         const { data: newProd, error: prodErr } = await supabase
           .from('products')
           .insert({
@@ -2324,6 +2330,8 @@ Deno.serve(async (req) => {
             brand_id: resolvedBrandId,
             status: initialProductStatus, // set to pending_taxonomy_review if any taxonomy is pending
             is_active: initialIsActive,
+            ...(mlLogistics.weight_kg !== null ? { weight_kg: mlLogistics.weight_kg } : {}),
+            ...(mlLogistics.dimensions !== null ? { dimensions: mlLogistics.dimensions } : {}),
             metadata
           })
           .select()

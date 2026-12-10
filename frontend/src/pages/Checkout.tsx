@@ -27,7 +27,7 @@ import { classifyHost } from '../lib/marketEngine/domainMarketResolver';
 import { classifyCheckoutHandoff, readCheckoutHandoff, saveCheckoutHandoff, clearCheckoutHandoff, withCheckoutTimeout, type CheckoutHandoff, type CheckoutReturnDecision } from '../lib/checkout-navigation';
 import { clearRecoveredCheckout, checkoutFingerprint } from '../lib/checkout-recovery';
 import { normalizeUruguayAddress, isUruguayHomeAddressComplete } from '../lib/addressNormalization';
-import { buildShippingQuoteSignature, isAddressCompleteForDelivery, isValidShippingCost, resolveDefaultPackageMethod, resolveCollectiblesPickupPoint, type SuborderShippingSelection } from '../lib/checkoutShipping';
+import { buildShippingQuoteSignature, isAddressCompleteForDelivery, isValidShippingCost, sanitizeDacCheckoutError, resolveDefaultPackageMethod, resolveCollectiblesPickupPoint, type SuborderShippingSelection } from '../lib/checkoutShipping';
 import { fetchPublicShippingProviders, type ShippingProvidersLoadStatus } from '../lib/shippingProviders';
 import { computeFlexSchedule, computeFlexScheduleFromSettings } from '../lib/flexSchedule';
 
@@ -1736,7 +1736,13 @@ export default function Checkout() {
                 totalCost += validatedCost;
                 lastKOficina = data.raw_response?.k_oficina || data.finalKOficina || null;
               } else {
-                throw new Error(data?.error || "Error al calcular costo DAC.");
+                console.error('[Checkout DAC Quote] Backend rejected quote:', {
+                  storeKey,
+                  error: data?.error,
+                  technical_error: data?.technical_error,
+                  error_code: data?.error_code,
+                });
+                throw new Error(sanitizeDacCheckoutError(data?.error));
               }
             }
           } else {
@@ -1752,7 +1758,13 @@ export default function Checkout() {
 
       } catch (err: any) {
         if (!active || reqId !== quoteRequestIdRef.current) return;
-        const errorMessage = err.message || "Error calculando el costo de envío.";
+        const rawError = err?.message || "Error calculando el costo de envío.";
+        console.error('[Checkout Shipping Quote Error]', {
+          department: form.department,
+          city: resolvedCityForShipping,
+          rawError,
+        });
+        const errorMessage = sanitizeDacCheckoutError(rawError);
         setDacShippingError(errorMessage);
         setDacCalculationStatus('error');
         setDacShippingCost(null);

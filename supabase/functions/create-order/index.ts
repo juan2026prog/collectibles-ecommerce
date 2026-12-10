@@ -1512,6 +1512,7 @@ function sanitizePayloadForLogging(data: any) {
 
       let shippingProvider = "DAC";
       let groupShippingCost = 0;
+      let dacClassificationSnapshot: Record<string, any> | null = null;
 
       const vendorFreeShippingActive = shippingSettings?.free_shipping?.active === true;
       const vendorMinAmount = Number(shippingSettings?.free_shipping?.min_amount || 0);
@@ -1581,6 +1582,18 @@ function sanitizePayloadForLogging(data: any) {
             throw new Error(dacCostResult?.error || `No pudimos cotizar el traslado DAC a Collectibles para ${vendorName}.`);
           }
           groupShippingCost = dacCostResult.cost;
+          dacClassificationSnapshot = {
+            effective_package_type: dacCostResult.effective_package_type ?? 1,
+            classification_source: dacCostResult.classification_source ?? 'global_default',
+            paquetes_ampara: dacCostResult.paquetes_ampara ?? 1,
+            detalle_paquetes: dacCostResult.detalle_paquetes ?? [],
+            total_weight_kg: dacCostResult.total_weight_kg ?? 1,
+            is_estimated_quote: Boolean(dacCostResult.is_estimated_quote),
+            used_default_fallback: Boolean(dacCostResult.used_default_fallback),
+            item_resolutions: dacCostResult.item_resolutions ?? [],
+            quoted_cost_uyu: dacCostResult.cost,
+            mode: 'home',
+          };
         }
       } else if (
         selectedMethod === "soydelivery" ||
@@ -1640,6 +1653,30 @@ function sanitizePayloadForLogging(data: any) {
             }
             
             groupShippingCost = dacCostResult.cost;
+            dacClassificationSnapshot = {
+              effective_package_type: dacCostResult.effective_package_type ?? 1,
+              classification_source: dacCostResult.classification_source ?? 'global_default',
+              paquetes_ampara: dacCostResult.paquetes_ampara ?? 1,
+              detalle_paquetes: dacCostResult.detalle_paquetes ?? [],
+              total_weight_kg: dacCostResult.total_weight_kg ?? 1,
+              is_estimated_quote: Boolean(dacCostResult.is_estimated_quote),
+              used_default_fallback: Boolean(dacCostResult.used_default_fallback),
+              item_resolutions: dacCostResult.item_resolutions ?? [],
+              quoted_cost_uyu: dacCostResult.cost,
+              mode: dacMode,
+            };
+          dacClassificationSnapshot = {
+            effective_package_type: dacCostResult.effective_package_type ?? 1,
+            classification_source: dacCostResult.classification_source ?? 'global_default',
+            paquetes_ampara: dacCostResult.paquetes_ampara ?? 1,
+            detalle_paquetes: dacCostResult.detalle_paquetes ?? [],
+            total_weight_kg: dacCostResult.total_weight_kg ?? 1,
+            is_estimated_quote: Boolean(dacCostResult.is_estimated_quote),
+            used_default_fallback: Boolean(dacCostResult.used_default_fallback),
+            item_resolutions: dacCostResult.item_resolutions ?? [],
+            quoted_cost_uyu: dacCostResult.cost,
+            mode: 'home',
+          };
           }
         } else if (selectedMethod === "ues") {
           if (vendorId !== null && !isUesActive) {
@@ -1766,7 +1803,10 @@ function sanitizePayloadForLogging(data: any) {
         agency_id: suborderDacOfficeId,
         agency_name: suborderDacOfficeName,
         dispatch_address_id: vendorAddress?.id || null,
-        vendor_policy_snapshot: vendorPolicySnapshot
+        vendor_policy_snapshot: dacClassificationSnapshot
+          ? { ...vendorPolicySnapshot, dac_classification: dacClassificationSnapshot }
+          : vendorPolicySnapshot,
+        dac_classification_snapshot: dacClassificationSnapshot
       });
     }
 

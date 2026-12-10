@@ -47,13 +47,26 @@ describe('DAC Package Engine & Multi-Vendor Isolation Certification', () => {
     expect(buildPhysicalPackages(55, 25)).toEqual([{ Cantidad: 3, Peso: 19 }]);
   });
 
-  it('fails closed when product weight is missing and no fallback is configured', () => {
-    const res = computePackagesFromItems([
-      { product_id: 'p1', title: 'Sin peso', quantity: 2, weight_kg: null },
-    ]);
+  it('fails closed when product weight is missing and both default classification and fallback are disabled', () => {
+    const res = computePackagesFromItems(
+      [{ product_id: 'p1', title: 'Sin peso', quantity: 2, weight_kg: null }],
+      { defaultClassificationEnabled: false }
+    );
     expect(res.ok).toBe(false);
     expect(res.errorCode).toBe('MISSING_PRODUCT_WEIGHT');
     expect(res.missingItems).toHaveLength(1);
+  });
+
+  it('uses Paquete Tipo 1 by default when product weight is missing', () => {
+    const res = computePackagesFromItems([
+      { product_id: 'p1', title: 'Sin peso', quantity: 2, weight_kg: null },
+    ]);
+    expect(res.ok).toBe(true);
+    expect(res.effectivePackageType).toBe(1);
+    expect(res.classificationSource).toBe('global_default');
+    expect(res.usedDefaultFallback).toBe(true);
+    expect(res.isEstimatedQuote).toBe(true);
+    expect(res.paquetesAmpara).toBe(1);
   });
 
   it('uses configured fallback weight only when explicitly provided and flags it', () => {
