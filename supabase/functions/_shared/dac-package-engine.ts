@@ -390,26 +390,17 @@ export async function resolveAuthoritativeItems(
 
   let { data: products, error } = await supabase
     .from('products')
-    .select('id, title, weight_kg, dimensions, metadata, is_digital, dac_package_type, category_id, categories(dac_package_type)')
+    .select('id, title, weight_kg, dimensions, metadata, dac_package_type, category_id, categories(dac_package_type)')
     .in('id', productIds);
 
   if (error && (error.code === '42703' || String(error.message || '').includes('does not exist') || String(error.message || '').includes('relationship'))) {
     // Graceful fallback if dac_package_type migration has not been applied yet
-    const fallbackRes = await supabase
+    const minimalRes = await supabase
       .from('products')
-      .select('id, title, weight_kg, dimensions, metadata, is_digital')
+      .select('id, title, weight_kg, dimensions, metadata')
       .in('id', productIds);
-    if (fallbackRes.error && (fallbackRes.error.code === '42703' || String(fallbackRes.error.message || '').includes('does not exist'))) {
-      const minimalRes = await supabase
-        .from('products')
-        .select('id, title, weight_kg, dimensions, metadata')
-        .in('id', productIds);
-      products = minimalRes.data;
-      error = minimalRes.error;
-    } else {
-      products = fallbackRes.data;
-      error = fallbackRes.error;
-    }
+    products = minimalRes.data;
+    error = minimalRes.error;
   }
 
   if (error || !products) {
@@ -431,7 +422,7 @@ export async function resolveAuthoritativeItems(
       metadata: dbProd.metadata ?? item.metadata,
       dac_package_type: dbProd.dac_package_type ?? dbProd.metadata?.dac_package_type ?? item.dac_package_type ?? null,
       category_dac_package_type: catRel?.dac_package_type ?? item.category_dac_package_type ?? null,
-      is_digital: dbProd.is_digital ?? item.is_digital,
+      is_digital: dbProd.is_digital ?? dbProd.metadata?.is_digital ?? item.is_digital,
     };
   });
 }
