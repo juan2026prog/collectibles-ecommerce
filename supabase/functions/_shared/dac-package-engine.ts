@@ -74,7 +74,7 @@ export interface PackageCalculationResult {
   itemResolutions: ItemClassificationAudit[];
 }
 
-const DEFAULT_MAX_PACKAGE_WEIGHT_KG = 25;
+const DEFAULT_MAX_PACKAGE_WEIGHT_KG = 50;
 
 /**
  * Splits total weight into physical packages respecting DAC's max weight per package (default 25 kg).

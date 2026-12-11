@@ -287,7 +287,7 @@ serve(async (req) => {
     const maxPackageWeightKg =
       settings.max_package_weight_kg !== undefined && Number(settings.max_package_weight_kg) > 0
         ? Number(settings.max_package_weight_kg)
-        : 25;
+        : 50;
     const paquete1QuoteWeightKg =
       settings.paquete_1_quote_weight_kg !== undefined && Number(settings.paquete_1_quote_weight_kg) > 0
         ? Number(settings.paquete_1_quote_weight_kg)

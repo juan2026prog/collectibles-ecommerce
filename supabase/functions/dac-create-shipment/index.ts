@@ -87,40 +87,6 @@ serve(async (req) => {
       resolvedShippingCost = Number(orderData.shipping_cost) || 0.00;
     }
 
-    // Weight and Quantity resolution using the same package engine as dac-get-cost
-    let totalWt = 1.0;
-    let qty = 1;
-
-    const { resolveAuthoritativeItems, computePackagesFromItems } = await import("../_shared/dac-package-engine.ts");
-
-    if (package_weight !== undefined && package_weight !== null) {
-      totalWt = Number(package_weight);
-      qty = package_quantity !== undefined && package_quantity !== null ? Number(package_quantity) : 1;
-    } else {
-      let itemQuery = supabase
-        .from('order_items')
-        .select('product_id, variant_id, quantity')
-        .eq('order_id', parentOrderId);
-      if (isSuborder && resolvedVendorId) {
-        itemQuery = itemQuery.eq('vendor_id', resolvedVendorId);
-      }
-      const { data: items } = await itemQuery;
-
-      if (items && items.length > 0) {
-        const authItems = await resolveAuthoritativeItems(supabase, items);
-        const pkgCalc = computePackagesFromItems(authItems, {
-          fallbackWeightKg: 0.5,
-          maxPackageWeightKg: 25,
-        });
-        if (pkgCalc.ok) {
-          totalWt = pkgCalc.totalWeightKg;
-          qty = pkgCalc.paquetesAmpara;
-        }
-      }
-    }
-
-    if (package_quantity !== undefined && package_quantity !== null) qty = Number(package_quantity);
-
     // Load platform DAC provider first (commercial policy: BYOC disabled by default unless allow_byoc=true)
     const { data: provider, error: providerErr } = await supabase
       .from('shipping_providers')
@@ -134,6 +100,57 @@ serve(async (req) => {
 
     const platformSettings = provider.settings || {};
     const allowByoc = platformSettings.allow_byoc === true;
+
+    // Weight and Quantity resolution using the same package engine & snapshot as dac-get-cost
+    let totalWt = 1.0;
+    let qty = 1;
+
+    const { resolveAuthoritativeItems, computePackagesFromItems } = await import("../_shared/dac-package-engine.ts");
+    const { resolveCommercialConfigFromSettings } = await import("../_shared/dac-classifications.ts");
+    const commercialConfig = resolveCommercialConfigFromSettings(platformSettings);
+
+    const classificationSnapshot = isSuborder
+      ? (suborderData?.dac_classification_snapshot || suborderData?.vendor_policy_snapshot?.dac_classification || null)
+      : null;
+
+    if (package_weight !== undefined && package_weight !== null) {
+      totalWt = Number(package_weight);
+      qty = package_quantity !== undefined && package_quantity !== null ? Number(package_quantity) : 1;
+    } else if (
+      classificationSnapshot &&
+      Number(classificationSnapshot.total_weight_kg) > 0 &&
+      Number(classificationSnapshot.paquetes_ampara) >= 1
+    ) {
+      totalWt = Number(classificationSnapshot.total_weight_kg);
+      qty = Number(classificationSnapshot.paquetes_ampara);
+    } else {
+      let itemQuery = supabase
+        .from('order_items')
+        .select('product_id, variant_id, quantity')
+        .eq('order_id', parentOrderId);
+      if (isSuborder && resolvedVendorId) {
+        itemQuery = itemQuery.eq('vendor_id', resolvedVendorId);
+      }
+      const { data: items } = await itemQuery;
+
+      if (items && items.length > 0) {
+        const authItems = await resolveAuthoritativeItems(supabase, items);
+        const pkgCalc = computePackagesFromItems(authItems, {
+          maxPackageWeightKg: platformSettings.max_package_weight_kg ? Number(platformSettings.max_package_weight_kg) : 50,
+          defaultPackageType: commercialConfig.defaultPackageType,
+          defaultClassificationEnabled: commercialConfig.defaultClassificationEnabled,
+          autoClassificationEnabled: commercialConfig.autoClassificationEnabled,
+          conservativeMaxUnitsPerDefaultPackage: commercialConfig.conservativeMaxUnitsPerDefaultPackage,
+          paquete1QuoteWeightKg: platformSettings.paquete_1_quote_weight_kg ? Number(platformSettings.paquete_1_quote_weight_kg) : 1,
+        });
+        if (pkgCalc.ok) {
+          totalWt = pkgCalc.totalWeightKg;
+          qty = pkgCalc.paquetesAmpara;
+        }
+      }
+    }
+
+    if (package_quantity !== undefined && package_quantity !== null) qty = Number(package_quantity);
 
     // Get connection info (BYOC only when explicitly enabled, else Platform General Account)
     let dacCreds: any = null;
