@@ -29,7 +29,12 @@ import { clearRecoveredCheckout, checkoutFingerprint } from '../lib/checkout-rec
 import { normalizeUruguayAddress, isUruguayHomeAddressComplete } from '../lib/addressNormalization';
 import { buildShippingQuoteSignature, isAddressCompleteForDelivery, isValidShippingCost, sanitizeDacCheckoutError, resolveDefaultPackageMethod, resolveCollectiblesPickupPoint, type SuborderShippingSelection } from '../lib/checkoutShipping';
 import { fetchPublicShippingProviders, type ShippingProvidersLoadStatus } from '../lib/shippingProviders';
-import { computeFlexSchedule, computeFlexScheduleFromSettings } from '../lib/flexSchedule';
+import {
+  computeFlexSchedule,
+  computeFlexScheduleFromSettings,
+  parseFlexHolidaysSetting,
+  parseFlexOperatingWeekdays,
+} from '../lib/flexSchedule';
 
 const PROVINCIAS_ARGENTINA = [
   "Buenos Aires",
@@ -179,7 +184,22 @@ export default function Checkout() {
     consent: false,
   });
   const [showAddressInputForPickup, setShowAddressInputForPickup] = useState(false);
-  const flexSchedule = useMemo(() => computeFlexScheduleFromSettings(settings), [settings]);
+  const [flexNowTick, setFlexNowTick] = useState<number>(() => Math.floor(Date.now() / 30000));
+  useEffect(() => {
+    const syncTick = () => setFlexNowTick(Math.floor(Date.now() / 30000));
+    const timer = window.setInterval(syncTick, 30000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncTick();
+    };
+    window.addEventListener('focus', syncTick);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', syncTick);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+  const flexSchedule = useMemo(() => computeFlexScheduleFromSettings(settings, new Date()), [settings, flexNowTick]);
   // Weight & Volume calculations for Argentina MBE Shipping
   const mbeShippingDetails = useMemo(() => {
     // Priority 0: Check if any product belongs to an inactive or suspended vendor
@@ -825,11 +845,19 @@ export default function Checkout() {
         )
       : { available: false, reason: addressComplete ? 'Flex no disponible para esta dirección.' : 'Completá tu dirección para consultar cobertura.' };
 
+    const flexHolidayInfo = parseFlexHolidaysSetting(
+      settings['shipping_soydelivery_holidays'] ?? settings['shipping_holidays']
+    );
+    const flexOperatingWeekdays = parseFlexOperatingWeekdays(settings['shipping_soydelivery_operating_weekdays']);
     const vendorFlexSchedule = isPlatform
       ? flexSchedule
       : computeFlexSchedule({
+          now: new Date(),
           cutoffWeekday: flexSchedule.cutoffWeekday,
           cutoffSaturday: flexSchedule.cutoffSaturday,
+          operatingWeekdays: flexOperatingWeekdays,
+          holidays: flexHolidayInfo.holidays,
+          hasHolidayCalendar: flexHolidayInfo.configured,
           vendorCutoffTime: s.cutoff_time,
           vendorDispatchDays: s.dispatch_days,
           vendorPreparationDays: s.preparation_days,
@@ -2742,6 +2770,7 @@ export default function Checkout() {
          }
       }
 
+      setFlexNowTick(Math.floor(Date.now() / 30000));
       const subordersShippingPayload: Record<string, any> = {};
       uniqueStoreKeys.forEach(key => {
         const sel = subordersShipping[key];

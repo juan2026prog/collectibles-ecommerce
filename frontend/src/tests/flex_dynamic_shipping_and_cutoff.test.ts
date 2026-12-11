@@ -89,6 +89,20 @@ describe('Dynamic Flex coverage & address completeness', () => {
 });
 
 describe('Flex cutoff schedule (America/Montevideo)', () => {
+  it('allows same-day before 15:00 on Monday and shifts to tomorrow at 15:00', () => {
+    // Monday 2026-12-07 14:59 America/Montevideo (UTC-3 -> 17:59Z)
+    const monBefore = computeFlexSchedule({ now: new Date('2026-12-07T17:59:00Z') });
+    expect(monBefore.canDeliverToday).toBe(true);
+    expect(monBefore.estimatedLabel).toBe('Entrega estimada hoy');
+
+    // Monday 2026-12-07 15:00 America/Montevideo (UTC-3 -> 18:00Z)
+    const monExact = computeFlexSchedule({ now: new Date('2026-12-07T18:00:00Z') });
+    expect(monExact.canDeliverToday).toBe(false);
+    expect(monExact.cutoffPassed).toBe(true);
+    expect(monExact.deliveryDateIso).toBe('2026-12-08'); // Tuesday
+    expect(monExact.estimatedLabel).toBe('Entrega estimada mañana');
+  });
+
   it('allows same-day before 15:00 on Mon-Fri and shifts at exact 15:00 boundary', () => {
     // Friday 2026-12-04 14:59 America/Montevideo (UTC-3 -> 17:59Z)
     const friBefore = computeFlexSchedule({ now: new Date('2026-12-04T17:59:00Z') });
@@ -179,6 +193,18 @@ describe('Flex cutoff schedule (America/Montevideo)', () => {
     expect(holidayResult.hasHolidayCalendar).toBe(true);
     expect(holidayResult.deliveryDateIso).toBe('2026-12-08');
     expect(holidayResult.estimatedLabel).toBe('Entrega estimada mañana');
+
+    // Sunday when Monday 2026-12-07 is a holiday -> skips Monday and says "Entrega estimada el martes" (never "mañana")
+    const sundayBeforeHoliday = computeFlexScheduleFromSettings(
+      {
+        shipping_soydelivery_cutoff_time: '15:00',
+        shipping_soydelivery_cutoff_saturday: '13:00',
+        shipping_soydelivery_holidays: '["2026-12-07"]',
+      },
+      new Date('2026-12-06T13:00:00Z')
+    );
+    expect(sundayBeforeHoliday.deliveryDateIso).toBe('2026-12-08');
+    expect(sundayBeforeHoliday.estimatedLabel).toBe('Entrega estimada el martes');
   });
 
   it('caps vendor cutoff at operator maximum and shifts by vendor dispatch_days & preparation_days', () => {
