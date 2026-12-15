@@ -826,8 +826,6 @@ export default function AdminOrders() {
         customer_address: '',
         customer_city: '',
         customer_department: '',
-        package_weight: 1.0,
-        package_quantity: 1
       });
 
       if (!success) throw new Error(error || "Fallo al reintentar la creación de la guía DAC");

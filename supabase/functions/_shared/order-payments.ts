@@ -358,6 +358,19 @@ export async function triggerPostPaymentActions(
 
               let shipmentId = existingShip?.id;
               if (!shipmentId) {
+                const resolvedSuborderWeight =
+                  Number(sub.confirmed_package_weight_kg) > 0
+                    ? Number(sub.confirmed_package_weight_kg)
+                    : Number(sub.package_weight) > 0
+                    ? Number(sub.package_weight)
+                    : Number(sub.dac_classification_snapshot?.total_weight_kg) > 0
+                    ? Number(sub.dac_classification_snapshot.total_weight_kg)
+                    : 1.0;
+                const resolvedSuborderPkgQty =
+                  Number(sub.dac_classification_snapshot?.paquetes_ampara) >= 1
+                    ? Number(sub.dac_classification_snapshot.paquetes_ampara)
+                    : 1;
+
                 const { data: createdShip, error: createErr } = await supabaseClient
                   .from('shipments')
                   .insert({
@@ -373,6 +386,8 @@ export async function triggerPostPaymentActions(
                     customer_address: customerAddress,
                     customer_city: customerCity,
                     customer_department: customerDepartment,
+                    package_weight: resolvedSuborderWeight,
+                    package_quantity: resolvedSuborderPkgQty,
                     barcode_value: `COL-${sub.suborder_number}`,
                     qr_value: `COL-${sub.suborder_number}`,
                     label_type: labelType,

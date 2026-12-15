@@ -15,6 +15,14 @@ import {
   DacTariffEntry,
   resolveCommercialConfigFromSettings,
 } from '../../lib/dacClassifications';
+import {
+  CatalogWeightProfile,
+  DEFAULT_CATALOG_WEIGHT_PROFILES,
+  DEFAULT_PACKAGING_PROFILE,
+  PackagingProfile,
+  resolvePackagingProfileFromSettings,
+  resolveWeightProfilesFromSettings,
+} from '../../lib/catalogWeights';
 
 const INITIAL_ZONES = {
   near: { price: 169, label: 'Zonas cercanas', id: 'near', subzones: ['Zona 5', 'Zona 6', 'Zona 7'], barrios: [
@@ -414,6 +422,8 @@ Intentos Cola: ${qItem?.attempts || 0}
   const [dacTariffTable, setDacTariffTable] = useState<Record<number, DacTariffEntry>>({});
   const [dacTariffUpdatedAt, setDacTariffUpdatedAt] = useState<string | null>(null);
   const [isRefreshingTariff, setIsRefreshingTariff] = useState(false);
+  const [dacWeightProfiles, setDacWeightProfiles] = useState<CatalogWeightProfile[]>(DEFAULT_CATALOG_WEIGHT_PROFILES);
+  const [dacPackagingProfile, setDacPackagingProfile] = useState<PackagingProfile>(DEFAULT_PACKAGING_PROFILE);
 
   // UES Config States
   const [uesEnabled, setUesEnabled] = useState(false);
@@ -563,6 +573,8 @@ Intentos Cola: ${qItem?.attempts || 0}
           if (s.tariff_updated_at) {
             setDacTariffUpdatedAt(String(s.tariff_updated_at));
           }
+          setDacWeightProfiles(resolveWeightProfilesFromSettings(s));
+          setDacPackagingProfile(resolvePackagingProfileFromSettings(s));
         }
       } catch (err) {
         console.error("Error loading DAC provider config:", err);
@@ -917,6 +929,8 @@ Intentos Cola: ${qItem?.attempts || 0}
         conservative_max_units_per_default_package: dacMaxUnitsDefaultPkg,
         tariff_table: dacTariffTable,
         tariff_updated_at: dacTariffUpdatedAt,
+        catalog_weight_profiles: dacWeightProfiles,
+        packaging_profile: dacPackagingProfile,
       };
 
       const dacUpdateData: any = {
@@ -2299,6 +2313,137 @@ Intentos Cola: ${qItem?.attempts || 0}
                           </tr>
                         );
                       })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            {/* Tabla de Pesos Promedio & Perfiles de Embalaje (FASE 1B) */}
+            <div className="border-t border-orange-100 pt-6 mt-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-bold text-orange-950 uppercase tracking-wider">Tabla de Pesos Promedio (g) y Embalaje por Bulto</h4>
+                  <p className="text-[11px] text-gray-500 mt-0.5">
+                    Se aplica cuando un producto no tiene peso real cargado. Nunca sobrescribe pesos reales válidos. Guarda la configuración DAC para persistir los cambios.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDacWeightProfiles(DEFAULT_CATALOG_WEIGHT_PROFILES);
+                    setDacPackagingProfile(DEFAULT_PACKAGING_PROFILE);
+                    toast.success('Valores de referencia restaurados (guarda para aplicar)');
+                  }}
+                  className="btn-secondary py-1.5 px-3 text-[11px] font-bold border-orange-200 text-orange-950"
+                >
+                  Restaurar valores base
+                </button>
+              </div>
+
+              {/* Packaging Profile */}
+              <div className="bg-orange-50/40 border border-orange-100 rounded-xl p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-orange-950">Perfil de Embalaje (se suma una sola vez por bulto)</span>
+                  <label className="flex items-center gap-2 text-xs font-semibold text-gray-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={dacPackagingProfile.enabled}
+                      onChange={e => setDacPackagingProfile({ ...dacPackagingProfile, enabled: e.target.checked })}
+                      className="rounded border-orange-300 text-orange-600"
+                    />
+                    Sumar embalaje automáticamente
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <div className="bg-white p-2.5 rounded-lg border border-orange-100">
+                    <label className="block text-[10px] font-bold text-gray-500 uppercase">Bulto chico (≤ {dacPackagingProfile.small_max_kg} kg)</label>
+                    <div className="flex items-center gap-1.5 mt-1">
+                      <input
+                        type="number"
+                        min={0}
+                        step={10}
+                        value={dacPackagingProfile.small_packaging_grams}
+                        onChange={e => setDacPackagingProfile({ ...dacPackagingProfile, small_packaging_grams: Math.max(0, Number(e.target.value) || 0) })}
+                        className="w-24 border border-gray-200 rounded px-2 py-1 text-xs font-mono font-bold"
+                      />
+                      <span className="text-gray-500">g</span>
+                    </div>
+                  </div>
+                  <div className="bg-white p-2.5 rounded-lg border border-orange-100">
+                    <label className="block text-[10px] font-bold text-gray-500 uppercase">Bulto mediano (≤ {dacPackagingProfile.medium_max_kg} kg)</label>
+                    <div className="flex items-center gap-1.5 mt-1">
+                      <input
+                        type="number"
+                        min={0}
+                        step={10}
+                        value={dacPackagingProfile.medium_packaging_grams}
+                        onChange={e => setDacPackagingProfile({ ...dacPackagingProfile, medium_packaging_grams: Math.max(0, Number(e.target.value) || 0) })}
+                        className="w-24 border border-gray-200 rounded px-2 py-1 text-xs font-mono font-bold"
+                      />
+                      <span className="text-gray-500">g</span>
+                    </div>
+                  </div>
+                  <div className="bg-white p-2.5 rounded-lg border border-orange-100">
+                    <label className="block text-[10px] font-bold text-gray-500 uppercase">Bulto grande (&gt; {dacPackagingProfile.medium_max_kg} kg)</label>
+                    <div className="flex items-center gap-1.5 mt-1">
+                      <input
+                        type="number"
+                        min={0}
+                        step={10}
+                        value={dacPackagingProfile.large_packaging_grams}
+                        onChange={e => setDacPackagingProfile({ ...dacPackagingProfile, large_packaging_grams: Math.max(0, Number(e.target.value) || 0) })}
+                        className="w-24 border border-gray-200 rounded px-2 py-1 text-xs font-mono font-bold"
+                      />
+                      <span className="text-gray-500">g</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Editable Weight Profiles Table */}
+              <div className="bg-white rounded-xl border border-orange-100 overflow-hidden">
+                <div className="max-h-72 overflow-y-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-gray-50 text-[10px] font-black uppercase text-gray-500 border-b border-gray-100 sticky top-0">
+                      <tr>
+                        <th className="px-3 py-2">Tipo de producto</th>
+                        <th className="px-3 py-2">Peso promedio (g)</th>
+                        <th className="px-3 py-2">Equivalente (kg)</th>
+                        <th className="px-3 py-2">Activo</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {dacWeightProfiles.map((prof, idx) => (
+                        <tr key={prof.code} className="hover:bg-orange-50/20">
+                          <td className="px-3 py-1.5 font-semibold text-gray-900">{prof.label}</td>
+                          <td className="px-3 py-1.5">
+                            <input
+                              type="number"
+                              min={10}
+                              step={10}
+                              value={prof.weight_grams}
+                              onChange={e => {
+                                const val = Math.max(10, Number(e.target.value) || 10);
+                                setDacWeightProfiles(prev => prev.map((p, i) => i === idx ? { ...p, weight_grams: val } : p));
+                              }}
+                              className="w-24 border border-gray-200 rounded px-2 py-1 text-xs font-mono font-bold"
+                            />
+                          </td>
+                          <td className="px-3 py-1.5 font-mono text-gray-600">{(prof.weight_grams / 1000).toFixed(3)} kg</td>
+                          <td className="px-3 py-1.5">
+                            <input
+                              type="checkbox"
+                              checked={prof.is_active !== false}
+                              onChange={e => {
+                                const checked = e.target.checked;
+                                setDacWeightProfiles(prev => prev.map((p, i) => i === idx ? { ...p, is_active: checked } : p));
+                              }}
+                              className="rounded border-orange-300 text-orange-600"
+                            />
+                          </td>
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
                 </div>

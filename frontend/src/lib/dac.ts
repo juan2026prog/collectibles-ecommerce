@@ -41,8 +41,8 @@ export interface CreateShipmentInput {
   customer_address: string;
   customer_city: string;
   customer_department: string;
-  package_weight: number;
-  package_quantity: number;
+  package_weight?: number;
+  package_quantity?: number;
   observations?: string;
 }
 

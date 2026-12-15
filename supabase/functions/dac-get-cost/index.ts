@@ -16,6 +16,10 @@ import {
 import {
   resolveCommercialConfigFromSettings,
 } from "../_shared/dac-classifications.ts";
+import {
+  resolvePackagingProfileFromSettings,
+  resolveWeightProfilesFromSettings,
+} from "../_shared/catalog-weights.ts";
 
 serve(async (req) => {
   const optionsResponse = handleOptions(req);
@@ -293,6 +297,10 @@ serve(async (req) => {
         ? Number(settings.paquete_1_quote_weight_kg)
         : 1;
 
+    const packagingProfile = resolvePackagingProfileFromSettings(platformSettings);
+    const weightProfiles = resolveWeightProfilesFromSettings(platformSettings);
+    const allowEstimatedWeights = platformSettings.allow_estimated_weights !== false;
+
     let pkgCalc;
     if (rawItems.length > 0) {
       const authoritativeItems = await resolveAuthoritativeItems(supabase, rawItems);
@@ -304,6 +312,9 @@ serve(async (req) => {
         autoClassificationEnabled: commercialConfig.autoClassificationEnabled,
         conservativeMaxUnitsPerDefaultPackage: commercialConfig.conservativeMaxUnitsPerDefaultPackage,
         paquete1QuoteWeightKg,
+        packagingProfile,
+        weightProfiles,
+        allowEstimatedWeights,
       });
     } else {
       pkgCalc = computePackagesFromItems([], {

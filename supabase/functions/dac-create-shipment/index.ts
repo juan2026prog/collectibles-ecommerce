@@ -107,15 +107,25 @@ serve(async (req) => {
 
     const { resolveAuthoritativeItems, computePackagesFromItems } = await import("../_shared/dac-package-engine.ts");
     const { resolveCommercialConfigFromSettings } = await import("../_shared/dac-classifications.ts");
+    const { resolvePackagingProfileFromSettings, resolveWeightProfilesFromSettings } = await import("../_shared/catalog-weights.ts");
     const commercialConfig = resolveCommercialConfigFromSettings(platformSettings);
+    const packagingProfile = resolvePackagingProfileFromSettings(platformSettings);
+    const weightProfiles = resolveWeightProfilesFromSettings(platformSettings);
 
     const classificationSnapshot = isSuborder
       ? (suborderData?.dac_classification_snapshot || suborderData?.vendor_policy_snapshot?.dac_classification || null)
       : null;
 
-    if (package_weight !== undefined && package_weight !== null) {
+    const confirmedWeightKg = isSuborder && Number(suborderData?.confirmed_package_weight_kg) > 0
+      ? Number(suborderData.confirmed_package_weight_kg)
+      : null;
+
+    if (package_weight !== undefined && package_weight !== null && Number(package_weight) > 0) {
       totalWt = Number(package_weight);
       qty = package_quantity !== undefined && package_quantity !== null ? Number(package_quantity) : 1;
+    } else if (confirmedWeightKg !== null) {
+      totalWt = confirmedWeightKg;
+      qty = Number(classificationSnapshot?.paquetes_ampara) >= 1 ? Number(classificationSnapshot.paquetes_ampara) : 1;
     } else if (
       classificationSnapshot &&
       Number(classificationSnapshot.total_weight_kg) > 0 &&
@@ -142,6 +152,9 @@ serve(async (req) => {
           autoClassificationEnabled: commercialConfig.autoClassificationEnabled,
           conservativeMaxUnitsPerDefaultPackage: commercialConfig.conservativeMaxUnitsPerDefaultPackage,
           paquete1QuoteWeightKg: platformSettings.paquete_1_quote_weight_kg ? Number(platformSettings.paquete_1_quote_weight_kg) : 1,
+          packagingProfile,
+          weightProfiles,
+          allowEstimatedWeights: platformSettings.allow_estimated_weights !== false,
         });
         if (pkgCalc.ok) {
           totalWt = pkgCalc.totalWeightKg;

@@ -26,6 +26,10 @@ import {
   resolveProductDacClassification,
 } from '../../lib/dacClassifications';
 import {
+  resolveProductWeight,
+  isValidRealWeightKg,
+} from '../../lib/catalogWeights';
+import {
   sanitizeMbePackagingType,
   isValidMbePackagingType,
   getMbePackagingLabel,
@@ -550,7 +554,7 @@ export default function AdminProducts() {
         return;
       }
 
-      const weightParsed = form.weight_kg !== '' && form.weight_kg !== null && form.weight_kg !== undefined ? parseFloat(String(form.weight_kg)) : null;
+      let weightParsed = form.weight_kg !== '' && form.weight_kg !== null && form.weight_kg !== undefined ? parseFloat(String(form.weight_kg)) : null;
 
       let dimensionsParsed: any = null;
       const dimL = parseFloat(String(form.dimensions_length || 0));
@@ -563,6 +567,33 @@ export default function AdminProducts() {
       const mergedMeta = mergeMbePackagingType(currentMetadata, form.mbe_packaging_type);
       if (isCardCategory) {
         mergedMeta.card_details = form.card_details;
+      }
+
+      // FASE 1B: Track real vs estimated weight, and auto-estimate new/empty products without overwriting valid real weights
+      const selectedCategoryObj = categories.find((c: any) => c.id === selectedCatId);
+      const selectedBrandObj = brands.find((b: any) => b.id === (form.brands[0] || form.brand_id));
+      const wasManuallyChanged = String((editing as any)?.weight_kg ?? '') !== String(form.weight_kg ?? '');
+
+      if (weightParsed !== null && isValidRealWeightKg(weightParsed)) {
+        if (wasManuallyChanged || !editing || mergedMeta.weight_source !== 'estimated') {
+          mergedMeta.weight_source = 'real';
+          delete mergedMeta.weight_estimated_rule;
+        }
+      } else {
+        const autoWeight = resolveProductWeight({
+          title: form.title,
+          weight_kg: null,
+          category_slug: selectedCategoryObj?.slug,
+          category_name: selectedCategoryObj?.name,
+          category_default_weight_grams: selectedCategoryObj?.default_weight_grams,
+          brand_name: selectedBrandObj?.name,
+          metadata: mergedMeta,
+        });
+        if (autoWeight.weight_kg !== null) {
+          weightParsed = autoWeight.weight_kg;
+          mergedMeta.weight_source = 'estimated';
+          if (autoWeight.matched_rule) mergedMeta.weight_estimated_rule = autoWeight.matched_rule;
+        }
       }
 
       const basePriceParsed = form.base_price !== '' && form.base_price !== null && form.base_price !== undefined ? parseFloat(String(form.base_price)) : 0;
@@ -2342,20 +2373,62 @@ export default function AdminProducts() {
                                 )}
 
                                 <div>
-                                  <label className="text-[10px] font-black text-gray-500 uppercase tracking-widest block mb-1">
-                                    Peso logístico real (kg, opcional)
-                                  </label>
-                                  <input
-                                    type="number"
-                                    step="0.01"
-                                    min="0.01"
-                                    placeholder="Opcional (hereda Paquete 1 si está vacío)"
-                                    value={form.weight_kg}
-                                    onChange={e => setForm({ ...form, weight_kg: e.target.value })}
-                                    className="w-full border-gray-200 border rounded p-2 text-xs font-bold bg-white outline-none focus:border-blue-500"
-                                  />
+                                  <div className="flex items-center justify-between mb-1">
+                                    <label className="text-[10px] font-black text-gray-500 uppercase tracking-widest">
+                                      Peso logístico (kg)
+                                    </label>
+                                    {(() => {
+                                      const wNum = form.weight_kg !== '' ? parseFloat(String(form.weight_kg)) : null;
+                                      const isValid = wNum !== null && isValidRealWeightKg(wNum);
+                                      const wSource = (editing as any)?.weight_source || (editing as any)?.metadata?.weight_source;
+                                      if (!isValid) {
+                                        return <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-red-100 text-red-700">Sin peso válido</span>;
+                                      }
+                                      if (wSource === 'estimated' && String((editing as any)?.weight_kg ?? '') === String(form.weight_kg ?? '')) {
+                                        return <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800">Peso estimado</span>;
+                                      }
+                                      return <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-100 text-emerald-800">Peso real</span>;
+                                    })()}
+                                  </div>
+                                  <div className="flex gap-1.5">
+                                    <input
+                                      type="number"
+                                      step="0.001"
+                                      min="0.015"
+                                      placeholder="Ej: 0.180 (se estima al guardar si está vacío)"
+                                      value={form.weight_kg}
+                                      onChange={e => setForm({ ...form, weight_kg: e.target.value })}
+                                      className="w-full border-gray-200 border rounded p-2 text-xs font-bold bg-white outline-none focus:border-blue-500"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const selectedCatId = form.categories[0] || form.category_id;
+                                        const catObj = categories.find((c: any) => c.id === selectedCatId);
+                                        const brandObj = brands.find((b: any) => b.id === (form.brands[0] || form.brand_id));
+                                        const est = resolveProductWeight({
+                                          title: form.title,
+                                          weight_kg: null,
+                                          category_slug: catObj?.slug,
+                                          category_name: catObj?.name,
+                                          category_default_weight_grams: catObj?.default_weight_grams,
+                                          brand_name: brandObj?.name,
+                                        });
+                                        if (est.weight_kg !== null) {
+                                          setForm({ ...form, weight_kg: String(est.weight_kg) });
+                                          toast.success(`Peso estimado: ${est.weight_grams} g (${est.matched_label})`);
+                                        } else {
+                                          toast.error('Sin coincidencia automática; ingresa el peso manualmente.');
+                                        }
+                                      }}
+                                      className="px-2.5 py-1.5 rounded border border-amber-300 bg-amber-50 text-amber-900 text-[10px] font-bold whitespace-nowrap hover:bg-amber-100"
+                                      title="Calcular peso promedio por tipo/categoría"
+                                    >
+                                      Estimar
+                                    </button>
+                                  </div>
                                   <p className="text-[10px] text-gray-500 leading-relaxed mt-1">
-                                    Opcional para cotizar DAC cuando aplica una clasificación. Si se ingresa peso o dimensiones reales, se usan para validar o escalar la clasificación automáticamente.
+                                    Si ingresas un peso manualmente se guarda como peso real. Si queda vacío, se asigna automáticamente el promedio por tipo o categoría.
                                   </p>
                                 </div>
                               </div>

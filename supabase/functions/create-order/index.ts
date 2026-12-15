@@ -36,6 +36,7 @@ const checkoutSchema = z.object({
   affiliate_code: z.string().trim().min(1).optional(),
   payment_method: z.enum(["dlocalgo", "mercadopago", "paypal", "handy"]),
   currency: z.string().default("UYU"),
+  reception_mode: z.enum(["pickup", "delivery"]).optional(),
   shipping_method: z.enum(["delivery", "soydelivery", "pickup", "collectibles_pickup", "dac", "dac_home", "dac_agency", "ues", "correo_uruguayo", "manual", "international_courier_direct"]).default("delivery"),
   shipping_address: z.object({
     first_name: z.string().trim().min(1),
@@ -1430,6 +1431,15 @@ function sanitizePayloadForLogging(data: any) {
       }
 
       // Strict backend validation of explicit selection
+      if (payload.reception_mode && !isSuborderIntl) {
+        if (payload.reception_mode === "pickup" && selectedMethod !== "pickup") {
+          throw new Error(`La modalidad seleccionada ('${selectedMethod}') es incompatible con Retiro en local.`);
+        }
+        if (payload.reception_mode === "delivery" && selectedMethod === "pickup") {
+          throw new Error("Retiro en local no es compatible con la modalidad Recibir mi pedido.");
+        }
+      }
+
       if (selectedMethod === "pickup") {
         if (vendorId !== null) {
           const isPickupActive = shippingSettings.pickup?.active === true;
@@ -1665,18 +1675,6 @@ function sanitizePayloadForLogging(data: any) {
               quoted_cost_uyu: dacCostResult.cost,
               mode: dacMode,
             };
-          dacClassificationSnapshot = {
-            effective_package_type: dacCostResult.effective_package_type ?? 1,
-            classification_source: dacCostResult.classification_source ?? 'global_default',
-            paquetes_ampara: dacCostResult.paquetes_ampara ?? 1,
-            detalle_paquetes: dacCostResult.detalle_paquetes ?? [],
-            total_weight_kg: dacCostResult.total_weight_kg ?? 1,
-            is_estimated_quote: Boolean(dacCostResult.is_estimated_quote),
-            used_default_fallback: Boolean(dacCostResult.used_default_fallback),
-            item_resolutions: dacCostResult.item_resolutions ?? [],
-            quoted_cost_uyu: dacCostResult.cost,
-            mode: 'home',
-          };
           }
         } else if (selectedMethod === "ues") {
           if (vendorId !== null && !isUesActive) {

@@ -159,6 +159,19 @@ Deno.serve(async (req: Request) => {
 
           let shipmentId = existingShip?.id;
           if (!shipmentId) {
+            const resolvedSuborderWeight =
+              Number(suborder.confirmed_package_weight_kg) > 0
+                ? Number(suborder.confirmed_package_weight_kg)
+                : Number(suborder.package_weight) > 0
+                ? Number(suborder.package_weight)
+                : Number(suborder.dac_classification_snapshot?.total_weight_kg) > 0
+                ? Number(suborder.dac_classification_snapshot.total_weight_kg)
+                : 1.0;
+            const resolvedSuborderPkgQty =
+              Number(suborder.dac_classification_snapshot?.paquetes_ampara) >= 1
+                ? Number(suborder.dac_classification_snapshot.paquetes_ampara)
+                : 1;
+
             const { data: createdShip, error: createErr } = await supabaseAdmin
               .from('shipments')
               .insert({
@@ -173,6 +186,8 @@ Deno.serve(async (req: Request) => {
                 customer_address: customerAddress,
                 customer_city: customerCity,
                 customer_department: customerDepartment,
+                package_weight: resolvedSuborderWeight,
+                package_quantity: resolvedSuborderPkgQty,
                 barcode_value: `COL-${suborder.suborder_number}`,
                 qr_value: `COL-${suborder.suborder_number}`,
                 label_type: labelType,

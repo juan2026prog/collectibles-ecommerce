@@ -7,6 +7,17 @@ import {
   parseDimensionsCm,
   resolveProductDacClassification,
 } from './dac-classifications.ts';
+import {
+  CatalogWeightProfile,
+  DEFAULT_CATALOG_WEIGHT_PROFILES,
+  DEFAULT_CATEGORY_WEIGHT_GRAMS,
+  DEFAULT_PACKAGING_PROFILE,
+  PackagingProfile,
+  WeightSource,
+  isValidRealWeightKg,
+  resolvePackagingWeightKg,
+  resolveProductWeight,
+} from './catalog-weights.ts';
 
 export { normalizeWeightKg, parseDimensionsCm };
 
@@ -17,6 +28,11 @@ export interface PackageInputItem {
   title?: string;
   weight_kg?: number | null;
   weight?: number | null;
+  weight_source?: WeightSource | null;
+  category_slug?: string | null;
+  category_name?: string | null;
+  category_default_weight_grams?: number | null;
+  brand_name?: string | null;
   dimensions?: Record<string, any> | null;
   metadata?: Record<string, any> | null;
   dac_package_type?: number | null;
@@ -39,6 +55,10 @@ export interface PackageCalculationOptions {
   autoClassificationEnabled?: boolean;
   conservativeMaxUnitsPerDefaultPackage?: number;
   paquete1QuoteWeightKg?: number;
+  packagingProfile?: PackagingProfile;
+  weightProfiles?: CatalogWeightProfile[];
+  categoryDefaults?: Record<string, number>;
+  allowEstimatedWeights?: boolean;
 }
 
 export interface ItemClassificationAudit {
@@ -52,6 +72,9 @@ export interface ItemClassificationAudit {
   inconsistencyReason?: string;
   escalationReason?: string;
   realWeightKg: number | null;
+  effectiveUnitWeightKg: number | null;
+  weightSource: WeightSource | null;
+  weightRule?: string | null;
   usedDefaultFallback: boolean;
 }
 
@@ -62,12 +85,15 @@ export interface PackageCalculationResult {
   missingItems?: Array<{ product_id?: string; title?: string }>;
   totalUnits: number;
   totalWeightKg: number;
+  netItemsWeightKg: number;
+  packagingWeightKg: number;
   paquetesAmpara: number;
   packages: DacPackageEntry[];
   detallePaquetesJson: string;
   usedFallbackWeight: boolean;
   usedDefaultFallback: boolean;
   isEstimatedQuote: boolean;
+  hasConfirmedPhysicalWeight: boolean;
   hasDimensions: boolean;
   effectivePackageType: DacPackageTypeId;
   classificationSource: DacClassificationSource | 'mixed';
@@ -140,12 +166,15 @@ export function computePackagesFromItems(
         errorMessage: 'El peso del paquete debe ser mayor a 0 kg.',
         totalUnits: 1,
         totalWeightKg: 0,
+        netItemsWeightKg: 0,
+        packagingWeightKg: 0,
         paquetesAmpara: 0,
         packages: [],
         detallePaquetesJson: '[]',
         usedFallbackWeight: false,
         usedDefaultFallback: false,
         isEstimatedQuote: false,
+        hasConfirmedPhysicalWeight: false,
         hasDimensions: false,
         effectivePackageType: defaultPkgType,
         classificationSource: 'manual',
@@ -158,12 +187,15 @@ export function computePackagesFromItems(
       ok: true,
       totalUnits: Math.max(1, Math.round(options.explicitPackageCount || 1)),
       totalWeightKg: w,
+      netItemsWeightKg: w,
+      packagingWeightKg: 0,
       paquetesAmpara,
       packages,
       detallePaquetesJson: JSON.stringify(packages),
       usedFallbackWeight: false,
       usedDefaultFallback: false,
       isEstimatedQuote: false,
+      hasConfirmedPhysicalWeight: true,
       hasDimensions: false,
       effectivePackageType: defaultPkgType,
       classificationSource: 'manual',
@@ -171,9 +203,14 @@ export function computePackagesFromItems(
     };
   }
 
+  const allowEstimated = options.allowEstimatedWeights ?? defaultEnabled;
+  const weightProfiles = options.weightProfiles ?? DEFAULT_CATALOG_WEIGHT_PROFILES;
+  const categoryDefaults = options.categoryDefaults ?? DEFAULT_CATEGORY_WEIGHT_GRAMS;
+
   let totalUnits = 0;
   let knownRealWeightKg = 0;
   let hasKnownWeightItems = false;
+  let allItemsHavePackagingIncluded = true;
   let minTierWeightFromKnownDimsOrManual = 0;
   let usedFallbackWeight = false;
   let usedDefaultFallback = false;
@@ -194,6 +231,10 @@ export function computePackagesFromItems(
 
     if (item.is_digital) continue;
 
+    if (!item.metadata?.packaging_included) {
+      allItemsHavePackagingIncluded = false;
+    }
+
     const resolution = resolveProductDacClassification(item, {
       defaultPackageType: defaultPkgType,
       defaultClassificationEnabled: defaultEnabled,
@@ -213,12 +254,15 @@ export function computePackagesFromItems(
           `El producto "${item.title || item.product_id || 'seleccionado'}" excede los límites oficiales de DAC.`,
         totalUnits,
         totalWeightKg: 0,
+        netItemsWeightKg: 0,
+        packagingWeightKg: 0,
         paquetesAmpara: 0,
         packages: [],
         detallePaquetesJson: '[]',
         usedFallbackWeight: false,
         usedDefaultFallback: false,
         isEstimatedQuote: false,
+        hasConfirmedPhysicalWeight: false,
         hasDimensions,
         effectivePackageType: resolution.effectivePackageType,
         classificationSource: resolution.source,
@@ -231,6 +275,44 @@ export function computePackagesFromItems(
     }
     sourcesSeen.add(resolution.source);
 
+    // Resolve unit weight: real -> estimated table -> category average -> fallback
+    let effectiveUnitWeightKg: number | null =
+      resolution.realWeightKg !== null && isValidRealWeightKg(resolution.realWeightKg)
+        ? resolution.realWeightKg
+        : null;
+    let itemWeightSource: WeightSource | null =
+      effectiveUnitWeightKg !== null
+        ? ((item.weight_source || item.metadata?.weight_source) === 'estimated' ? 'estimated' : 'real')
+        : null;
+    let itemWeightRule: string | null =
+      itemWeightSource === 'estimated' ? (item.metadata?.weight_estimated_rule || 'existing_estimated') : null;
+
+    if (effectiveUnitWeightKg === null && allowEstimated) {
+      const est = resolveProductWeight(
+        {
+          title: item.title,
+          weight_kg: resolution.realWeightKg,
+          weight_source: item.weight_source,
+          category_slug: item.category_slug,
+          category_name: item.category_name,
+          category_default_weight_grams: item.category_default_weight_grams,
+          brand_name: item.brand_name,
+          metadata: item.metadata,
+        },
+        weightProfiles,
+        categoryDefaults
+      );
+      if (est.weight_kg !== null) {
+        effectiveUnitWeightKg = est.weight_kg;
+        itemWeightSource = est.weight_source;
+        itemWeightRule = est.matched_rule;
+      }
+    }
+
+    if (itemWeightSource === 'estimated') {
+      isEstimatedQuote = true;
+    }
+
     itemResolutions.push({
       product_id: item.product_id,
       title: item.title,
@@ -242,6 +324,9 @@ export function computePackagesFromItems(
       inconsistencyReason: resolution.inconsistencyReason,
       escalationReason: resolution.escalationReason,
       realWeightKg: resolution.realWeightKg,
+      effectiveUnitWeightKg,
+      weightSource: itemWeightSource,
+      weightRule: itemWeightRule,
       usedDefaultFallback: resolution.usedDefaultFallback,
     });
 
@@ -250,9 +335,9 @@ export function computePackagesFromItems(
       isEstimatedQuote = true;
     }
 
-    if (resolution.realWeightKg !== null) {
+    if (effectiveUnitWeightKg !== null) {
       hasKnownWeightItems = true;
-      knownRealWeightKg += resolution.realWeightKg * qty;
+      knownRealWeightKg += effectiveUnitWeightKg * qty;
       // If dimensions or manual override forced a higher tier than the bare weight, respect it for quoting
       if (resolution.effectivePackageType > 1 && resolution.spec.maxWeightKg > minTierWeightFromKnownDimsOrManual) {
         minTierWeightFromKnownDimsOrManual = resolution.spec.maxWeightKg;
@@ -284,12 +369,15 @@ export function computePackagesFromItems(
       missingItems,
       totalUnits,
       totalWeightKg: 0,
+      netItemsWeightKg: 0,
+      packagingWeightKg: 0,
       paquetesAmpara: 0,
       packages: [],
       detallePaquetesJson: '[]',
       usedFallbackWeight: false,
       usedDefaultFallback: false,
       isEstimatedQuote: false,
+      hasConfirmedPhysicalWeight: false,
       hasDimensions,
       effectivePackageType: highestPackageType,
       classificationSource: sourcesSeen.size === 1 ? Array.from(sourcesSeen)[0] : 'mixed',
@@ -297,11 +385,24 @@ export function computePackagesFromItems(
     };
   }
 
+  const netItemsWeightKg = Number(knownRealWeightKg.toFixed(3));
+  const packagingPerBultoKg = options.packagingProfile
+    ? resolvePackagingWeightKg(netItemsWeightKg, options.packagingProfile, allItemsHavePackagingIncluded)
+    : 0;
+
   const allPackageEntries: DacPackageEntry[] = [];
+  let appliedPackagingTotalKg = 0;
 
   if (hasKnownWeightItems && knownRealWeightKg > 0) {
+    // Estimate bulto count first, then add packaging ONCE per bulto
+    const prelimCount = buildPhysicalPackages(
+      Math.max(netItemsWeightKg, minTierWeightFromKnownDimsOrManual),
+      maxPkgKg,
+      options.explicitPackageCount
+    ).reduce((acc, p) => acc + p.Cantidad, 0);
+    appliedPackagingTotalKg = Number((packagingPerBultoKg * prelimCount).toFixed(3));
     const effectiveKnownWeight = Math.max(
-      Number(knownRealWeightKg.toFixed(3)),
+      Number((netItemsWeightKg + appliedPackagingTotalKg).toFixed(3)),
       minTierWeightFromKnownDimsOrManual
     );
     allPackageEntries.push(
@@ -332,12 +433,15 @@ export function computePackagesFromItems(
       errorMessage: 'No se pudo determinar un bulto válido para los productos seleccionados.',
       totalUnits,
       totalWeightKg: 0,
+      netItemsWeightKg: 0,
+      packagingWeightKg: 0,
       paquetesAmpara: 0,
       packages: [],
       detallePaquetesJson: '[]',
       usedFallbackWeight,
       usedDefaultFallback,
       isEstimatedQuote,
+      hasConfirmedPhysicalWeight: false,
       hasDimensions,
       effectivePackageType: highestPackageType,
       classificationSource: sourcesSeen.size === 1 ? Array.from(sourcesSeen)[0] : 'mixed',
@@ -345,11 +449,10 @@ export function computePackagesFromItems(
     };
   }
 
-  // If all items had real weight, report exact real weight; otherwise report quoted package weight
-  const reportedTotalWeightKg =
-    !isEstimatedQuote && hasKnownWeightItems
-      ? Number(knownRealWeightKg.toFixed(3))
-      : Number(totalQuotedWeightKg.toFixed(3));
+  // Report exact net + packaging weight when items have known/estimated weights; otherwise quoted package weight
+  const reportedTotalWeightKg = hasKnownWeightItems
+    ? Number((netItemsWeightKg + appliedPackagingTotalKg).toFixed(3))
+    : Number(totalQuotedWeightKg.toFixed(3));
 
   const classificationSource: DacClassificationSource | 'mixed' =
     sourcesSeen.size === 0
@@ -362,12 +465,15 @@ export function computePackagesFromItems(
     ok: true,
     totalUnits,
     totalWeightKg: reportedTotalWeightKg,
+    netItemsWeightKg,
+    packagingWeightKg: appliedPackagingTotalKg,
     paquetesAmpara,
     packages: mergedPackages,
     detallePaquetesJson: JSON.stringify(mergedPackages),
     usedFallbackWeight,
     usedDefaultFallback,
     isEstimatedQuote,
+    hasConfirmedPhysicalWeight: false,
     hasDimensions,
     effectivePackageType: highestPackageType,
     classificationSource,
@@ -390,17 +496,25 @@ export async function resolveAuthoritativeItems(
 
   let { data: products, error } = await supabase
     .from('products')
-    .select('id, title, weight_kg, dimensions, metadata, dac_package_type, category_id, categories(dac_package_type)')
+    .select('id, title, weight_kg, weight_source, dimensions, metadata, dac_package_type, category_id, categories(slug, name, default_weight_grams, dac_package_type), brands(name)')
     .in('id', productIds);
 
   if (error && (error.code === '42703' || String(error.message || '').includes('does not exist') || String(error.message || '').includes('relationship'))) {
-    // Graceful fallback if dac_package_type migration has not been applied yet
+    // Graceful fallback if weight_source / default_weight_grams / dac_package_type migration has not been applied yet
     const minimalRes = await supabase
       .from('products')
-      .select('id, title, weight_kg, dimensions, metadata')
+      .select('id, title, weight_kg, dimensions, metadata, category_id, categories(slug, name, dac_package_type), brands(name)')
       .in('id', productIds);
     products = minimalRes.data;
     error = minimalRes.error;
+    if (error && (error.code === '42703' || String(error.message || '').includes('does not exist') || String(error.message || '').includes('relationship'))) {
+      const bareRes = await supabase
+        .from('products')
+        .select('id, title, weight_kg, dimensions, metadata')
+        .in('id', productIds);
+      products = bareRes.data;
+      error = bareRes.error;
+    }
   }
 
   if (error || !products) {
@@ -414,10 +528,16 @@ export async function resolveAuthoritativeItems(
     const dbProd = item.product_id ? productMap.get(item.product_id) : null;
     if (!dbProd) return item;
     const catRel = Array.isArray(dbProd.categories) ? dbProd.categories[0] : dbProd.categories;
+    const brandRel = Array.isArray(dbProd.brands) ? dbProd.brands[0] : dbProd.brands;
     return {
       ...item,
       title: dbProd.title || item.title,
       weight_kg: dbProd.weight_kg ?? item.weight_kg,
+      weight_source: dbProd.weight_source ?? dbProd.metadata?.weight_source ?? item.weight_source ?? null,
+      category_slug: catRel?.slug ?? item.category_slug ?? null,
+      category_name: catRel?.name ?? item.category_name ?? null,
+      category_default_weight_grams: catRel?.default_weight_grams ?? item.category_default_weight_grams ?? null,
+      brand_name: brandRel?.name ?? item.brand_name ?? null,
       dimensions: dbProd.dimensions ?? item.dimensions,
       metadata: dbProd.metadata ?? item.metadata,
       dac_package_type: dbProd.dac_package_type ?? dbProd.metadata?.dac_package_type ?? item.dac_package_type ?? null,

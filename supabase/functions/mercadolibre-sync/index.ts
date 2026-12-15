@@ -2,6 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.7";
 import { getCorsHeaders, handleOptions } from "../_shared/cors.ts";
 import { extractMlLogisticsData } from "../_shared/dac-classifications.ts";
+import { resolveProductWeight, isValidRealWeightKg } from "../_shared/catalog-weights.ts";
 import { verifyAuth } from "./auth-v113.ts";
 import { workerFetch } from "../_shared/workerGuard.ts";
 import { fetchWithWorkerReadBackoff } from "../_shared/workerReadBackoff.ts";
@@ -2317,6 +2318,49 @@ Deno.serve(async (req) => {
           metadata.ml_logistics_inconsistency = mlLogistics.inconsistencyReason;
         }
 
+        // FASE 1B: Apply centralized weight resolution on ML import
+        let finalWeightKg: number | null = isValidRealWeightKg(mlLogistics.weight_kg) ? mlLogistics.weight_kg : null;
+        let finalWeightSource: 'real' | 'estimated' | null = finalWeightKg !== null ? 'real' : null;
+        let finalWeightRule: string | null = finalWeightKg !== null ? 'ml_logistics_real' : null;
+
+        if (finalWeightKg === null) {
+          let catSlug: string | null = null;
+          let catName: string | null = null;
+          let catDefaultGrams: number | null = null;
+          if (finalCategoryId) {
+            const { data: catRow } = await supabase
+              .from('categories')
+              .select('slug, name')
+              .eq('id', finalCategoryId)
+              .maybeSingle();
+            if (catRow) {
+              catSlug = catRow.slug;
+              catName = catRow.name;
+            }
+          }
+          const resolvedWeight = resolveProductWeight({
+            title,
+            weight_kg: mlLogistics.weight_kg,
+            category_slug: catSlug,
+            category_name: catName,
+            category_default_weight_grams: catDefaultGrams,
+            metadata,
+          });
+          if (resolvedWeight.weight_kg !== null) {
+            finalWeightKg = resolvedWeight.weight_kg;
+            finalWeightSource = resolvedWeight.weight_source;
+            finalWeightRule = resolvedWeight.matched_rule;
+          }
+        }
+
+        if (finalWeightSource) {
+          metadata.weight_source = finalWeightSource;
+          if (finalWeightRule) metadata.weight_estimated_rule = finalWeightRule;
+        }
+        if (mlLogistics.weight_kg !== null && finalWeightSource === 'real' && rawItem.raw_payload?.shipping?.dimensions) {
+          metadata.packaging_included = true;
+        }
+
         const { data: newProd, error: prodErr } = await supabase
           .from('products')
           .insert({
@@ -2330,7 +2374,7 @@ Deno.serve(async (req) => {
             brand_id: resolvedBrandId,
             status: initialProductStatus, // set to pending_taxonomy_review if any taxonomy is pending
             is_active: initialIsActive,
-            ...(mlLogistics.weight_kg !== null ? { weight_kg: mlLogistics.weight_kg } : {}),
+            ...(finalWeightKg !== null ? { weight_kg: finalWeightKg } : {}),
             ...(mlLogistics.dimensions !== null ? { dimensions: mlLogistics.dimensions } : {}),
             metadata
           })
