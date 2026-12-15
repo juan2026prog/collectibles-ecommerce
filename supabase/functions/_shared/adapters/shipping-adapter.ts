@@ -6,11 +6,11 @@ import {
   buildDacAccountKey,
   getOrCreateDacSession,
 } from "../dac-client.ts";
-import { buildPhysicalPackages } from "../dac-package-engine.ts";
+import { buildPhysicalPackages, resolveAuthoritativeItems } from "../dac-package-engine.ts";
 import {
   resolveSoyDeliveryOrigin,
   validateSoyDeliveryRecipient,
-  computeSoyDeliverySchedule,
+  resolveSoyDeliveryScheduleForSuborder,
   computeSoyDeliveryPackageSpecs,
 } from "../soydelivery.ts";
 
@@ -387,36 +387,51 @@ export class SoyDeliveryAdapter implements ShippingAdapter {
       }
       const origin = originRes.origin;
 
-      // Resolve items for package weight/size calculation
-      let itemRows: any[] = [];
-      if (subData?.parent_order_id) {
-        let itemsQuery = supabaseClient
+      // Resolve items for package weight/size calculation (prefer suborder_id, fallback to order_id + vendor_id)
+      let itemRows: Array<{ quantity?: number; weight_kg?: number }> = [];
+      if (subData?.id) {
+        const { data: subItems } = await supabaseClient
           .from('order_items')
-          .select('quantity, products(weight_kg)')
-          .eq('order_id', subData.parent_order_id);
-        if (subData.vendor_id) {
-          itemsQuery = itemsQuery.eq('vendor_id', subData.vendor_id);
-        } else {
-          itemsQuery = itemsQuery.is('vendor_id', null);
+          .select('product_id, variant_id, quantity')
+          .eq('suborder_id', subData.id);
+
+        let rawItems = subItems || [];
+        if (rawItems.length === 0 && subData.parent_order_id) {
+          let fallbackQuery = supabaseClient
+            .from('order_items')
+            .select('product_id, variant_id, quantity')
+            .eq('order_id', subData.parent_order_id);
+          fallbackQuery = subData.vendor_id
+            ? fallbackQuery.eq('vendor_id', subData.vendor_id)
+            : fallbackQuery.is('vendor_id', null);
+          const { data: fetchedItems } = await fallbackQuery;
+          rawItems = fetchedItems || [];
         }
-        const { data: fetchedItems } = await itemsQuery;
-        itemRows = (fetchedItems || []).map((it: any) => ({
-          quantity: it.quantity,
-          weight_kg: it.products?.weight_kg,
-        }));
+
+        if (rawItems.length > 0) {
+          const authoritative = await resolveAuthoritativeItems(
+            supabaseClient,
+            rawItems.map((it: any) => ({
+              product_id: it.product_id,
+              variant_id: it.variant_id,
+              quantity: Number(it.quantity) || 1,
+            }))
+          );
+          itemRows = authoritative.map((a) => ({
+            quantity: a.quantity,
+            weight_kg: a.unitWeightKg ?? undefined,
+          }));
+        }
       }
 
       const pkgSpecs = computeSoyDeliveryPackageSpecs(itemRows, weight, quantity);
 
-      // Resolve cutoff time for scheduling (SD-007)
-      const { data: cutoffSetting } = await supabaseClient
-        .from('site_settings')
-        .select('value')
-        .eq('key', 'shipping_soydelivery_cutoff_time')
-        .maybeSingle();
-      const schedule = computeSoyDeliverySchedule({
-        cutoffTime: cutoffSetting?.value || "15:00",
-      });
+      // Resolve full schedule (global + vendor + persisted snapshot) in America/Montevideo (SD-007)
+      const schedule = await resolveSoyDeliveryScheduleForSuborder(
+        supabaseClient,
+        subData?.vendor_id ?? null,
+        shippingAddress?.flex_schedule || null
+      );
 
       // Staging-only carrier simulation (strict exact hostname check — impossible to activate in production cobtsgkwcftvexaarwmo)
       const runtimeSupabaseUrl = Deno.env.get("SUPABASE_URL") || "";
@@ -471,16 +486,31 @@ export class SoyDeliveryAdapter implements ShippingAdapter {
         ? "http://testing.soydelivery.com.uy/rest"
         : "https://soydelivery.com.uy/rest";
 
-      // 3. Authenticate
-      const authRes = await fetch(`${baseUrl}/sdws_autenticar`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ApiId: Number(apiId),
-          ApiKey: String(apiKey).trim()
-        }),
-        signal: AbortSignal.timeout(12000),
-      });
+      // 3. Authenticate (stateless read-only token request: safe to retry transient connection resets)
+      let authRes: Response | null = null;
+      let lastAuthErr: any = null;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          authRes = await fetch(`${baseUrl}/sdws_autenticar`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Connection': 'close' },
+            body: JSON.stringify({
+              ApiId: Number(apiId),
+              ApiKey: String(apiKey).trim()
+            }),
+            signal: AbortSignal.timeout(12000),
+          });
+          break;
+        } catch (authNetErr: any) {
+          lastAuthErr = authNetErr;
+          if (attempt < 3) {
+            await new Promise((r) => setTimeout(r, attempt * 350));
+          }
+        }
+      }
+      if (!authRes) {
+        throw lastAuthErr || new Error("SoyDelivery Auth connection failed");
+      }
 
       if (!authRes.ok) {
         throw new Error(`SoyDelivery Auth HTTP ${authRes.status}`);

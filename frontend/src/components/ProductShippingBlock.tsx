@@ -1,6 +1,8 @@
-import React, { useMemo } from 'react';
-import { Truck, Store, Clock, ShieldCheck, Check, PackageCheck, AlertTriangle } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Truck, Store, Clock } from 'lucide-react';
 import { getNextDispatchDate } from '../lib/dispatchCalculator';
+import { computeFlexScheduleFromSettings } from '../lib/flexSchedule';
+import { supabase } from '../lib/supabase';
 
 interface ShippingSettings {
   dac?: { active?: boolean; fixed_cost?: string | number };
@@ -42,14 +44,49 @@ export default function ProductShippingBlock({
     product?.shipping_type === 'international_courier_direct'
   );
   const isPickupOnly = Boolean(product?.metadata?.pickup_only || product?.dimensions?.pickup_only);
+  const [globalSettings, setGlobalSettings] = useState<Record<string, string | undefined>>({});
+
+  useEffect(() => {
+    let active = true;
+    supabase
+      .from('site_settings')
+      .select('key, value')
+      .in('key', [
+        'shipping_soydelivery_enabled',
+        'shipping_soydelivery_cutoff_time',
+        'shipping_soydelivery_cutoff_saturday',
+        'shipping_soydelivery_cutoff_time_saturday',
+        'shipping_soydelivery_operating_weekdays',
+        'shipping_soydelivery_holidays',
+        'shipping_holidays',
+        'free_shipping_threshold',
+      ])
+      .then(({ data }) => {
+        if (!active || !data) return;
+        const map: Record<string, string | undefined> = {};
+        for (const row of data) {
+          map[row.key] = row.value;
+        }
+        setGlobalSettings(map);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const isGlobalFlexEnabled = globalSettings['shipping_soydelivery_enabled'] !== 'false';
+  const flexSchedule = useMemo(
+    () => computeFlexScheduleFromSettings(globalSettings),
+    [globalSettings]
+  );
 
   const defaultCollectiblesSettings: ShippingSettings = {
     dac: { active: true },
-    ues: { active: true },
-    soydelivery: { active: true },
+    soydelivery: { active: isGlobalFlexEnabled },
     pickup: { active: true, address: 'Vázquez 1418, Montevideo', hours: 'Lun a Vie 12:00 a 19:00, Sáb 10:00 a 14:00' },
-    cutoff_time: '16:00',
-    dispatch_days: ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'],
+    cutoff_time: flexSchedule.activeCutoffTime || '15:00',
+    dispatch_days: ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'],
+    free_shipping_from: globalSettings['free_shipping_threshold'] ? Number(globalSettings['free_shipping_threshold']) : undefined,
     preparation_days: 0
   };
 
@@ -65,7 +102,7 @@ export default function ProductShippingBlock({
   const activeCarriers: string[] = [];
   if (settings.dac?.active && !isPickupOnly) activeCarriers.push('DAC');
   if (settings.ues?.active && !isPickupOnly) activeCarriers.push('UES');
-  if (settings.soydelivery?.active && !isPickupOnly) activeCarriers.push('Envío rápido a domicilio — Flex');
+  if (settings.soydelivery?.active && isGlobalFlexEnabled && !isPickupOnly) activeCarriers.push('Envío rápido a domicilio — Flex');
   if (settings.correo_uruguayo?.active && !isPickupOnly) activeCarriers.push('Correo Uruguayo');
   if (settings.manual?.active && !isPickupOnly && settings.manual.method_name) activeCarriers.push(settings.manual.method_name);
 

@@ -89,72 +89,11 @@ const checkoutSchema = z.object({
   checkout_request_key: z.string().trim().min(8).max(128).optional(),
 });
 
-const FLEX_NEAR = new Set([
-  "Buceo", "Carrasco", "Carrasco Norte", "Flor de Maronas", "Las Canteras", "Malvin", "Malvin Norte", "Maronas", "Playa Verde", "Pocitos Nuevo", "Puerto Buceo", "Punta Gorda", "Union",
-  "Aguada", "Barrio Sur", "Centro", "Ciudad Vieja", "Cordon", "Goes", "Jacinto Vera", "La Blanqueada", "La Comercial", "La Figurita", "Larranaga", "Palermo", "Parque Batlle", "Parque Rodo", "Pocitos", "Punta Carretas", "Reducto", "Tres Cruces", "Villa Biarritz", "Villa Dolores", "Villa Munoz",
-  "Aires Puros", "Arroyo Seco", "Atahualpa", "Bella Vista", "Belvedere", "Bolivar", "Brazo Oriental", "Capurro", "Casavalle", "Castro", "Cerrito", "Ituzaingo", "Jardines Hipodromo", "La Teja", "Las Acacias", "Lavalleja", "Marconi", "Paso de las Duranas", "Paso Molino", "Penarol", "Piedras Blancas", "Prado", "Sayago", "Villa Espanola",
-]);
-
-const FLEX_MEDIUM = new Set([
-  "Casabo", "Cerro", "La Paloma", "Nuevo Paris", "Pajas Blancas", "Paso de la Arena", "Punta Espinillo", "Santiago Vazquez", "Tres Ombues", "Victoria", "Villa del Cerro",
-  "Abayuba", "Colon", "Conciliacion", "Cuchilla Pereira", "Lezica", "Melilla",
-  "Manga", "Toledo Chico", "Villa Garcia",
-  "Banados de Carrasco", "Bella Italia", "Chacarita", "Punta Rieles",
-  "Ciudad de la Costa", "Colinas de Carrasco", "El Pinar", "Lagomar", "Lomas de Solymar", "Parque Carrasco", "Paso de Carrasco", "Shangrila", "Solymar",
-]);
-
-const FLEX_FAR = new Set([
-  "La Paz", "Las Piedras", "Progreso",
-  "Barros Blancos", "Joaquin Suarez", "Pando", "Toledo",
-  "Ciudad de Canelones", "Canelones",
-]);
-
 function normalizeLocation(value?: string | null) {
   return (value || "")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .trim();
-}
-
-function calculateShipping(city: string, department: string, subtotal: number, freeShippingThreshold = 4000) {
-  if (subtotal >= freeShippingThreshold) return 0;
-  if (!city || !department) return 350;
-
-  const normalizedCity = normalizeLocation(city);
-  const normalizedDepartment = normalizeLocation(department);
-
-  if (FLEX_NEAR.has(normalizedCity)) return 169;
-  if (FLEX_MEDIUM.has(normalizedCity)) return 200;
-  if (FLEX_FAR.has(normalizedCity)) return 290;
-  if (normalizedDepartment === "Montevideo") return 200;
-  return 350;
-}
-
-function isLocationInSoyDeliveryZone(department?: string | null, city?: string | null): boolean {
-  if (!department || !city) return false;
-  
-  const normDept = normalizeLocation(department).toLowerCase();
-  const normCity = normalizeLocation(city).toLowerCase();
-  
-  if (normDept === "montevideo") {
-    return true;
-  }
-  
-  if (normDept === "san jose") {
-    return normCity === "ciudad del plata";
-  }
-  
-  if (normDept === "canelones") {
-    const coveredCanelones = new Set([
-      "ciudad de la costa", "colinas de carrasco", "el pinar", "lagomar", "lomas de solymar",
-      "parque carrasco", "paso de carrasco", "shangrila", "solymar",
-      "la paz", "las piedras", "progreso", "barros blancos", "joaquin suarez", "pando", "toledo",
-      "ciudad de canelones", "canelones"
-    ]);
-    return coveredCanelones.has(normCity);
-  }
-  
-  return false;
 }
 
 const URUGUAY_DEPARTMENTS = new Set([
@@ -1538,7 +1477,7 @@ function sanitizePayloadForLogging(data: any) {
           isSoyDeliveryEnabledGlobally &&
           isSoyDeliveryGlobalProviderActive &&
           isVendorCovered &&
-          isLocationInSoyDeliveryZone(cpPoint.department, cpPoint.barrio || cpPoint.city, enabledSoyDeliveryZones);
+          isSoyDeliveryCovered(cpPoint.department, cpPoint.barrio || cpPoint.city, enabledSoyDeliveryZones);
         const canCpDac = globalProvidersMap['dac'] === true;
 
         const requestedCarrier = selection?.collectibles_pickup_carrier;
@@ -1710,7 +1649,8 @@ function sanitizePayloadForLogging(data: any) {
       }
 
       if (shippingProvider === 'soydelivery') {
-        lastFlexScheduleSnapshot = computeSoyDeliverySchedule(new Date(), {
+        lastFlexScheduleSnapshot = computeSoyDeliverySchedule({
+          now: new Date(),
           cutoffTime: flexScheduleOptions.cutoffWeekday,
           cutoffSaturday: flexScheduleOptions.cutoffSaturday,
           operatingWeekdays: flexScheduleOptions.operatingWeekdays,
@@ -2172,7 +2112,8 @@ function sanitizePayloadForLogging(data: any) {
 
     const flexScheduleSnapshot = lastFlexScheduleSnapshot || (
       subordersList.some((s: any) => s.shipping_provider === 'soydelivery')
-        ? computeSoyDeliverySchedule(new Date(), {
+        ? computeSoyDeliverySchedule({
+            now: new Date(),
             cutoffTime: flexScheduleOptions.cutoffWeekday,
             cutoffSaturday: flexScheduleOptions.cutoffSaturday,
             operatingWeekdays: flexScheduleOptions.operatingWeekdays,

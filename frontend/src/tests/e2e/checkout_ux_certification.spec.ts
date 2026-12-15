@@ -342,4 +342,44 @@ test.describe('Checkout UX Certification Suite', () => {
     await expect(rightCol.getByText('Figura Luffy Gear 5 Collectibles')).toBeVisible();
     await page.screenshot({ path: path.join(evidenceDir, 'mobile_step2_expanded.png'), fullPage: true });
   });
+
+  test('Exclusive reception modes: no Retiro en local under Recibir mi pedido, incomplete address notice, and clean mode switching', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await setupCheckoutFixture(page, { cart: multiVendorCart });
+    await fillStep1AndContinue(page);
+
+    const packagesBlock = page.locator('#shipping-packages-block');
+    const modeSelector = page.getByTestId('checkout-reception-mode-selector');
+
+    // 1. In Retiro en local mode: only Retiro en local is shown in packages, no delivery operators
+    await expect(packagesBlock.getByText('Retiro en local').first()).toBeVisible();
+    await expect(packagesBlock.getByText(/Envío rápido a domicilio — Flex/i)).toHaveCount(0);
+    await expect(packagesBlock.getByText('DAC a domicilio')).toHaveCount(0);
+    await expect(packagesBlock.getByText('Retiro en agencia DAC')).toHaveCount(0);
+    await expect(page.getByText('2. Dirección de entrega')).toHaveCount(0);
+
+    // 2. Switch to Recibir mi pedido with incomplete address -> no Retiro en local, incomplete address notice shown
+    await modeSelector.getByText('Recibir mi pedido').click();
+    await expect(page.getByText('2. Dirección de entrega')).toBeVisible();
+    await expect(packagesBlock.getByText('Retiro en local')).toHaveCount(0);
+    await expect(
+      packagesBlock.getByText('Completá tu dirección para consultar las opciones de envío disponibles.').first()
+    ).toBeVisible();
+
+    // 3. Complete Montevideo address -> Flex and DAC a domicilio appear, Retiro en local stays hidden
+    await page.locator('#shipping-department select').selectOption('Montevideo');
+    await page.locator('#shipping-street input').fill('Av. 18 de Julio 1234');
+    await page.locator('select').nth(1).selectOption('Centro');
+
+    await expect(packagesBlock.getByText(/Envío rápido a domicilio — Flex/i).first()).toBeVisible({ timeout: 10000 });
+    await expect(packagesBlock.getByText('DAC a domicilio').first()).toBeVisible();
+    await expect(packagesBlock.getByText('Retiro en local')).toHaveCount(0);
+
+    // 4. Switch back to Retiro en local -> delivery operators hidden, address section hidden, Retiro en local restored
+    await modeSelector.getByText('Retiro en local').click();
+    await expect(packagesBlock.getByText('Retiro en local').first()).toBeVisible();
+    await expect(packagesBlock.getByText(/Envío rápido a domicilio — Flex/i)).toHaveCount(0);
+    await expect(packagesBlock.getByText('DAC a domicilio')).toHaveCount(0);
+    await expect(page.getByText('2. Dirección de entrega')).toHaveCount(0);
+  });
 });

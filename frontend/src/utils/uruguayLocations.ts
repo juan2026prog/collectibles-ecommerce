@@ -48,50 +48,18 @@ export function calculateShipping(
   freeShippingThreshold = 0,
   zonePrices?: { near?: number; medium?: number; far?: number; fallback?: number }
 ): number {
-  if (!city || !department) return zonePrices?.fallback ?? 350; // default unknown
+  if (!city || !department) return zonePrices?.fallback ?? 350;
 
-  const normDept = normalizeLocationString(department);
-  const normCity = normalizeLocationString(city);
-
-  const flexNear = [
-    'buceo','carrasco','carrasco norte','flor de maronas','las canteras','malvin','malvin norte','maronas','playa verde','pocitos nuevo','puerto buceo','punta gorda','union',
-    'aguada','barrio sur','centro','ciudad vieja','cordon','goes','jacinto vera','la blanqueada','la comercial','la figurita','larranaga','palermo','parque batlle','parque rodo','pocitos','punta carretas','reducto','tres cruces','villa biarritz','villa dolores','villa munoz',
-    'aires puros','arroyo seco','atahualpa','bella vista','belvedere','bolivar','brazo oriental','capurro','casavalle','castro','cerrito','ituzaingo','jardines hipodromo','la teja','las acacias','lavalleja','marconi','paso de las duranas','paso molino','penarol','piedras blancas','prado','sayago','villa espanola'
-  ];
-
-  const flexMedium = [
-    'casabo','cerro','la paloma','nuevo paris','pajas blancas','paso de la arena','punta espinillo','santiago vazquez','tres ombues','victoria','villa del cerro',
-    'abayuba','colon','conciliacion','cuchilla pereira','lezica','melilla',
-    'manga','toledo chico','villa garcia',
-    'banados de carrasco','bella italia','chacarita','punta rieles',
-    'ciudad de la costa','colinas de carrasco','el pinar','lagomar','lomas de solymar','parque carrasco','paso de carrasco','shangrila','solymar'
-  ];
-
-  const flexFar = [
-    'la paz','las piedras','progreso',
-    'barros blancos','joaquin suarez','pando','toledo',
-    'ciudad de canelones','canelones','ciudad del plata'
-  ];
-
-  let price = zonePrices?.fallback ?? 350; // base (interior)
-
-  if (flexNear.includes(normCity)) {
-    price = zonePrices?.near ?? 169;
-  } else if (flexMedium.includes(normCity)) {
-    price = zonePrices?.medium ?? 200;
-  } else if (flexFar.includes(normCity)) {
-    price = zonePrices?.far ?? 290;
-  } else if (normDept === 'montevideo') {
-    // If it's in Montevideo but somehow not in the list, fallback to medium
-    price = zonePrices?.medium ?? 200;
-  }
-
-  // Free shipping logic (only when a positive threshold > 0 is configured/enabled)
   if (freeShippingThreshold > 0 && total >= freeShippingThreshold) {
     return 0;
   }
 
-  return price;
+  const zone = getSoyDeliveryZoneForLocation(department, city);
+  if (zone === 'near') return zonePrices?.near ?? 169;
+  if (zone === 'medium') return zonePrices?.medium ?? 200;
+  if (zone === 'far') return zonePrices?.far ?? 290;
+
+  return zonePrices?.fallback ?? 350;
 }
 
 export function normalizeLocationString(str: string): string {

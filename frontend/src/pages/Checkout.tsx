@@ -27,7 +27,7 @@ import { classifyHost } from '../lib/marketEngine/domainMarketResolver';
 import { classifyCheckoutHandoff, readCheckoutHandoff, saveCheckoutHandoff, clearCheckoutHandoff, withCheckoutTimeout, type CheckoutHandoff, type CheckoutReturnDecision } from '../lib/checkout-navigation';
 import { clearRecoveredCheckout, checkoutFingerprint } from '../lib/checkout-recovery';
 import { normalizeUruguayAddress, isUruguayHomeAddressComplete } from '../lib/addressNormalization';
-import { buildShippingQuoteSignature, isAddressCompleteForDelivery, isValidShippingCost, sanitizeDacCheckoutError, resolveDefaultPackageMethod, resolveCollectiblesPickupPoint, type SuborderShippingSelection } from '../lib/checkoutShipping';
+import { buildShippingQuoteSignature, filterShippingOptionsByReceptionMode, isAddressCompleteForDelivery, isValidShippingCost, sanitizeDacCheckoutError, resolveDefaultPackageMethod, resolveCollectiblesPickupPoint, type ReceptionMode, type SuborderShippingSelection } from '../lib/checkoutShipping';
 import { fetchPublicShippingProviders, type ShippingProvidersLoadStatus } from '../lib/shippingProviders';
 import {
   computeFlexSchedule,
@@ -486,7 +486,8 @@ export default function Checkout() {
       localStorage.setItem("user_selected_country", form.country);
     }
   }, [form.country]);
-  const [shippingMethod, setShippingMethod] = useState<'delivery' | 'pickup'>('delivery');
+  const [receptionMode, setReceptionMode] = useState<ReceptionMode>('pickup');
+  const [shippingMethod, setShippingMethod] = useState<'delivery' | 'pickup'>('pickup');
   const [publicPaymentProviders, setPublicPaymentProviders] = useState<PublicPaymentProvider[]>([]);
   const [bankPromos, setBankPromos] = useState<BankPromo[]>([]);
   const [selectedPromo, setSelectedPromo] = useState<BankPromo | null>(null);
@@ -739,7 +740,7 @@ export default function Checkout() {
     return items.find(item => getStoreKey(item) === storeKey)?.vendor_name || 'Vendedor';
   };
 
-  const getVendorShippingOptions = (storeKey: string, groupTotal: number) => {
+  const getVendorShippingOptions = (storeKey: string, groupTotal: number, modeOverride?: ReceptionMode) => {
     if (storeKey === 'international') {
       return [{
         id: 'international_courier_direct',
@@ -1020,7 +1021,7 @@ export default function Checkout() {
     // 4. UES
     const uesActive = isPlatform ? false : !!s.ues?.active;
     const uesGlobalActive = !!globalProviders['ues'];
-    if (uesActive && uesGlobalActive) {
+    if (uesActive && uesGlobalActive && addressComplete) {
       options.push({
         id: 'ues',
         name: 'UES',
@@ -1033,7 +1034,7 @@ export default function Checkout() {
         id: 'ues',
         name: 'UES',
         available: false,
-        reason: 'No habilitado por el vendedor.',
+        reason: uesActive && uesGlobalActive ? 'Completá tu dirección para consultar las opciones de envío disponibles.' : 'No habilitado por el vendedor.',
         show: false
       });
     }
@@ -1041,7 +1042,7 @@ export default function Checkout() {
     // 5. Correo Uruguayo
     const correoActive = isPlatform ? false : !!s.correo_uruguayo?.active;
     const correoGlobalActive = !!globalProviders['correo_uruguayo'];
-    if (correoActive && correoGlobalActive) {
+    if (correoActive && correoGlobalActive && addressComplete) {
       options.push({
         id: 'correo_uruguayo',
         name: 'Correo Uruguayo',
@@ -1054,7 +1055,7 @@ export default function Checkout() {
         id: 'correo_uruguayo',
         name: 'Correo Uruguayo',
         available: false,
-        reason: 'No habilitado por el vendedor.',
+        reason: correoActive && correoGlobalActive ? 'Completá tu dirección para consultar las opciones de envío disponibles.' : 'No habilitado por el vendedor.',
         show: false
       });
     }
@@ -1067,7 +1068,7 @@ export default function Checkout() {
     const hasFixed = fixedCost !== null && !isNaN(fixedCost);
     const hasCoordinar = JSON.stringify(s.manual || {}).toLowerCase().includes('coordinar') || String(s.manual?.fixed_cost || '').toLowerCase().includes('coordinar') || String(s.manual?.fixed_price || '').toLowerCase().includes('coordinar');
     
-    if (manualActive && (hasFixed || hasCoordinar)) {
+    if (manualActive && addressComplete && (hasFixed || hasCoordinar)) {
       options.push({
         id: 'manual',
         name: s.manual?.method_name || 'Envío manual / propio',
@@ -1081,12 +1082,12 @@ export default function Checkout() {
         id: 'manual',
         name: 'Envío manual / propio',
         available: false,
-        reason: 'No habilitado por el vendedor.',
+        reason: manualActive && (hasFixed || hasCoordinar) ? 'Completá tu dirección para consultar las opciones de envío disponibles.' : 'No habilitado por el vendedor.',
         show: false
       });
     }
 
-    return options;
+    return filterShippingOptionsByReceptionMode(options, modeOverride ?? receptionMode, storeKey);
   };
 
   const uniqueStoreKeys = Array.from(new Set(items.map(item => getStoreKey(item))));
@@ -1253,10 +1254,18 @@ export default function Checkout() {
       const sdPlatformCov = sdPlatformEnabled && isLocationInSoyDeliveryZone(form.department, resolvedCity, enabledSdZones);
 
       uniqueStoreKeys.forEach(storeKey => {
+        if (storeKey === 'international') {
+          if (updated[storeKey]?.method !== 'international_courier_direct') {
+            updated[storeKey] = { method: 'international_courier_direct', selectedAgency: null };
+            changed = true;
+          }
+          return;
+        }
+
         const isCollectiblesGroup = storeKey === 'collectibles' || storeKey === 'platform';
         const v = vendorsData[storeKey];
 
-        if (!updated[storeKey]) {
+        if (!updated[storeKey] && receptionMode === 'pickup') {
           const defaultMethod = resolveDefaultPackageMethod({
             storeKey,
             country: form.country,
@@ -1266,16 +1275,18 @@ export default function Checkout() {
             settings,
             globalProviders,
           });
-          updated[storeKey] = {
-            method: defaultMethod,
-            selectedAgency: null
-          };
-          changed = true;
+          if (defaultMethod === 'pickup') {
+            updated[storeKey] = {
+              method: 'pickup',
+              selectedAgency: null
+            };
+            changed = true;
+          }
           return;
         }
 
-        const currentMethod = updated[storeKey].method;
-        const currentAgency = updated[storeKey].selectedAgency;
+        const currentMethod = updated[storeKey]?.method;
+        const currentAgency = updated[storeKey]?.selectedAgency;
         const isExplicitUserChoice = userSelectedMethodsRef.current.has(storeKey);
 
         // Invalidate DAC agency if department changed and agency belongs to another department
@@ -1292,23 +1303,52 @@ export default function Checkout() {
           changed = true;
         }
 
-        if (isCollectiblesGroup && currentMethod !== 'pickup') {
-          if (currentMethod === 'soydelivery' && !sdPlatformCov) {
-            updated[storeKey] = { method: 'dac_home', selectedAgency: null };
-            changed = true;
-            if (isExplicitUserChoice) {
-              nextNotices[storeKey] = 'Envío rápido a domicilio — Flex no tiene cobertura en el destino seleccionado; cambiamos este paquete a DAC a domicilio.';
+        const groupTotal = items
+          .filter(it => getStoreKey(it) === storeKey)
+          .reduce((sum, it) => sum + it.price * it.quantity, 0);
+        const modeOpts = getVendorShippingOptions(storeKey, groupTotal, receptionMode);
+
+        if (receptionMode === 'pickup') {
+          const pickupOpt = modeOpts.find(o => o.id === 'pickup' && o.available);
+          if (pickupOpt) {
+            if (currentMethod !== 'pickup') {
+              updated[storeKey] = { method: 'pickup', selectedAgency: null };
+              changed = true;
             }
-          } else if (currentMethod === 'dac_agency' && form.department === 'Montevideo') {
-            updated[storeKey] = { method: sdPlatformCov ? 'soydelivery' : 'dac_home', selectedAgency: null };
-            changed = true;
-          } else if (!isExplicitUserChoice && sdPlatformCov && currentMethod !== 'soydelivery') {
-            updated[storeKey] = { method: 'soydelivery', selectedAgency: null };
-            changed = true;
-          } else if (!isExplicitUserChoice && !sdPlatformCov && currentMethod === 'delivery') {
-            updated[storeKey] = { method: 'dac_home', selectedAgency: updated[storeKey].selectedAgency || null };
+          } else if (updated[storeKey]) {
+            delete updated[storeKey];
             changed = true;
           }
+          return;
+        }
+
+        // receptionMode === 'delivery': never keep 'pickup' or any unavailable/hidden option
+        const currentOptAvailable = currentMethod && modeOpts.some(o => o.id === currentMethod && o.available);
+        if (!currentOptAvailable) {
+          const preferred =
+            modeOpts.find(o => o.id === 'soydelivery' && o.available) ||
+            modeOpts.find(o => o.id === 'dac_home' && o.available) ||
+            modeOpts.find(o => o.id === 'dac_agency' && o.available) ||
+            modeOpts.find(o => o.id === 'collectibles_pickup' && o.available) ||
+            modeOpts.find(o => o.available);
+
+          if (currentMethod === 'soydelivery' && !sdPlatformCov && isCollectiblesGroup && isExplicitUserChoice && preferred?.id === 'dac_home') {
+            nextNotices[storeKey] = 'Envío rápido a domicilio — Flex no tiene cobertura en el destino seleccionado; cambiamos este paquete a DAC a domicilio.';
+          }
+
+          if (preferred) {
+            updated[storeKey] = {
+              method: preferred.id as any,
+              selectedAgency: preferred.id === 'dac_agency' ? (currentAgency || null) : null,
+            };
+            changed = true;
+          } else if (updated[storeKey]) {
+            delete updated[storeKey];
+            changed = true;
+          }
+        } else if (isCollectiblesGroup && !isExplicitUserChoice && sdPlatformCov && currentMethod !== 'soydelivery') {
+          updated[storeKey] = { method: 'soydelivery', selectedAgency: null };
+          changed = true;
         }
       });
 
@@ -1318,7 +1358,7 @@ export default function Checkout() {
     if (Object.keys(nextNotices).length > 0) {
       setShippingMethodNotices(prev => ({ ...prev, ...nextNotices }));
     }
-  }, [vendorsData, uniqueStoreKeys, form.country, form.department, form.barrio, form.city, settings, globalProviders]);
+  }, [vendorsData, uniqueStoreKeys, form.country, form.department, form.barrio, form.city, form.street, settings, globalProviders, receptionMode]);
 
   // Destination type based on shipping form in Uruguay
   let destinationType = 'no_local_delivery';
@@ -1377,18 +1417,29 @@ export default function Checkout() {
   });
 
   useEffect(() => {
-    if (shippingMethod === 'pickup' && hasPickupError) {
-      setShippingMethod('delivery');
+    if (Object.keys(vendorsData).length === 0) return;
+    const domesticKeys = uniqueStoreKeys.filter(k => k !== 'international');
+    if (domesticKeys.length === 0) return;
+    const anyPickupEligible = domesticKeys.some(k => {
+      if (k === 'collectibles' || k === 'platform') return true;
+      const v = vendorsData[k];
+      if (!v) return false;
+      const pickupActive = !!v.shipping_settings?.pickup?.active;
+      const pickupAddress = v.shipping_settings?.pickup?.address?.trim() || v.default_address?.address?.trim();
+      return pickupActive && !!pickupAddress;
+    });
+    if (!anyPickupEligible && receptionMode === 'pickup') {
+      setReceptionMode('delivery');
+      setShowAddressInputForPickup(true);
     }
-  }, [hasPickupError, shippingMethod]);
+  }, [vendorsData, uniqueStoreKeys, receptionMode]);
 
-  // Synchronize legacy shippingMethod & selectedShippingMethod from subordersShipping
+  // Synchronize legacy shippingMethod & selectedShippingMethod from explicit receptionMode
   useEffect(() => {
-    if (!hasAnyDelivery) {
-      setShippingMethod('pickup');
+    setShippingMethod(receptionMode);
+    if (receptionMode === 'pickup') {
       setSelectedShippingMethod('pickup');
     } else {
-      setShippingMethod('delivery');
       if (hasAnyDacAgency && !hasAnyHomeDelivery) {
         setSelectedShippingMethod('dac_agency');
       } else if (hasAnyDac) {
@@ -1397,7 +1448,7 @@ export default function Checkout() {
         setSelectedShippingMethod('delivery');
       }
     }
-  }, [hasAnyDelivery, hasAnyDac, hasAnyDacAgency, hasAnyHomeDelivery]);
+  }, [receptionMode, hasAnyDac, hasAnyDacAgency, hasAnyHomeDelivery]);
 
   // Load DAC agencies when department changes (non-Montevideo) and at least one package uses dac_agency
   useEffect(() => {
@@ -1531,11 +1582,11 @@ export default function Checkout() {
 
     const requiresCustomerDepartment = hasAnyHomeDelivery || hasAnyDacAgency;
     if (!hasAnyDelivery || (requiresCustomerDepartment && !form.department)) {
-      setDacShippingCost(hasAnyDelivery ? null : 0);
+      setDacShippingCost(receptionMode === 'delivery' || hasAnyDelivery ? null : 0);
       setDacShippingError(null);
       setDetectedKOficina(null);
       setVendorShippingCosts({});
-      setDacCalculationStatus('idle');
+      setDacCalculationStatus(receptionMode === 'delivery' || hasAnyDelivery ? 'missing_data' : 'idle');
       return;
     }
 
@@ -2564,7 +2615,7 @@ export default function Checkout() {
     });
     if (hasAnyPickupError) return true;
 
-    if (hasAnyDelivery) {
+    if (receptionMode === 'delivery' || hasAnyDelivery) {
       if (dacCalculationStatus === 'loading' || dacCalculationStatus === 'error' || dacCalculationStatus === 'missing_data') {
         return true;
       }
@@ -2840,6 +2891,7 @@ export default function Checkout() {
         reservation_id: activeReservationId || undefined,
         payment_method: paymentMethod,
         currency: cartCurrencyInfo.canonicalCurrency || (form.country === 'Argentina' ? 'USD' : (selectedCurrency || 'UYU')),
+        reception_mode: form.country === 'Uruguay' && uniqueStoreKeys.some(k => k !== 'international') ? receptionMode : undefined,
         shipping_method: primaryMethod,
         shipping_address: {
           first_name: form.first_name,
@@ -3044,7 +3096,7 @@ export default function Checkout() {
     }
 
     // 1. Mandatory base fields (only when at least one package requires delivery)
-    if (hasAnyDelivery) {
+    if (receptionMode === 'delivery' || hasAnyDelivery) {
       if (!form.department) {
         errorsList.push({
           field: 'department',
@@ -3245,7 +3297,7 @@ export default function Checkout() {
         return false;
       }
 
-      if (hasAnyDelivery) {
+      if (receptionMode === 'delivery' || hasAnyDelivery) {
         if (!form.phone || !form.phone.trim()) return false;
         if ((hasAnyHomeDelivery || hasAnyDacAgency) && !form.department) return false;
 
@@ -3598,11 +3650,11 @@ export default function Checkout() {
                   {form.country === 'Uruguay' && uniqueStoreKeys.some(k => k !== 'international') && (() => {
                     const domesticKeys = uniqueStoreKeys.filter(k => k !== 'international');
                     const anyPickupEligible = domesticKeys.some(k => {
-                      const opts = getVendorShippingOptions(k, items.filter(i => getStoreKey(i) === k).reduce((s, it) => s + it.price * it.quantity, 0));
+                      const opts = getVendorShippingOptions(k, items.filter(i => getStoreKey(i) === k).reduce((s, it) => s + it.price * it.quantity, 0), 'pickup');
                       return opts.some(o => o.id === 'pickup' && o.available);
                     });
-                    const isPickupModeActive = !hasAnyDelivery && !showAddressInputForPickup && anyPickupEligible;
-                    const isDeliveryModeActive = hasAnyDelivery || showAddressInputForPickup || !anyPickupEligible;
+                    const isPickupModeActive = receptionMode === 'pickup' && anyPickupEligible;
+                    const isDeliveryModeActive = receptionMode === 'delivery' || !anyPickupEligible;
 
                     return (
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" data-testid="checkout-reception-mode-selector">
@@ -3610,16 +3662,21 @@ export default function Checkout() {
                           type="button"
                           disabled={!anyPickupEligible}
                           onClick={() => {
+                            setReceptionMode('pickup');
                             setShowAddressInputForPickup(false);
+                            setShippingMethodNotices({});
                             setSubordersShipping(prev => {
                               const next = { ...prev };
                               for (const k of domesticKeys) {
                                 const groupTot = items.filter(i => getStoreKey(i) === k).reduce((s, it) => s + it.price * it.quantity, 0);
-                                const opts = getVendorShippingOptions(k, groupTot);
+                                const opts = getVendorShippingOptions(k, groupTot, 'pickup');
                                 const pickupOpt = opts.find(o => o.id === 'pickup' && o.available);
                                 if (pickupOpt) {
                                   userSelectedMethodsRef.current.add(k);
                                   next[k] = { method: 'pickup', selectedAgency: null };
+                                } else {
+                                  userSelectedMethodsRef.current.delete(k);
+                                  delete next[k];
                                 }
                               }
                               return next;
@@ -3649,28 +3706,32 @@ export default function Checkout() {
                         <button
                           type="button"
                           onClick={() => {
+                            setReceptionMode('delivery');
                             setShowAddressInputForPickup(true);
-                            if (isAddressCompleteForDelivery(form)) {
-                              setSubordersShipping(prev => {
-                                const next = { ...prev };
-                                for (const k of domesticKeys) {
-                                  if (next[k]?.method === 'pickup') {
-                                    const groupTot = items.filter(i => getStoreKey(i) === k).reduce((s, it) => s + it.price * it.quantity, 0);
-                                    const opts = getVendorShippingOptions(k, groupTot);
-                                    const preferred =
-                                      opts.find(o => o.id === 'soydelivery' && o.available) ||
-                                      opts.find(o => o.id === 'dac_home' && o.available) ||
-                                      opts.find(o => o.id === 'dac_agency' && o.available) ||
-                                      opts.find(o => o.id === 'collectibles_pickup' && o.available);
-                                    if (preferred) {
-                                      userSelectedMethodsRef.current.add(k);
-                                      next[k] = { method: preferred.id as any, selectedAgency: prev[k]?.selectedAgency || null };
-                                    }
+                            setShippingMethodNotices({});
+                            setSubordersShipping(prev => {
+                              const next = { ...prev };
+                              for (const k of domesticKeys) {
+                                if (!next[k] || next[k].method === 'pickup') {
+                                  const groupTot = items.filter(i => getStoreKey(i) === k).reduce((s, it) => s + it.price * it.quantity, 0);
+                                  const opts = getVendorShippingOptions(k, groupTot, 'delivery');
+                                  const preferred =
+                                    opts.find(o => o.id === 'soydelivery' && o.available) ||
+                                    opts.find(o => o.id === 'dac_home' && o.available) ||
+                                    opts.find(o => o.id === 'dac_agency' && o.available) ||
+                                    opts.find(o => o.id === 'collectibles_pickup' && o.available) ||
+                                    opts.find(o => o.available);
+                                  if (preferred) {
+                                    userSelectedMethodsRef.current.add(k);
+                                    next[k] = { method: preferred.id as any, selectedAgency: prev[k]?.selectedAgency || null };
+                                  } else {
+                                    userSelectedMethodsRef.current.delete(k);
+                                    delete next[k];
                                   }
                                 }
-                                return next;
-                              });
-                            }
+                              }
+                              return next;
+                            });
                           }}
                           className={`p-4 rounded-xl border-2 text-left transition-all flex items-start gap-3 ${
                             isDeliveryModeActive
@@ -3998,7 +4059,7 @@ export default function Checkout() {
                         const groupItems = items.filter(item => getStoreKey(item) === storeKey);
                         const groupTotal = groupItems.reduce((sum, it) => sum + it.price * it.quantity, 0);
                         const options = getVendorShippingOptions(storeKey, groupTotal);
-                        const selection = subordersShipping[storeKey] || { method: 'pickup', selectedAgency: null };
+                        const selection: SuborderShippingSelection = subordersShipping[storeKey] || { method: receptionMode === 'delivery' ? ('' as any) : 'pickup', selectedAgency: null };
                         const vendorName = getVendorName(storeKey);
                         const vData = vendorsData[storeKey];
                         const sSettings = vData?.shipping_settings || {};
@@ -4234,10 +4295,10 @@ export default function Checkout() {
                       })}
                     </div>
                   </div>
-                  {(hasAnyDelivery || showAddressInputForPickup || form.country === 'Argentina') && (
+                  {(receptionMode === 'delivery' || hasAnyDelivery || showAddressInputForPickup || form.country === 'Argentina') && (
                     <div className="space-y-4">
                   {/* SECCIÓN 2: DIRECCIÓN DE ENTREGA (solo si hay envío a domicilio, ingreso manual de dirección o internacional Argentina) */}
-                  {(hasAnyHomeDelivery || showAddressInputForPickup || form.country === 'Argentina') && (
+                  {(receptionMode === 'delivery' || hasAnyHomeDelivery || showAddressInputForPickup || form.country === 'Argentina') && (
                   <div className="space-y-4">
                     <div className="flex items-center justify-between border-b border-neutral-800/80 pb-3">
                       <h3 className="font-bold text-base text-white flex items-center gap-2">
@@ -5122,11 +5183,11 @@ export default function Checkout() {
                     const groupShippingCost = hasQuotedCost ? vendorShippingCosts[storeKey] : null;
 
                     const v = vendorsData[storeKey];
-                    const sel = subordersShipping[storeKey] || { method: 'pickup', selectedAgency: null };
+                    const sel = subordersShipping[storeKey] || { method: receptionMode === 'delivery' ? ('' as any) : 'pickup', selectedAgency: null };
                     const enabledSdZonesSummary = parseEnabledSoyDeliveryZones(settings['shipping_soydelivery_zones']);
                     const sdSellerActiveSummary = (storeKey === 'collectibles' || storeKey === 'platform')
                       ? (settings['shipping_soydelivery_enabled'] !== 'false')
-                      : !!(v && (v as any).has_soydelivery_byoc);
+                      : Boolean(v?.shipping_settings?.soydelivery?.active || (v as any)?.has_soydelivery_byoc);
                     const hasSD = v && sdSellerActiveSummary && globalProviders['soydelivery'] && isSoyDeliveryAvailableForVendor(
                       v.default_address,
                       { department: form.department, city: resolvedCityForShipping },
@@ -5184,7 +5245,7 @@ export default function Checkout() {
                             <span className="text-[10px] font-bold text-slate-400">
                               {sel.method === 'pickup' 
                                 ? 'Retiro en local: GRATIS'
-                                : groupShippingCost === null
+                                : !sel.method || groupShippingCost === null
                                 ? `Envío (${providerLabel}): Por calcular`
                                 : `Envío (${providerLabel}): ${groupShippingCost === 0 ? 'GRATIS' : formatCheckoutTotal(groupShippingCost)}`
                               }

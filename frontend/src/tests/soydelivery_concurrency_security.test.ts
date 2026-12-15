@@ -367,4 +367,49 @@ describe('Fase D — SoyDelivery Real Backend Engine, Concurrency & Security Sui
     expect(calculateSoyDeliveryRate('Cordón', 'Montevideo', 2500, 2500).cost).toBe(0);
     expect(calculateSoyDeliveryRate('Cordón', 'Montevideo', 2500, 2500).freeShippingApplied).toBe(true);
   });
+
+  it('8. Resilience: SoyDeliveryAdapter retries transient connection reset on sdws_autenticar without duplicating awsnuevopedido1', async () => {
+    const sb = createMockSupabase({
+      order_suborders: [{ id: 'sub-retry-auth', parent_order_id: 'ord-1', vendor_id: null, suborder_number: 'COL-20261215-0002-A' }],
+      order_items: [],
+      site_settings: [
+        { key: 'store_address', value: 'Vázquez 1418' },
+        { key: 'store_city', value: 'Montevideo' },
+        { key: 'store_department', value: 'Montevideo' },
+        { key: 'shipping_soydelivery_cutoff_time', value: '15:00' },
+      ],
+    });
+
+    let authCalls = 0;
+    let createCalls = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.includes('sdws_autenticar')) {
+        authCalls++;
+        if (authCalls < 3) {
+          throw new Error('client error (Connect): Connection reset by peer (os error 104)');
+        }
+        return new Response(JSON.stringify({ AccessToken: 'tok-ok', ErrId: '0', ErrDescription: 'OK' }), { status: 200 });
+      }
+      if (url.includes('awsnuevopedido1')) {
+        createCalls++;
+        return new Response(JSON.stringify({ Error_code: 0, Error_desc: '', Pedido_id: '12666999' }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    }));
+
+    const adapter = new SoyDeliveryAdapter();
+    const res = await adapter.createShipment(
+      sb,
+      'sub-retry-auth',
+      { apiKey: 'k', clientId: '1', negocioId: '1', negocioClave: '2', isSandbox: true },
+      { first_name: 'Juan', last_name: 'Pérez', department: 'Montevideo', barrio: 'Palermo', city: 'Montevideo', street: 'Salto 1122', phone: '099123456' },
+      0.5,
+      1
+    );
+
+    expect(authCalls).toBe(3);
+    expect(createCalls).toBe(1);
+    expect(res.success).toBe(true);
+    expect(res.trackingCode).toBe('12666999');
+  });
 });

@@ -16,6 +16,7 @@ interface CreateOrderParams {
   reservation_id?: string;
   payment_method: 'dlocalgo' | 'paypal' | 'mercadopago' | 'handy';
   currency: string;
+  reception_mode?: 'pickup' | 'delivery';
   shipping_method: 'delivery' | 'soydelivery' | 'pickup' | 'collectibles_pickup' | 'dac' | 'dac_home' | 'dac_agency' | 'ues' | 'correo_uruguayo' | 'manual' | 'international_courier_direct';
   shipping_address: {
     first_name: string;

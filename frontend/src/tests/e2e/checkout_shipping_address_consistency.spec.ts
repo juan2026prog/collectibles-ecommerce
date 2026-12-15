@@ -197,12 +197,14 @@ test.describe('Checkout Shipping & Address Consistency (ENV-001..ENV-013)', () =
     await page.goto('/checkout');
     await fillStep1(page, 'guest@example.com');
 
-    // Without address, dynamic shipping shows guidance and hides incomplete delivery options
+    // Switch to Recibir mi pedido; without address, dynamic shipping shows guidance and hides incomplete delivery options
+    await page.getByTestId('checkout-reception-mode-selector').getByText('Recibir mi pedido').click();
     await expect(page.getByText('Completá tu dirección para consultar las opciones de envío disponibles.')).toBeVisible();
-    await page.getByRole('button', { name: /Ingresá tu dirección/i }).click();
     await page.locator('input[placeholder*="18 de Julio"], input[placeholder*="Av."], input[placeholder*="Calle"]').first().fill('Av. Giannattasio 1234');
     await page.locator('#shipping-department select').selectOption('Canelones');
+    await expect(page.locator('#shipping-city select option[value="Ciudad de la Costa"]')).toBeAttached();
     await page.locator('#shipping-city select').selectOption('Ciudad de la Costa');
+    await expect(page.locator('#shipping-city select')).toHaveValue('Ciudad de la Costa');
 
     // Switch to DAC agency
     await expect(page.getByText('Retiro en agencia DAC')).toBeVisible({ timeout: 10000 });
@@ -229,7 +231,7 @@ test.describe('Checkout Shipping & Address Consistency (ENV-001..ENV-013)', () =
     await expect(page.getByText('$210').first()).toBeVisible({ timeout: 10000 });
 
     // Switch back to pickup -> hides CI input
-    await page.getByText('Retiro en local').first().click();
+    await page.getByTestId('checkout-reception-mode-selector').getByText('Retiro en local').click();
     await expect(page.getByPlaceholder('Ej: 1.234.567-8')).toHaveCount(0);
   });
 
@@ -239,8 +241,9 @@ test.describe('Checkout Shipping & Address Consistency (ENV-001..ENV-013)', () =
 
     await page.goto('/checkout');
     await fillStep1(page, 'mixed@example.com');
+    await page.getByTestId('checkout-reception-mode-selector').getByText('Recibir mi pedido').click();
 
-    await expect(page.getByText('2 paquetes en total')).toBeVisible();
+    await expect(page.getByText('2 Paquetes', { exact: true })).toBeVisible();
     await expect(page.getByText('2. Dirección de entrega')).toBeVisible();
     await page.screenshot({ path: '../docs/audits/screenshots/checkout_step2_mixed_desktop.png', fullPage: true });
   });

@@ -251,3 +251,48 @@ export function buildShippingQuoteSignature(params: {
     rt: params.recalculateTrigger,
   });
 }
+
+export type ReceptionMode = 'pickup' | 'delivery';
+
+/**
+ * Enforces strict mutual exclusivity between main reception modes ('pickup' vs 'delivery')
+ * for domestic packages, ensuring 'Retiro en local' never appears under 'Recibir mi pedido'
+ * and shipping operators never appear under 'Retiro en local'.
+ */
+export function filterShippingOptionsByReceptionMode<
+  T extends { id: string; available: boolean; show: boolean }
+>(options: T[], mode: ReceptionMode, storeKey: string): T[] {
+  if (storeKey === 'international') {
+    return options;
+  }
+
+  if (mode === 'pickup') {
+    return options.map((opt) =>
+      opt.id === 'pickup'
+        ? { ...opt, show: true }
+        : { ...opt, available: false, show: false }
+    );
+  }
+
+  return options.map((opt) =>
+    opt.id === 'pickup'
+      ? { ...opt, available: false, show: false }
+      : opt
+  );
+}
+
+/**
+ * Checks whether a suborder shipping method is compatible with the active reception mode.
+ */
+export function isMethodCompatibleWithReceptionMode(
+  method: string | undefined,
+  mode: ReceptionMode,
+  storeKey: string
+): boolean {
+  if (storeKey === 'international') {
+    return method === 'international_courier_direct';
+  }
+  if (!method) return false;
+  return mode === 'pickup' ? method === 'pickup' : method !== 'pickup';
+}
+

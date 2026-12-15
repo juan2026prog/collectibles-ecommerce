@@ -395,8 +395,6 @@ serve(async (req) => {
           let trackingUrl = null;
           if (providerCode === 'dac' && tracking) {
             trackingUrl = `https://www.dac.com.uy/seguimiento-de-envio?guia=${tracking}`;
-          } else if (providerCode === 'soydelivery' && tracking) {
-            trackingUrl = `https://soydelivery.com.uy/tracking/${tracking}`;
           } else if (providerCode === 'skypostal' && tracking) {
             trackingUrl = `https://www.skypostal.com/tracking?track=${tracking}`;
           }

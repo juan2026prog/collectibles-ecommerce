@@ -158,7 +158,7 @@ describe('SoyDelivery Integral Certification Suite (SD-001 to SD-013)', () => {
       expect(isLocationInSoyDeliveryZone('San José', 'Ciudad del Plata', nearAndMed)).toBe(false);
     });
 
-    it('assigns SoyDelivery exclusively (suppressing DAC) for Collectibles own products inside coverage', () => {
+    it('assigns SoyDelivery as primary while keeping DAC available (coexistence) for Collectibles own products inside coverage', () => {
       const route = resolveCollectiblesNationalCarrier({
         isPlatform: true,
         isSoyDeliveryEnabled: true,
@@ -166,7 +166,7 @@ describe('SoyDelivery Integral Certification Suite (SD-001 to SD-013)', () => {
         isDacEnabled: true,
       });
       expect(route.provider).toBe('soydelivery');
-      expect(route.suppressDacInCheckout).toBe(true);
+      expect(route.suppressDacInCheckout).toBe(false);
     });
 
     it('falls back to DAC automatically when outside SoyDelivery coverage or when SoyDelivery is disabled', () => {

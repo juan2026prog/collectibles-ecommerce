@@ -73,16 +73,20 @@ serve(async (req) => {
     let mappedStatus = status_name || "in_transit";
     const statusLower = String(mappedStatus).toLowerCase();
     
-    if (statusLower.includes("transit") || statusLower.includes("ruta")) {
-      mappedStatus = "in_transit";
-    } else if (statusLower.includes("entreg") || statusLower.includes("deliver")) {
+    if (statusLower.includes("entreg") && !statusLower.includes("no entreg")) {
+      mappedStatus = "delivered";
+    } else if (statusLower.includes("deliver") && !statusLower.includes("fail") && !statusLower.includes("undeliver")) {
       mappedStatus = "delivered";
     } else if (statusLower.includes("cancel") || statusLower.includes("anul")) {
       mappedStatus = "cancelled";
     } else if (statusLower.includes("devol") || statusLower.includes("return")) {
       mappedStatus = "returned";
-    } else if (statusLower.includes("retiro") || statusLower.includes("pickup") || statusLower.includes("recolect")) {
+    } else if (statusLower.includes("reprog") || statusLower.includes("inciden") || statusLower.includes("no entreg") || statusLower.includes("fallid") || statusLower.includes("fail")) {
+      mappedStatus = "incident";
+    } else if (statusLower.includes("retiro") || statusLower.includes("pickup") || statusLower.includes("recolect") || statusLower.includes("retirado")) {
       mappedStatus = "picked_up";
+    } else if (statusLower.includes("transit") || statusLower.includes("ruta") || statusLower.includes("camino") || statusLower.includes("distribu")) {
+      mappedStatus = "in_transit";
     }
 
     // State transition matrix: Do not regress terminal states
@@ -125,24 +129,48 @@ serve(async (req) => {
 
     if (updateErr) throw updateErr;
 
-    // 4. Update order_suborder status if delivered
-    if (mappedStatus === "delivered") {
-      await supabase
-        .from("order_suborders")
-        .update({
-          status: "delivered",
-          delivered_at: new Date().toISOString(),
-          updated_at: new Date().toISOString()
-        })
-        .eq("id", shipment.suborder_id);
-    } else if (mappedStatus === "in_transit") {
-      await supabase
-        .from("order_suborders")
-        .update({
-          shipping_status: "in_transit",
-          updated_at: new Date().toISOString()
-        })
-        .eq("id", shipment.suborder_id);
+    // 4. Update order_suborder status (and parent order only when all suborders are delivered)
+    if (shipment.suborder_id) {
+      if (mappedStatus === "delivered") {
+        await supabase
+          .from("order_suborders")
+          .update({
+            status: "delivered",
+            shipping_status: "delivered",
+            delivered_at: new Date().toISOString(),
+            updated_at: new Date().toISOString()
+          })
+          .eq("id", shipment.suborder_id);
+
+        if (shipment.order_id) {
+          const { data: siblingSuborders } = await supabase
+            .from("order_suborders")
+            .select("id, status, shipping_status")
+            .eq("parent_order_id", shipment.order_id);
+
+          const allDelivered = (siblingSuborders || []).length > 0 && (siblingSuborders || []).every(
+            (s: any) => s.status === "delivered" || s.shipping_status === "delivered"
+          );
+          if (allDelivered) {
+            await supabase
+              .from("orders")
+              .update({
+                status: "delivered",
+                shipping_status: "delivered",
+                updated_at: new Date().toISOString()
+              })
+              .eq("id", shipment.order_id);
+          }
+        }
+      } else if (["in_transit", "picked_up", "incident", "cancelled", "returned"].includes(mappedStatus)) {
+        await supabase
+          .from("order_suborders")
+          .update({
+            shipping_status: mappedStatus,
+            updated_at: new Date().toISOString()
+          })
+          .eq("id", shipment.suborder_id);
+      }
     }
 
     // 5. Add event history log

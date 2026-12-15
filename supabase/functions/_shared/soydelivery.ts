@@ -369,6 +369,99 @@ export function computeSoyDeliverySchedule(options: {
 }
 
 /**
+ * Load global Flex/SoyDelivery schedule settings from site_settings (single source of truth).
+ */
+export async function loadSoyDeliveryScheduleConfig(supabaseClient: any): Promise<{
+  cutoffTime: string;
+  cutoffSaturday: string;
+  operatingWeekdays: number[];
+  holidays: string[];
+}> {
+  const { data: rows } = await supabaseClient
+    .from("site_settings")
+    .select("key, value")
+    .in("key", [
+      "shipping_soydelivery_cutoff_time",
+      "shipping_soydelivery_cutoff_saturday",
+      "shipping_soydelivery_cutoff_time_saturday",
+      "shipping_soydelivery_operating_weekdays",
+      "shipping_soydelivery_holidays",
+      "shipping_holidays",
+    ]);
+
+  const map: Record<string, string> = {};
+  (rows || []).forEach((r: any) => {
+    map[r.key] = r.value;
+  });
+
+  return {
+    cutoffTime: map["shipping_soydelivery_cutoff_time"] || "15:00",
+    cutoffSaturday:
+      map["shipping_soydelivery_cutoff_saturday"] ||
+      map["shipping_soydelivery_cutoff_time_saturday"] ||
+      "13:00",
+    operatingWeekdays: parseFlexOperatingWeekdays(map["shipping_soydelivery_operating_weekdays"]),
+    holidays: parseFlexHolidaysSetting(
+      map["shipping_soydelivery_holidays"] ?? map["shipping_holidays"]
+    ),
+  };
+}
+
+/**
+ * Resolve effective SoyDelivery schedule for a suborder, honoring global settings,
+ * vendor dispatch constraints, and avoiding past delivery dates.
+ */
+export async function resolveSoyDeliveryScheduleForSuborder(
+  supabaseClient: any,
+  vendorId?: string | null,
+  persistedSchedule?: Partial<SoyDeliveryScheduleResult> | null,
+  now?: Date
+): Promise<SoyDeliveryScheduleResult> {
+  const globalCfg = await loadSoyDeliveryScheduleConfig(supabaseClient);
+
+  let vendorCutoffTime: string | null = null;
+  let vendorDispatchDays: (string | number)[] | null = null;
+  let vendorPreparationDays = 0;
+
+  if (vendorId) {
+    const { data: vendorRow } = await supabaseClient
+      .from("vendors")
+      .select("shipping_settings")
+      .eq("id", vendorId)
+      .maybeSingle();
+    const vs = vendorRow?.shipping_settings || {};
+    vendorCutoffTime = vs.cutoff_time || null;
+    vendorDispatchDays = vs.dispatch_days || null;
+    vendorPreparationDays = Number(vs.preparation_days || 0);
+  }
+
+  const computed = computeSoyDeliverySchedule({
+    now,
+    cutoffTime: globalCfg.cutoffTime,
+    cutoffSaturday: globalCfg.cutoffSaturday,
+    operatingWeekdays: globalCfg.operatingWeekdays,
+    holidays: globalCfg.holidays,
+    vendorCutoffTime,
+    vendorDispatchDays,
+    vendorPreparationDays,
+  });
+
+  if (
+    persistedSchedule?.deliveryDateIso &&
+    /^\d{4}-\d{2}-\d{2}$/.test(persistedSchedule.deliveryDateIso) &&
+    persistedSchedule.deliveryDateIso >= computed.deliveryDateIso
+  ) {
+    return {
+      ...computed,
+      ...persistedSchedule,
+      deliveryDateIso: persistedSchedule.deliveryDateIso,
+    };
+  }
+
+  return computed;
+}
+
+/**
  * SD-005: Centralized credential resolver for SoyDelivery.
  * Strictly separates Modalidad A (Collectibles platform) and Modalidad B (Vendor BYOC).
  * Never falls back from an external vendor to Collectibles' own account.

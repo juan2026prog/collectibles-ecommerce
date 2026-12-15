@@ -159,7 +159,18 @@ serve(async (req) => {
     }
 
     // 6. Centralized Credential Resolution (SD-002 & SD-005)
-    const credRes = await resolveSoyDeliveryCredentials(supabase, resolvedVendorId, supabaseKey);
+    let allowCollectiblesManaged = false;
+    if (resolvedVendorId) {
+      const { data: vRow } = await supabase
+        .from("vendors")
+        .select("shipping_settings")
+        .eq("id", resolvedVendorId)
+        .maybeSingle();
+      allowCollectiblesManaged = vRow?.shipping_settings?.soydelivery?.active === true;
+    }
+    const credRes = await resolveSoyDeliveryCredentials(supabase, resolvedVendorId, supabaseKey, {
+      allowCollectiblesManaged,
+    });
     if (!credRes.ok || !credRes.credentials) {
       return new Response(JSON.stringify({
         skipped: true,
@@ -183,15 +194,23 @@ serve(async (req) => {
       throw new Error("Credenciales de SoyDelivery incompletas.");
     }
 
+    const resolvedWeight =
+      Number(suborderData?.confirmed_package_weight_kg) > 0
+        ? Number(suborderData.confirmed_package_weight_kg)
+        : Number(suborderData?.package_weight) > 0
+        ? Number(suborderData.package_weight)
+        : 1.0;
+    const resolvedQty = 1;
+
     const addr = resolvedShippingAddress || {};
     const result = await adapter.createShipment(
       supabase,
       order_id,
       sdCreds,
       addr,
-      1.0,
-      1,
-      "",
+      resolvedWeight,
+      resolvedQty,
+      suborderData?.observations || "",
       {
         name: `${addr.first_name || ""} ${addr.last_name || ""}`.trim() || "Cliente",
         phone: resolvedCustomerPhone || addr.phone || "",
@@ -220,14 +239,18 @@ serve(async (req) => {
 
     if (result.success && result.trackingCode) {
       const trackingId = result.trackingCode;
+      const normalizedInternalRef = isSuborder
+        ? (String(suborderNumber || "").startsWith("COL-") ? String(suborderNumber) : `COL-${suborderNumber || order_id}`)
+        : (String(order_id).startsWith("COL-") ? String(order_id) : `COL-${order_id}`);
 
       if (isSuborder) {
         await supabase
           .from("order_suborders")
           .update({
             tracking_number: String(trackingId),
+            tracking_url: null,
             shipping_provider: "soydelivery",
-            shipping_status: "ready_to_ship",
+            shipping_status: "processing",
             updated_at: new Date().toISOString(),
           })
           .eq("id", order_id);
@@ -237,18 +260,20 @@ serve(async (req) => {
           .update({
             tracking_number: String(trackingId),
             shipping_provider: "soydelivery",
-            shipping_status: "ready_to_ship",
+            shipping_status: "processing",
             updated_at: new Date().toISOString(),
           })
           .eq("id", order_id);
       }
 
+      let persistedShipmentId = existingShipment?.id;
       if (existingShipment?.id) {
         await supabase
           .from("shipments")
           .update({
             tracking_code: String(trackingId),
-            shipping_status: "ready_to_ship",
+            shipping_status: "created",
+            error_message: null,
             provider_response: result.rawResponse,
             guide_created_at: new Date().toISOString(),
             tracking_assigned_at: new Date().toISOString(),
@@ -256,22 +281,37 @@ serve(async (req) => {
           })
           .eq("id", existingShipment.id);
       } else {
-        await supabase.from("shipments").insert({
-          order_id: isSuborder ? parentOrderId : order_id,
-          suborder_id: isSuborder ? order_id : null,
-          provider_key: "soydelivery",
-          tracking_code: String(trackingId),
-          internal_reference: isSuborder ? `COL-${suborderNumber}` : `COL-${order_id}`,
-          shipping_label_url: null,
-          shipping_status: "ready_to_ship",
-          customer_name: `${addr.first_name || ""} ${addr.last_name || ""}`.trim() || "Cliente",
-          customer_phone: resolvedCustomerPhone || addr.phone || "",
-          customer_address: `${addr.street || ""} ${addr.apartment || ""}`.trim() || "N/A",
-          customer_city: addr.department === "Montevideo" ? (addr.barrio || addr.city || "Montevideo") : (addr.city || ""),
-          customer_department: addr.department || "",
-          package_weight: 1.0,
-          package_quantity: 1,
-          provider_response: result.rawResponse,
+        const { data: insertedShip } = await supabase
+          .from("shipments")
+          .insert({
+            order_id: isSuborder ? parentOrderId : order_id,
+            suborder_id: isSuborder ? order_id : null,
+            provider_key: "soydelivery",
+            tracking_code: String(trackingId),
+            internal_reference: normalizedInternalRef,
+            shipping_label_url: null,
+            shipping_status: "created",
+            customer_name: `${addr.first_name || ""} ${addr.last_name || ""}`.trim() || "Cliente",
+            customer_phone: resolvedCustomerPhone || addr.phone || "",
+            customer_address: `${addr.street || ""} ${addr.apartment || ""}`.trim() || "N/A",
+            customer_city: addr.department === "Montevideo" ? (addr.barrio || addr.city || "Montevideo") : (addr.city || ""),
+            customer_department: addr.department || "",
+            package_weight: resolvedWeight,
+            package_quantity: resolvedQty,
+            provider_response: result.rawResponse,
+          })
+          .select("id")
+          .maybeSingle();
+        persistedShipmentId = insertedShip?.id;
+      }
+
+      if (persistedShipmentId) {
+        await supabase.from("shipment_events").insert({
+          shipment_id: persistedShipmentId,
+          event_type: "created",
+          description: `Envío registrado manualmente en SoyDelivery. Tracking: ${trackingId}`,
+          provider_status: "created",
+          raw_response: result.rawResponse || null,
         });
       }
 
