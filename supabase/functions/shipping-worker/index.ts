@@ -243,6 +243,50 @@ serve(async (req) => {
           };
         }
 
+        // Resolve missing package_weight from suborder snapshots or catalog items before pre-validation
+        if (!(Number(shipment.package_weight) > 0)) {
+          let recoveredWeight =
+            Number(suborder.confirmed_package_weight_kg) > 0
+              ? Number(suborder.confirmed_package_weight_kg)
+              : Number(suborder.dac_classification_snapshot?.total_weight_kg) > 0
+              ? Number(suborder.dac_classification_snapshot.total_weight_kg)
+              : Number(suborder.vendor_policy_snapshot?.dac_classification?.total_weight_kg) > 0
+              ? Number(suborder.vendor_policy_snapshot.dac_classification.total_weight_kg)
+              : 0;
+
+          if (recoveredWeight <= 0) {
+            const { data: subItems } = await supabase
+              .from("order_items")
+              .select("product_id, variant_id, quantity")
+              .eq("suborder_id", suborder.id);
+            if (subItems && subItems.length > 0) {
+              const { resolveAuthoritativeItems, computePackagesFromItems } = await import("../_shared/dac-package-engine.ts");
+              const { resolvePackagingProfileFromSettings, resolveWeightProfilesFromSettings } = await import("../_shared/catalog-weights.ts");
+              const resolvedItems = await resolveAuthoritativeItems(
+                supabase,
+                subItems.map((i: any) => ({ product_id: i.product_id, variant_id: i.variant_id, quantity: Number(i.quantity) || 1 })),
+                resolveWeightProfilesFromSettings(creds.settings || {})
+              );
+              const pkgSummary = computePackagesFromItems(resolvedItems, {
+                allowEstimatedWeights: creds.settings?.allow_estimated_weights !== false,
+                maxPackageWeightKg: Number(creds.settings?.max_package_weight_kg) || 50,
+                packagingProfile: resolvePackagingProfileFromSettings(creds.settings || {}),
+              });
+              if (pkgSummary.totalWeightKg > 0) {
+                recoveredWeight = pkgSummary.totalWeightKg;
+              }
+            }
+          }
+
+          if (recoveredWeight > 0) {
+            shipment.package_weight = recoveredWeight;
+            await supabase
+              .from("shipments")
+              .update({ package_weight: recoveredWeight, updated_at: new Date().toISOString() })
+              .eq("id", shipment.id);
+          }
+        }
+
         // Pre-validation check
         const validation = validateShipmentBeforeDispatch(shipment, creds);
         if (!validation.valid) {

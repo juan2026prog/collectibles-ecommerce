@@ -208,7 +208,7 @@ export default function ShipmentLabelModal({ suborderId, onClose, initialTab = '
         const enrichedShips = await Promise.all(
           shipData.map(async (s: any) => {
             const next = { ...s };
-            const officialRef = s.shipping_label_path || s.shipping_label_url;
+            const officialRef = s.shipping_label_path || s.label_storage_path || s.shipping_label_url;
             if (officialRef) {
               const resolvedOfficial = await resolveShippingLabelSignedUrl(officialRef);
               if (resolvedOfficial.url) {

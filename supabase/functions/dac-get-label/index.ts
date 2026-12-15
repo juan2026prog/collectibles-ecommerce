@@ -85,6 +85,32 @@ serve(async (req) => {
       throw new Error("Shipment does not have an external guide (K_Guia) linked.");
     }
 
+    // Reuse existing official label in Storage (renew signed URL) unless force_refresh is requested
+    const existingStoragePath = shipment.label_storage_path || shipment.shipping_label_path;
+    if (existingStoragePath && !body.force_refresh) {
+      const { data: renewedData, error: renewErr } = await supabase.storage
+        .from('shipping-labels')
+        .createSignedUrl(existingStoragePath, 900);
+      if (!renewErr && renewedData?.signedUrl) {
+        await supabase
+          .from('shipments')
+          .update({
+            shipping_label_url: renewedData.signedUrl,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', shipment.id);
+        return new Response(JSON.stringify({
+          success: true,
+          labelUrl: renewedData.signedUrl,
+          trackingCode: trackingCode,
+          cached: true,
+        }), {
+          status: 200,
+          headers: { ...corsHeaders, "Content-Type": "application/json" }
+        });
+      }
+    }
+
     // Fetch DAC provider (BYOC vendor if applicable, else shipping_providers -> delivery_providers)
     let username = "";
     let password_encrypted = "";

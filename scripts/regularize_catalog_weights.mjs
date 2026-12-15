@@ -126,19 +126,33 @@ async function main() {
     for (let i = 0; i < snap.length; i += 50) {
       const batch = snap.slice(i, i + 50);
       await Promise.all(batch.map((item) =>
-        supabase.from('products').update({ weight_kg: item.prev_weight_kg, metadata: item.prev_metadata }).eq('id', item.id)
+        supabase.from('products').update({
+          weight_kg: item.prev_weight_kg,
+          metadata: item.prev_metadata,
+          weight_source: item.prev_weight_source ?? null,
+          weight_estimated_rule: item.prev_weight_estimated_rule ?? null,
+        }).eq('id', item.id)
       ));
     }
     console.log('Rollback completado.');
     return;
   }
 
-  const { data: products, error } = await supabase
-    .from('products')
-    .select('id, title, weight_kg, is_active, is_digital, vendor_id, metadata, categories(slug, name), brands(name)')
-    .eq('is_digital', false);
+  const products = [];
+  const PAGE_SIZE = 1000;
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data: page, error } = await supabase
+      .from('products')
+      .select('id, title, weight_kg, weight_source, weight_estimated_rule, is_active, is_digital, vendor_id, metadata, categories(slug, name), brands!products_brand_id_fkey(name)')
+      .eq('is_digital', false)
+      .order('id', { ascending: true })
+      .range(from, from + PAGE_SIZE - 1);
 
-  if (error) throw error;
+    if (error) throw error;
+    if (!page || page.length === 0) break;
+    products.push(...page);
+    if (page.length < PAGE_SIZE) break;
+  }
 
   const proposals = [];
   const manualReview = [];
@@ -155,6 +169,8 @@ async function main() {
         vendor_id: p.vendor_id,
         prev_weight_kg: p.weight_kg,
         prev_metadata: p.metadata || {},
+        prev_weight_source: p.weight_source ?? null,
+        prev_weight_estimated_rule: p.weight_estimated_rule ?? null,
         new_weight_kg: res.weight_kg,
         rule: res.rule,
         label: res.label,
@@ -176,15 +192,24 @@ async function main() {
   }
 
   const rollbackPath = path.resolve(process.cwd(), `docs/audits/ROLLBACK_CATALOG_WEIGHTS_${ts}.json`);
-  fs.writeFileSync(rollbackPath, JSON.stringify(proposals.map(({ id, prev_weight_kg, prev_metadata }) => ({ id, prev_weight_kg, prev_metadata })), null, 2));
+  fs.writeFileSync(rollbackPath, JSON.stringify(proposals.map(({ id, prev_weight_kg, prev_metadata, prev_weight_source, prev_weight_estimated_rule }) => ({ id, prev_weight_kg, prev_metadata, prev_weight_source, prev_weight_estimated_rule })), null, 2));
   console.log(`Snapshot de rollback guardado en: ${rollbackPath}`);
 
   for (let i = 0; i < proposals.length; i += 50) {
     const batch = proposals.slice(i, i + 50);
-    await Promise.all(batch.map((item) => {
+    const results = await Promise.all(batch.map((item) => {
       const nextMeta = { ...(item.prev_metadata || {}), weight_source: 'estimated', weight_estimated_rule: item.rule };
-      return supabase.from('products').update({ weight_kg: item.new_weight_kg, metadata: nextMeta }).eq('id', item.id);
+      return supabase.from('products').update({
+        weight_kg: item.new_weight_kg,
+        weight_source: 'estimated',
+        weight_estimated_rule: item.rule,
+        metadata: nextMeta,
+      }).eq('id', item.id);
     }));
+    const failed = results.filter((r) => r.error);
+    if (failed.length > 0) {
+      throw new Error(`Batch ${Math.floor(i / 50) + 1} tuvo ${failed.length} errores: ${JSON.stringify(failed[0].error)}`);
+    }
     console.log(`Lote ${Math.floor(i / 50) + 1} aplicado (${Math.min(i + 50, proposals.length)}/${proposals.length})`);
   }
   console.log('Actualización por lotes completada.');

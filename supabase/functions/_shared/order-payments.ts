@@ -365,11 +365,18 @@ export async function triggerPostPaymentActions(
                     ? Number(sub.package_weight)
                     : Number(sub.dac_classification_snapshot?.total_weight_kg) > 0
                     ? Number(sub.dac_classification_snapshot.total_weight_kg)
+                    : Number(sub.vendor_policy_snapshot?.dac_classification?.total_weight_kg) > 0
+                    ? Number(sub.vendor_policy_snapshot.dac_classification.total_weight_kg)
                     : 1.0;
                 const resolvedSuborderPkgQty =
                   Number(sub.dac_classification_snapshot?.paquetes_ampara) >= 1
                     ? Number(sub.dac_classification_snapshot.paquetes_ampara)
+                    : Number(sub.vendor_policy_snapshot?.dac_classification?.paquetes_ampara) >= 1
+                    ? Number(sub.vendor_policy_snapshot.dac_classification.paquetes_ampara)
                     : 1;
+                const normalizedInternalRef = String(sub.suborder_number || '').startsWith('COL-')
+                  ? String(sub.suborder_number)
+                  : `COL-${sub.suborder_number}`;
 
                 const { data: createdShip, error: createErr } = await supabaseClient
                   .from('shipments')
@@ -379,7 +386,7 @@ export async function triggerPostPaymentActions(
                     vendor_id: sub.vendor_id ?? null,
                     provider_key: resolvedCode,
                     tracking_code: null,
-                    internal_reference: `COL-${sub.suborder_number}`,
+                    internal_reference: normalizedInternalRef,
                     shipping_status: 'queued',
                     customer_name: customerName,
                     customer_phone: customerPhone,
@@ -388,8 +395,8 @@ export async function triggerPostPaymentActions(
                     customer_department: customerDepartment,
                     package_weight: resolvedSuborderWeight,
                     package_quantity: resolvedSuborderPkgQty,
-                    barcode_value: `COL-${sub.suborder_number}`,
-                    qr_value: `COL-${sub.suborder_number}`,
+                    barcode_value: normalizedInternalRef,
+                    qr_value: normalizedInternalRef,
                     label_type: labelType,
                     label_version: 1,
                     label_generated_at: new Date().toISOString()
