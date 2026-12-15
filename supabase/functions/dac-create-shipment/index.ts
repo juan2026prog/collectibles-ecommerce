@@ -309,27 +309,45 @@ serve(async (req) => {
     const resolvedCity = (customer_city || shippingAddress.city || 'N/A').trim();
     const resolvedDepartment = (customer_department || shippingAddress.department || 'N/A').trim();
     const resolvedAddress = (customer_address || shippingAddress.street || 'N/A').trim();
-    
-    // Clear any existing shipments to prevent duplicates
-    const delQuery = supabase.from('shipments').delete().eq('provider_key', 'dac');
-    if (isSuborder) {
-      delQuery.eq('suborder_id', order_id);
-    } else {
-      delQuery.eq('order_id', order_id).is('suborder_id', null);
-    }
-    await delQuery;
 
-    // Call Adapter
-    const result = await adapter.createShipment(
-      supabase,
-      order_id,
-      dacCreds,
-      shippingAddress,
-      totalWt,
-      qty,
-      observationsOverride,
-      { name: recipientName, phone: recipientPhone }
-    );
+    // Check if shipment row already exists (preserve id & shipment_events history)
+    let existingShipQuery = supabase.from('shipments').select('id, tracking_code').eq('provider_key', 'dac');
+    if (isSuborder) {
+      existingShipQuery = existingShipQuery.eq('suborder_id', order_id);
+    } else {
+      existingShipQuery = existingShipQuery.eq('order_id', order_id).is('suborder_id', null);
+    }
+    const { data: existingShipment } = await existingShipQuery.maybeSingle();
+
+    if (existingShipment?.tracking_code) {
+      return new Response(JSON.stringify({
+        success: true,
+        shipment: existingShipment,
+        trackingCode: existingShipment.tracking_code,
+        reused: true,
+      }), {
+        status: 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" }
+      });
+    }
+
+    // Reconcile against DAC before creating a new guide to prevent duplicates
+    let result = adapter.checkExistingShipment
+      ? await adapter.checkExistingShipment(supabase, order_id, dacCreds)
+      : null;
+
+    if (!result || !result.success) {
+      result = await adapter.createShipment(
+        supabase,
+        order_id,
+        dacCreds,
+        shippingAddress,
+        totalWt,
+        qty,
+        observationsOverride,
+        { name: recipientName, phone: recipientPhone }
+      );
+    }
 
     if (result.success) {
       // Policy: Collectibles uses general DAC tariffs without preferential discount or vendor surcharges.
@@ -338,47 +356,82 @@ serve(async (req) => {
       const margin = Number((chargedToCustomer - providerCost).toFixed(2));
       const billingMode = usedVendor ? 'byoc_direct' : 'collectibles_envios';
       const paidBy = usedVendor ? 'vendor' : 'collectibles';
+      const normalizedInternalRef = isSuborder
+        ? (String(suborderNumber || '').startsWith('COL-') ? String(suborderNumber) : `COL-${suborderNumber}`)
+        : `COL-${order_id}`;
 
-      // Store successful shipment record
-      const { data: shipment, error: dbErr } = await supabase
-        .from('shipments')
-        .insert({
-          order_id: parentOrderId,
-          suborder_id: isSuborder ? order_id : null,
-          vendor_id: resolvedVendorId,
-          provider_key: 'dac',
-          tracking_code: result.trackingCode, // Only real tracking here!
-          internal_reference: isSuborder ? `COL-${suborderNumber}` : `COL-${order_id}`, // Save internal reference!
-          external_guide: result.externalGuide,
-          destination_office: result.externalGuide || "",
-          shipping_status: 'documented',
-          shipping_label_url: result.labelUrl || null,
-          shipping_label_path: result.labelPath || null,
-          shipping_label_base64: null, // Removed full Base64 storage
-          customer_name: recipientName,
-          customer_phone: recipientPhone,
-          customer_address: resolvedAddress,
-          customer_city: resolvedCity,
-          customer_department: resolvedDepartment,
-          package_weight: totalWt,
-          package_quantity: qty,
-          provider_response: result.rawResponse,
-          shipping_quote_to_customer: chargedToCustomer,
-          shipping_charged_to_customer: chargedToCustomer,
-          shipping_provider_cost_estimated: providerCost,
-          shipping_provider_cost_real: providerCost,
-          shipping_provider_cost: providerCost,
-          shipping_margin_estimated: margin,
-          shipping_margin_real: margin,
-          shipping_margin: margin,
-          shipping_paid_by: paidBy,
-          shipping_billing_mode: billingMode,
-          shipping_invoice_status: 'pending'
-        })
-        .select()
-        .single();
+      const shipmentPayload = {
+        order_id: parentOrderId,
+        suborder_id: isSuborder ? order_id : null,
+        vendor_id: resolvedVendorId,
+        provider_key: 'dac',
+        tracking_code: result.trackingCode,
+        internal_reference: normalizedInternalRef,
+        external_guide: result.externalGuide,
+        destination_office: result.externalGuide || "",
+        shipping_status: result.labelUrl ? 'label_generated' : 'documented',
+        shipping_label_url: result.labelUrl || null,
+        shipping_label_path: result.labelPath || null,
+        label_storage_path: result.labelPath || null,
+        shipping_label_base64: null,
+        customer_name: recipientName,
+        customer_phone: recipientPhone,
+        customer_address: resolvedAddress,
+        customer_city: resolvedCity,
+        customer_department: resolvedDepartment,
+        package_weight: totalWt,
+        package_quantity: qty,
+        provider_response: result.rawResponse,
+        error_message: null,
+        shipping_quote_to_customer: chargedToCustomer,
+        shipping_charged_to_customer: chargedToCustomer,
+        shipping_provider_cost_estimated: providerCost,
+        shipping_provider_cost_real: providerCost,
+        shipping_provider_cost: providerCost,
+        shipping_margin_estimated: margin,
+        shipping_margin_real: margin,
+        shipping_margin: margin,
+        shipping_paid_by: paidBy,
+        shipping_billing_mode: billingMode,
+        shipping_invoice_status: 'pending',
+        guide_created_at: new Date().toISOString(),
+        tracking_assigned_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
 
-      if (dbErr) throw dbErr;
+      let shipment: any;
+      if (existingShipment?.id) {
+        const { data: updatedShip, error: updErr } = await supabase
+          .from('shipments')
+          .update(shipmentPayload)
+          .eq('id', existingShipment.id)
+          .select()
+          .single();
+        if (updErr) throw updErr;
+        shipment = updatedShip;
+      } else {
+        const { data: insertedShip, error: dbErr } = await supabase
+          .from('shipments')
+          .insert(shipmentPayload)
+          .select()
+          .single();
+        if (dbErr) throw dbErr;
+        shipment = insertedShip;
+      }
+
+      await supabase.from('shipping_queue').update({
+        status: 'completed',
+        last_error: null,
+        processed_at: new Date().toISOString(),
+      }).eq('shipment_id', shipment.id);
+
+      await supabase.from('shipment_events').insert({
+        shipment_id: shipment.id,
+        event_type: 'created',
+        description: `Guía DAC generada (${result.externalGuide}). Tracking oficial: ${result.trackingCode}`,
+        provider_status: 'documented',
+        raw_response: result.rawResponse || null,
+      });
 
       // Update suborder / order tracking
       if (isSuborder) {
@@ -386,7 +439,7 @@ serve(async (req) => {
           .from('order_suborders')
           .update({
             tracking_number: result.trackingCode,
-            tracking_url: `https://www.gacela.com.uy/gacelamobile/tracking?guia=${result.trackingCode}`,
+            tracking_url: `https://www.dac.com.uy/seguimiento-de-envio?guia=${result.trackingCode}`,
             shipping_status: 'documented',
             shipping_quote_to_customer: chargedToCustomer,
             shipping_charged_to_customer: chargedToCustomer,

@@ -390,7 +390,7 @@ export async function wsInGuiaPeso(
     if (!res.ok) {
       if (
         methodName === 'wsInGuia_peso' &&
-        (xml.includes('did not recognize the value of HTTP Header SOAPAction') || res.status === 500)
+        (xml.includes('did not recognize the value of HTTP Header SOAPAction') || res.status === 404 || res.status === 500)
       ) {
         return { fallbackRequired: true, xml, status: res.status };
       }
@@ -401,7 +401,7 @@ export async function wsInGuiaPeso(
     return { fallbackRequired: false, xml, status: res.status };
   };
 
-  let methodUsed = input.useWsInGuiaPeso === false ? 'wsInGuia_Nuevo' : 'wsInGuia_peso';
+  let methodUsed = input.useWsInGuiaPeso === true ? 'wsInGuia_peso' : 'wsInGuia_Nuevo';
   let response = await callSoapMethod(methodUsed as 'wsInGuia_peso' | 'wsInGuia_Nuevo');
   if (response.fallbackRequired) {
     console.warn('[DAC] wsInGuia_peso not recognized by endpoint, falling back to wsInGuia_Nuevo with Peso payload.');
