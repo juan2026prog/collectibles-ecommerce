@@ -566,8 +566,12 @@ serve(async (req) => {
         errorMessage = err.message || String(err);
         console.error(`[Shipping Worker Error] Processing item ${item.id}:`, errorMessage);
 
-        // Exponential retry backoff logic (max 3 retries)
-        const attempts = item.attempts + 1;
+        const isNonRetryableContractError =
+          errorMessage.includes("El tipo de Guia no puede ser Flete Pagado") ||
+          errorMessage.includes("Pre-validación fallida");
+
+        // Exponential retry backoff logic (max 3 retries; halt immediately on non-retryable contract/data errors)
+        const attempts = isNonRetryableContractError ? 3 : item.attempts + 1;
         if (attempts >= 3) {
           // Mark permanently failed
           await supabase

@@ -4,6 +4,9 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
 import { getCorsHeaders, handleOptions } from "../_shared/cors.ts";
 import {
   wsRastreoGuia,
+  wsLogin,
+  wsTipodeGuia,
+  wsObtieneGuiasCliente,
   buildDacAccountKey,
   getOrCreateDacSession,
 } from "../_shared/dac-client.ts";
@@ -20,6 +23,72 @@ serve(async (req) => {
     const supabase = createClient(supabaseUrl, supabaseKey);
 
     const body = await req.json();
+    if (body?.action === 'inspect_contract') {
+      const { data: sp } = await supabase
+        .from('shipping_providers')
+        .select('username, password_encrypted, api_url, environment, settings')
+        .eq('code', 'dac')
+        .single();
+      if (!sp?.username || !sp?.password_encrypted || !sp?.api_url) {
+        throw new Error("DAC provider configuration not found");
+      }
+      const loginInfo = await wsLogin(sp.api_url, sp.username, sp.password_encrypted) as any;
+      const tipoGuiaRes = await wsTipodeGuia(sp.api_url, loginInfo, body.k_tipo_guia ?? 0);
+      const guiasXml = await wsObtieneGuiasCliente(
+        sp.api_url,
+        loginInfo,
+        loginInfo.k_cliente,
+        0,
+        body.fi || '14/12/2026',
+        body.ff || '16/12/2026',
+        loginInfo.rut
+      );
+      const checkRefs = ['COL-20261215-0001-A', 'f04dcc11-719e-412c-9685-2900149b6c02', '96533527-dbb4-4cc0-ad87-4334af392faa'];
+      const matchedRefs = checkRefs.filter((r) => guiasXml.includes(r));
+      const wsGuiaBlocks = guiasXml.match(/<WS_GuiaCliente>[\s\S]*?<\/WS_GuiaCliente>/gi) || [];
+      const matchedGuides = wsGuiaBlocks
+        .filter((b) => checkRefs.some((r) => b.includes(r)))
+        .map((b) => ({
+          k_guia: (b.match(/<K_Guia[^>]*>([^<]*)<\/K_Guia>/i) || [])[1] || null,
+          d_oficina_origen: (b.match(/<D_Oficina_Origen[^>]*>([^<]*)<\/D_Oficina_Origen>/i) || [])[1] || null,
+          d_tipo_guia: (b.match(/<D_Tipo_Guia[^>]*>([^<]*)<\/D_Tipo_Guia>/i) || [])[1] || null,
+          d_tipo_envio: (b.match(/<D_Tipo_Envio[^>]*>([^<]*)<\/D_Tipo_Envio>/i) || [])[1] || null,
+          d_tipo_entrega: (b.match(/<D_Tipo_Entrega[^>]*>([^<]*)<\/D_Tipo_Entrega>/i) || [])[1] || null,
+          d_estado_guia: (b.match(/<D_Estado_Guia[^>]*>([^<]*)<\/D_Estado_Guia>/i) || [])[1] || null,
+          codigo_rastreo: (b.match(/<Codigo_Rastreo[^>]*>([^<]*)<\/Codigo_Rastreo>/i) || [])[1] || null,
+        }));
+
+      return new Response(JSON.stringify({
+        success: true,
+        environment: sp.environment,
+        api_url: sp.api_url,
+        auth: {
+          k_cliente: loginInfo.k_cliente,
+          k_usuario: loginInfo.k_usuario,
+          rut: loginInfo.rut,
+          d_cliente: loginInfo.d_cliente || null,
+          b_contrato: loginInfo.b_contrato ?? null,
+        },
+        settings_summary: {
+          k_tipo_envio: sp.settings?.k_tipo_envio ?? null,
+          k_tipo_guia_prepaid: sp.settings?.k_tipo_guia_prepaid ?? null,
+          k_oficina_origen: sp.settings?.k_oficina_origen ?? null,
+          allow_byoc: sp.settings?.allow_byoc ?? false,
+        },
+        wsTipodeGuia: tipoGuiaRes,
+        wsObtieneGuiasCliente: {
+          fi: body.fi || '14/12/2026',
+          ff: body.ff || '16/12/2026',
+          totalGuiasInWindow: wsGuiaBlocks.length,
+          matchedRefs,
+          matchedGuides,
+        },
+      }), {
+        status: 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" }
+      });
+    }
+
     const { tracking_code, order_id, reference } = body;
 
     // 1. Locate shipment record in DB

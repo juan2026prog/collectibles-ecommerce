@@ -106,3 +106,31 @@
 ## F. Veredicto Final
 
 **`BLOCKED_EXTERNAL_PROVIDER`** — Toda la remediación interna, regularización de pesos (`1,571 / 1,576`), consistencia entre cotización y despacho, despliegue de Edge Functions y corrección de `wsInGuia_Nuevo` están completos y verificados en producción. La emisión de la guía real para `COL-20261215-0001-A` queda bloqueada por la restricción contractual del proveedor DAC sobre `K_Tipo_Guia = 1` (`"El tipo de Guia no puede ser Flete Pagado"`), a la espera de definición comercial/contractual (`k_tipo_guia_prepaid = 2` Cuenta Corriente o habilitación de Flete Pagado en DAC).
+
+---
+
+## G. Validación Contractual DAC (`wsLogin`, `wsTipodeGuia`, `wsObtieneGuiasCliente`)
+
+- **Datos de sesión/contrato devueltos por `wsLogin` (`WS_Logon`):**
+  - `K_Cliente`: `365928`
+  - `K_Usuario`: `32626`
+  - `RUT`: `217170080010`
+  - `D_Cliente`: `COLLECTIBLES`
+  - **`B_Contrato`: `false`** (la cuenta no tiene contrato de cuenta corriente habilitado en el WebService)
+- **Catálogo devuelto por `wsTipodeGuia(K_Tipo_Guia = 0)`:**
+  - `1` — `Flete pagado`
+  - `4` — `Flete destino`
+  - `6` — `Contrareembolso`
+  - `2` — `Cta.Cte. Remitente`
+  - `3` — `Cta.Cte. Destinatario`
+  - *Nota:* `wsTipodeGuia` devuelve el catálogo general de DAC, no los permisos específicos de la cuenta (prueba de ello es que `1 — Flete pagado` figura en el catálogo pero `wsInGuia_Nuevo` lo rechaza con `"El tipo de Guia no puede ser Flete Pagado"`).
+- **Auditoría de guías en DAC (`wsObtieneGuiasCliente`, ventana `14/12/2026` – `16/12/2026`):**
+  - Se detectó un registro previo en DAC bajo `<WS_GuiaCliente>` para `CodigoPedido = f04dcc11-719e-412c-9685-2900149b6c02`:
+    - `K_Guia`: `8701835217535`
+    - `D_Oficina_Origen`: `AUTOGESTION`
+    - `D_Tipo_Guia`: `flete_destino` (`K_Tipo_Guia = 4`, generado antes de la corrección de código; **NO debe despacharse ni vincularse** porque cobraría el flete al comprador en destino).
+    - `D_Estado_Guia`: `El remitente hizo el despacho virtual y DAC está esperando tu paquete`.
+  - Se corrigió `DACAdapter.checkExistingShipment` en `shipping-adapter.ts` para parsear `<WS_GuiaCliente>` (el tag real del WSDL en lugar de `<guia_cliente>`).
+- **Seguridad e idempotencia:**
+  - Se eliminó `res.status === 500` del fallback `wsInGuia_peso -> wsInGuia_Nuevo` en `dac-client.ts` (solo cae a `wsInGuia_Nuevo` ante `404` o `SOAPAction` no reconocido).
+  - Se marcó `"El tipo de Guia no puede ser Flete Pagado"` y `"Pre-validación fallida"` como errores no reintentables en `shipping-worker/index.ts`.

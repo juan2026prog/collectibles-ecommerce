@@ -232,12 +232,12 @@ export class DACAdapter implements ShippingAdapter {
       console.log(`[DAC Adapter] checkExistingShipment: checking guides from ${fi} to ${ff} for order ${orderId}...`);
       const xml = await wsObtieneGuiasCliente(apiUrl, sessionParam, sessionParam.k_cliente, 0, fi, ff, sessionParam.rut);
 
-      const regex = new RegExp(`<guia_cliente>[\\s\\S]*?<CodigoPedido>${orderId}</CodigoPedido>[\\s\\S]*?</guia_cliente>`, 'i');
+      const regex = new RegExp(`<(?:WS_GuiaCliente|guia_cliente)>[\\s\\S]*?<CodigoPedido>${orderId}</CodigoPedido>[\\s\\S]*?</(?:WS_GuiaCliente|guia_cliente)>`, 'i');
       const match = xml.match(regex);
       if (match) {
         const guiaXml = match[0];
         const kGuia = (guiaXml.match(/<K_Guia[^>]*>([^<]*)<\/K_Guia>/i) || [])[1];
-        const trackingCode = (guiaXml.match(/<Codigo_Rastreo[^>]*>([^<]*)<\/Codigo_Rastreo>/i) || [])[1];
+        const trackingCode = (guiaXml.match(/<Codigo_Rastreo[^>]*>([^<]*)<\/Codigo_Rastreo>/i) || [])[1] || kGuia;
 
         if (kGuia && trackingCode) {
           console.log(`[DAC Adapter] Found existing guide ${kGuia} with tracking ${trackingCode} for pedido ${orderId}`);

@@ -254,9 +254,12 @@ export async function wsLogin(apiUrl: string, usuario: string, contrasenia: stri
   const kCliente = parseXmlTag(xml, 'K_Cliente');
   const kUsuario = parseXmlTag(xml, 'K_Usuario');
   const rut = parseXmlTag(xml, 'RUT');
+  const dCliente = parseXmlTag(xml, 'D_Cliente');
+  const bContratoRaw = parseXmlTag(xml, 'B_Contrato');
+  const bContrato = bContratoRaw ? bContratoRaw.toLowerCase() === 'true' : undefined;
 
   if (isDebugEnabled()) {
-    console.log(`[DAC DEBUG] Parsed Session: idSession="${idSession}", kCliente="${kCliente}", kUsuario="${kUsuario}", rut="${rut}"`);
+    console.log(`[DAC DEBUG] Parsed Session: idSession="${idSession}", kCliente="${kCliente}", kUsuario="${kUsuario}", rut="${rut}", dCliente="${dCliente}", bContrato="${bContrato}"`);
   }
 
   if (!idSession) {
@@ -268,8 +271,10 @@ export async function wsLogin(apiUrl: string, usuario: string, contrasenia: stri
     id_session: idSession,
     k_cliente: kCliente,
     k_usuario: kUsuario,
-    rut: rut
-  };
+    rut: rut,
+    ...(dCliente ? { d_cliente: dCliente } : {}),
+    ...(bContrato !== undefined ? { b_contrato: bContrato } : {}),
+  } as DacSession & { d_cliente?: string; b_contrato?: boolean };
 }
 
 /**
@@ -390,7 +395,7 @@ export async function wsInGuiaPeso(
     if (!res.ok) {
       if (
         methodName === 'wsInGuia_peso' &&
-        (xml.includes('did not recognize the value of HTTP Header SOAPAction') || res.status === 404 || res.status === 500)
+        (xml.includes('did not recognize the value of HTTP Header SOAPAction') || res.status === 404)
       ) {
         return { fallbackRequired: true, xml, status: res.status };
       }
@@ -778,4 +783,53 @@ export async function wsObtieneGuiasCliente(
   const xml = await res.text();
   checkSoapFault(xml);
   return xml;
+}
+
+export async function wsTipodeGuia(
+  apiUrl: string,
+  session: DacSession,
+  kTipoGuia: string | number = 0
+): Promise<{ items: Array<{ k_tipo_guia: number; d_tipo_guia: string }>; rawResult: string }> {
+  const soapEnvelope = `<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+  <soap:Body>
+    <wsTipodeGuia xmlns="http://www.dac.com.uy/">
+      <K_Tipo_Guia>${escapeXml(String(kTipoGuia))}</K_Tipo_Guia>
+      <ID_Sesion>${escapeXml(session.id_session)}</ID_Sesion>
+    </wsTipodeGuia>
+  </soap:Body>
+</soap:Envelope>`;
+
+  const soapAction = 'http://www.dac.com.uy/wsTipodeGuia';
+  const res = await fetch(apiUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'text/xml; charset=utf-8',
+      'SOAPAction': soapAction,
+    },
+    body: soapEnvelope,
+  });
+
+  if (!res.ok) {
+    throw new Error(`DAC wsTipodeGuia HTTP error: ${res.status} ${res.statusText}`);
+  }
+
+  const xml = await res.text();
+  checkSoapFault(xml);
+
+  const items: Array<{ k_tipo_guia: number; d_tipo_guia: string }> = [];
+  const blockRegex = /<WS_TipoGuia>[\s\S]*?<\/WS_TipoGuia>/gi;
+  const blocks = xml.match(blockRegex) || [];
+  for (const block of blocks) {
+    const k = Number(parseXmlTag(block, 'K_Tipo_Guia'));
+    const d = parseXmlTag(block, 'D_Tipo_Guia');
+    if (Number.isFinite(k) && d) {
+      items.push({ k_tipo_guia: k, d_tipo_guia: d });
+    }
+  }
+
+  return {
+    items,
+    rawResult: parseXmlTag(xml, 'result') || parseXmlTag(xml, 'Text') || '',
+  };
 }
