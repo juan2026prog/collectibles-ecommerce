@@ -140,7 +140,7 @@ serve(async (req) => {
                     username: parsed.username,
                     password: parsed.password,
                     apiUrl: parsed.apiUrl || parsed.api_url || "",
-                    kOficinaOrigen: vConn.settings?.agencyCode || vConn.settings?.k_oficina_origen || "800",
+                    kOficinaOrigen: vConn.settings?.agencyCode || vConn.settings?.k_oficina_origen || "",
                     settings: vConn.settings || {}
                   };
                   hasOwnAccount = true;
@@ -162,7 +162,7 @@ serve(async (req) => {
                   username: s.dac.username,
                   password: s.dac.password,
                   apiUrl: s.dac.api_url || "",
-                  kOficinaOrigen: s.dac.k_oficina_origen || s.dac.preferred_agency || "800",
+                  kOficinaOrigen: s.dac.k_oficina_origen || s.dac.preferred_agency || "",
                   settings: s.dac.settings || {}
                 };
                 hasOwnAccount = true;
@@ -182,7 +182,7 @@ serve(async (req) => {
                 username: globalProv.username,
                 password: globalProv.password_encrypted,
                 apiUrl: globalProv.api_url || "",
-                kOficinaOrigen: "800", // Default office
+                kOficinaOrigen: globalProv.settings?.k_oficina_origen ? String(globalProv.settings.k_oficina_origen) : "",
                 settings: globalProv.settings || {}
               };
               

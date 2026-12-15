@@ -167,7 +167,10 @@ serve(async (req) => {
       }
     }
 
-    const kOficinaOrigen = settings.k_oficina_origen !== undefined ? String(settings.k_oficina_origen) : "800";
+    const kOficinaOrigen =
+      shipment.provider_response?.kOficinaOrigen ||
+      (settings.k_oficina_origen !== undefined && settings.k_oficina_origen !== null ? String(settings.k_oficina_origen) : "");
+    const codigoPedido = shipment.suborder_id || shipment.order_id || "";
     const accountKey = buildDacAccountKey(username, shipment.vendor_id || null, accountMode);
     const sessionParam = await getOrCreateDacSession(
       supabase,
@@ -178,8 +181,8 @@ serve(async (req) => {
       accountMode === 'byoc' ? shipment.vendor_id : null
     );
 
-    // Call wsGetPegoteJson (JSON endpoint)
-    const labelBase64 = await wsGetPegoteJson(api_url, sessionParam, kGuia, kOficinaOrigen);
+    // Call wsGetPegoteJson (V9 p. 14: K_Oficina + K_Guia or CodigoPedido)
+    const labelBase64 = await wsGetPegoteJson(api_url, sessionParam, kGuia, kOficinaOrigen, codigoPedido);
 
     // Convert and Upload
     const binaryString = atob(labelBase64);

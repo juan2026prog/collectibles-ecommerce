@@ -4,6 +4,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
 import { getCorsHeaders, handleOptions } from "../_shared/cors.ts";
 import {
   wsRastreoGuia,
+  wsGetPegoteJson,
   wsLogin,
   wsTipodeGuia,
   wsObtieneGuiasCliente,
@@ -83,6 +84,73 @@ serve(async (req) => {
           matchedRefs,
           matchedGuides,
         },
+      }), {
+        status: 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" }
+      });
+    }
+
+    if (body?.action === 'test_existing_guide_pegote') {
+      const { data: sp } = await supabase
+        .from('shipping_providers')
+        .select('username, password_encrypted, api_url')
+        .eq('code', 'dac')
+        .single();
+      if (!sp?.username || !sp?.password_encrypted || !sp?.api_url) {
+        throw new Error("DAC provider configuration not found");
+      }
+      const accountKey = buildDacAccountKey(sp.username, null, 'standard');
+      const sessionParam = await getOrCreateDacSession(supabase, sp.api_url, sp.username, sp.password_encrypted, accountKey, null);
+
+      let trackRes: any = null;
+      try {
+        trackRes = await wsRastreoGuia(
+          sp.api_url,
+          sessionParam,
+          String(body.k_guia || ''),
+          String(body.referencia || ''),
+          String(body.k_oficina_origen || '')
+        );
+      } catch (trackErr: any) {
+        trackRes = { ok: false, error: trackErr.message };
+      }
+
+      let pegoteResult: any = { ok: false };
+      let rawPegotePreview = '';
+      try {
+        const b64 = await wsGetPegoteJson(
+          sp.api_url,
+          sessionParam,
+          String(body.k_guia || trackRes?.kGuia || ''),
+          String(trackRes?.kOficinaOrigen || body.k_oficina_origen || ''),
+          String(body.codigo_pedido || body.referencia || '')
+        );
+        const rawStr = String(b64 || '');
+        const pStart = rawStr.indexOf('<Pegote>');
+        const pEnd = rawStr.indexOf('</Pegote>');
+        const extracted = pStart !== -1
+          ? (pEnd > pStart ? rawStr.slice(pStart + 8, pEnd) : rawStr.slice(pStart + 8))
+          : rawStr;
+        const cleanB64 = extracted.replace(/-/g, '+').replace(/_/g, '/').replace(/[^A-Za-z0-9+/=]/g, '');
+        const paddedB64 = cleanB64.length % 4 === 0 ? cleanB64 : cleanB64.padEnd(Math.ceil(cleanB64.length / 4) * 4, '=');
+        rawPegotePreview = paddedB64.slice(0, 80);
+        const bin = atob(paddedB64);
+        pegoteResult = {
+          ok: bin.startsWith('%PDF'),
+          is_pdf: bin.startsWith('%PDF'),
+          byte_length: bin.length,
+          base64_length: cleanB64.length,
+          used_k_oficina: trackRes?.kOficinaOrigen || body.k_oficina_origen || 'via_CodigoPedido',
+        };
+      } catch (pegErr: any) {
+        pegoteResult = { ok: false, error: pegErr.message, preview: rawPegotePreview };
+      }
+
+      return new Response(JSON.stringify({
+        success: true,
+        read_only_diagnostic: true,
+        tracking: trackRes,
+        pegote: pegoteResult,
       }), {
         status: 200,
         headers: { ...corsHeaders, "Content-Type": "application/json" }
@@ -174,8 +242,16 @@ serve(async (req) => {
       accountMode === 'byoc' ? shipment?.vendor_id : null
     );
 
-    // 4. Call SOAP tracking
-    const trackResult = await wsRastreoGuia(api_url, sessionParam, activeKGuia, activeTrackingCode);
+    // 4. Call SOAP tracking (V9 pp. 2-4: K_Oficina_Origen, K_Guia, Referencia, ID_Sesion)
+    const activeReferencia = shipment?.suborder_id || reference || "";
+    const activeKOficinaOrigen = shipment?.provider_response?.kOficinaOrigen || "";
+    const trackResult = await wsRastreoGuia(
+      api_url,
+      sessionParam,
+      activeKGuia || "",
+      activeReferencia,
+      activeKOficinaOrigen
+    );
     console.log("[DAC Track Shipment] Result:", trackResult);
 
     // 5. If we have a shipment record, update database and log tracking updates
@@ -188,6 +264,7 @@ serve(async (req) => {
           shipping_status: trackResult.status,
           provider_response: {
             ...((shipment.provider_response as Record<string, any>) || {}),
+            ...(trackResult.kOficinaOrigen ? { kOficinaOrigen: trackResult.kOficinaOrigen } : {}),
             last_tracking_response: trackResult
           },
           updated_at: new Date().toISOString()

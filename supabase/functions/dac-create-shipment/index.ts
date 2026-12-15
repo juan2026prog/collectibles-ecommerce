@@ -262,10 +262,9 @@ serve(async (req) => {
       ? suborderData.shipping_paid_by
       : (resolvedVendorId ? 'vendor' : 'collectibles');
     if (dacCreds && buyerAlreadyPaidOrFree) {
-      const configuredType = Number(dacCreds.settings?.k_tipo_guia_prepaid ?? dacCreds.settings?.k_tipo_guia);
       dacCreds.settings = {
         ...(dacCreds.settings || {}),
-        k_tipo_guia: configuredType === 2 ? 2 : 1, // 1 = Flete pagado, 2 = Cta.Cte. Remitente (never 4 = Flete destino)
+        k_tipo_guia: 1, // FASE 5: Strictly 1 = Flete Pagado (never Cta.Cte. 2, Flete Destino 4, or Contrareembolso 6)
       };
       dacCreds.buyerAlreadyPaidShipping = true;
       dacCreds.effectivePaidBy = effectivePaidBy;

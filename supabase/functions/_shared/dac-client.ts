@@ -188,8 +188,16 @@ function isDebugEnabled(): boolean {
 
 export function mapDacStatus(dacStatus: string): string {
   const normalized = dacStatus.toUpperCase().trim();
-  if (normalized.includes("DOCUMENTADA") || normalized.includes("DOCUMENTADO")) {
+  if (
+    normalized.includes("DOCUMENTADA") ||
+    normalized.includes("DOCUMENTADO") ||
+    normalized.includes("DESPACHO VIRTUAL") ||
+    normalized.includes("ESPERANDO TU PAQUETE")
+  ) {
     return "documented";
+  }
+  if (normalized.includes("CANCELADA") || normalized.includes("CANCELADO")) {
+    return "cancelled";
   }
   if (normalized.includes("EN REPARTO") || normalized.includes("REPARTO")) {
     return "out_for_delivery";
@@ -428,19 +436,23 @@ export async function wsInGuiaPeso(
 }
 
 /**
- * Get Label (Pegote) Base64
+ * Get Label (Pegote) Base64 via SOAP (V9 p. 14)
  */
 export async function wsGetPegote(
   apiUrl: string,
   session: DacSession,
-  kGuia: string
+  kGuia: string,
+  kOficina: string = "",
+  codigoPedido: string = ""
 ): Promise<string> {
   const soapEnvelope = `<?xml version="1.0" encoding="utf-8"?>
 <soap:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
   <soap:Body>
     <wsGetPegote xmlns="http://www.dac.com.uy/">
-      <ID_Sesion>${escapeXml(session.id_session)}</ID_Sesion>
+      <K_Oficina>${escapeXml(kOficina)}</K_Oficina>
       <K_Guia>${escapeXml(kGuia)}</K_Guia>
+      <CodigoPedido>${escapeXml(codigoPedido)}</CodigoPedido>
+      <ID_Sesion>${escapeXml(session.id_session)}</ID_Sesion>
     </wsGetPegote>
   </soap:Body>
 </soap:Envelope>`;
@@ -475,7 +487,7 @@ export async function wsGetPegote(
   // Validate SOAP faults first
   checkSoapFault(xml);
 
-  const base64 = parseXmlTag(xml, 'wsGetPegoteResult') || parseXmlTag(xml, 'Pegote');
+  const base64 = (parseXmlTag(xml, 'wsGetPegoteResult') || parseXmlTag(xml, 'Pegote') || '').replace(/\s+/g, '');
 
   if (isDebugEnabled()) {
     console.log(`[DAC DEBUG] Parsed Pegote Base64: ${base64 ? '(Found, length: ' + base64.length + ')' : '(Not Found)'}`);
@@ -490,21 +502,50 @@ export async function wsGetPegote(
 }
 
 /**
- * Track shipment status
+ * Track shipment status via wsRastreoGuia (V9 pp. 2-4)
  */
 export async function wsRastreoGuia(
   apiUrl: string,
   session: DacSession,
   kGuia: string,
-  trackingCode: string
-): Promise<{ status: string; statusDescription: string; rawStatus: string }> {
+  referencia: string = "",
+  kOficinaOrigen: string = ""
+): Promise<{
+  status: string;
+  statusDescription: string;
+  rawStatus: string;
+  kGuia?: string;
+  kOficinaOrigen?: string;
+  cOficina?: string;
+  dTipoGuia?: string;
+  history?: Array<{
+    k_estado_guia: string;
+    d_estado_guia: string;
+    k_oficina: string;
+    d_oficina: string;
+    f_historia: string;
+  }>;
+}> {
+  const splitDacGuide = (rawGuide: string, rawOffice: string): { office: string; guide: string } => {
+    const g = String(rawGuide || '').trim();
+    const o = String(rawOffice || '').trim();
+    if (g.includes('-')) {
+      const [prefix, rest] = g.split('-', 2);
+      return { office: o || prefix.trim(), guide: rest.trim() };
+    }
+    return { office: o, guide: g };
+  };
+
+  const { office: resolvedOffice, guide: resolvedGuide } = splitDacGuide(kGuia, kOficinaOrigen);
+  const useRefOnly = !resolvedGuide && Boolean(referencia);
   const soapEnvelope = `<?xml version="1.0" encoding="utf-8"?>
 <soap:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
   <soap:Body>
     <wsRastreoGuia xmlns="http://www.dac.com.uy/">
+      <K_Oficina_Origen>${escapeXml(useRefOnly ? "" : resolvedOffice)}</K_Oficina_Origen>
+      <K_Guia>${escapeXml(useRefOnly ? "" : resolvedGuide)}</K_Guia>
+      <Referencia>${escapeXml(referencia)}</Referencia>
       <ID_Sesion>${escapeXml(session.id_session)}</ID_Sesion>
-      <K_Guia>${escapeXml(kGuia)}</K_Guia>
-      <Codigo_Rastreo>${escapeXml(trackingCode)}</Codigo_Rastreo>
     </wsRastreoGuia>
   </soap:Body>
 </soap:Envelope>`;
@@ -538,16 +579,58 @@ export async function wsRastreoGuia(
 
   // Validate SOAP faults first
   checkSoapFault(xml);
-  
-  const rawStatus = parseXmlTag(xml, 'Estado') || parseXmlTag(xml, 'Desc_Ultimo_Estado') || parseXmlTag(xml, 'Ultimo_Estado') || "DOCUMENTADA";
-  const statusDescription = parseXmlTag(xml, 'Detalle') || parseXmlTag(xml, 'Observaciones') || rawStatus;
-  const status = mapDacStatus(rawStatus);
 
-  if (isDebugEnabled()) {
-    console.log(`[DAC DEBUG] Parsed Tracking Result: rawStatus="${rawStatus}", statusDescription="${statusDescription}", status="${status}"`);
+  const resultTag = parseXmlTag(xml, 'result');
+  if (resultTag.toLowerCase() === 'failure' || resultTag === '1') {
+    const errText = parseXmlTag(xml, 'Text') || parseXmlTag(xml, 'Error') || 'Guía no encontrada en DAC';
+    throw new Error(`DAC wsRastreoGuia Failed: ${errText}`);
   }
 
-  return { status, statusDescription, rawStatus };
+  const historiaBlocks = xml.match(/<WS_Historia_Guia>[\s\S]*?<\/WS_Historia_Guia>/gi) || [];
+  const history = historiaBlocks.map((block) => ({
+    k_estado_guia: parseXmlTag(block, 'K_Estado_Guia'),
+    d_estado_guia: parseXmlTag(block, 'D_Estado_Guia'),
+    k_oficina: parseXmlTag(block, 'K_Oficina'),
+    d_oficina: parseXmlTag(block, 'D_Oficina'),
+    f_historia: parseXmlTag(block, 'F_Historia'),
+  }));
+
+  const latestHist = history.length > 0 ? history[history.length - 1] : null;
+  const rawStatus =
+    parseXmlTag(xml, 'Estado_de_la_Guia') ||
+    latestHist?.d_estado_guia ||
+    parseXmlTag(xml, 'Estado') ||
+    parseXmlTag(xml, 'Desc_Ultimo_Estado') ||
+    parseXmlTag(xml, 'Ultimo_Estado') ||
+    "";
+
+  if (!rawStatus) {
+    throw new Error('DAC wsRastreoGuia: respuesta sin Estado_de_la_Guia');
+  }
+
+  const statusDescription = latestHist?.d_oficina
+    ? `${rawStatus} (${latestHist.d_oficina})`
+    : rawStatus;
+  const status = mapDacStatus(rawStatus);
+  const parsedKGuia = parseXmlTag(xml, 'K_Guia') || kGuia;
+  const parsedKOficinaOrigen = parseXmlTag(xml, 'K_Oficina_Origen') || kOficinaOrigen;
+  const parsedCOficina = parseXmlTag(xml, 'C_Oficina');
+  const parsedDTipoGuia = parseXmlTag(xml, 'D_Tipo_Guia');
+
+  if (isDebugEnabled()) {
+    console.log(`[DAC DEBUG] Parsed Tracking Result: rawStatus="${rawStatus}", status="${status}", kOficinaOrigen="${parsedKOficinaOrigen}"`);
+  }
+
+  return {
+    status,
+    statusDescription,
+    rawStatus,
+    ...(parsedKGuia ? { kGuia: parsedKGuia } : {}),
+    ...(parsedKOficinaOrigen ? { kOficinaOrigen: parsedKOficinaOrigen } : {}),
+    ...(parsedCOficina ? { cOficina: parsedCOficina } : {}),
+    ...(parsedDTipoGuia ? { dTipoGuia: parsedDTipoGuia } : {}),
+    history,
+  };
 }
 
 function escapeXml(unsafe: string): string {
@@ -681,7 +764,7 @@ export async function wsGetPegoteJson(
   apiUrl: string,
   session: DacSession,
   kGuia: string,
-  kOficina: string = "800",
+  kOficina: string = "",
   codigoPedido: string = ""
 ): Promise<string> {
   let url = apiUrl.endsWith('/wsGetPegote') ? apiUrl : `${apiUrl.replace(/\/$/, '')}/wsGetPegote`;
@@ -689,57 +772,121 @@ export async function wsGetPegoteJson(
     url = url.replace('/GAgencia/GAgencia.asmx', '/JAgencia/JAgencia.asmx');
   }
 
-  const payload = {
-    K_Oficina: kOficina,
-    K_Guia: kGuia,
-    ID_Sesion: session.id_session,
-    CodigoPedido: codigoPedido
+  const invokePegote = async (payload: { K_Oficina: string; K_Guia: string; ID_Sesion: string; CodigoPedido: string }): Promise<string> => {
+    if (isDebugEnabled()) {
+      console.log(`[DAC DEBUG] wsGetPegoteJson URL: ${url}`);
+      console.log(`[DAC DEBUG] wsGetPegoteJson Request Payload:`, JSON.stringify(payload));
+    }
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json'
+      },
+      body: JSON.stringify(payload)
+    });
+
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new Error(`DAC wsGetPegoteJson HTTP error: ${res.status} ${res.statusText}. Response: ${text}`);
+    }
+
+    const data = await res.json();
+    const dVal = data.d;
+    if (!dVal) {
+      throw new Error("Empty response from wsGetPegote JSON service");
+    }
+
+    const extractPegoteBase64 = (val: unknown): string => {
+      if (!val) return '';
+      if (typeof val === 'string') {
+        const s = val.trim();
+        const pStart = s.indexOf('<Pegote>');
+        const pEnd = s.indexOf('</Pegote>');
+        if (pStart !== -1) {
+          const inner = pEnd > pStart ? s.slice(pStart + 8, pEnd) : s.slice(pStart + 8);
+          const clean = inner.replace(/-/g, '+').replace(/_/g, '/').replace(/[^A-Za-z0-9+/=]/g, '');
+          if (clean) return clean.length % 4 === 0 ? clean : clean.padEnd(Math.ceil(clean.length / 4) * 4, '=');
+        }
+        if (s.startsWith('{') || s.startsWith('[')) {
+          try {
+            return extractPegoteBase64(JSON.parse(s));
+          } catch {
+            return '';
+          }
+        }
+        const clean = s.replace(/-/g, '+').replace(/_/g, '/').replace(/[^A-Za-z0-9+/=]/g, '');
+        return clean.length % 4 === 0 ? clean : clean.padEnd(Math.ceil(clean.length / 4) * 4, '=');
+      }
+      if (typeof val === 'object') {
+        const obj = val as any;
+        if (Array.isArray(obj)) return extractPegoteBase64(obj[0]);
+        if (Array.isArray(obj.data) && obj.data.length > 0) return extractPegoteBase64(obj.data[0]);
+        return (
+          extractPegoteBase64(obj.Pegote) ||
+          extractPegoteBase64(obj.wsGetPegoteResult) ||
+          extractPegoteBase64(obj.base64) ||
+          ''
+        );
+      }
+      return '';
+    };
+
+    const extracted = extractPegoteBase64(dVal);
+    if (extracted) return extracted;
+
+    throw new Error("Invalid response format from wsGetPegote JSON service");
   };
 
-  if (isDebugEnabled()) {
-    console.log(`[DAC DEBUG] wsGetPegoteJson URL: ${url}`);
-    console.log(`[DAC DEBUG] wsGetPegoteJson Request Payload:`, JSON.stringify(payload));
+  const rawGuideStr = String(kGuia || '').trim();
+  const rawOfficeStr = String(kOficina || '').trim();
+  let resolvedGuia = rawGuideStr;
+  let resolvedOffice = rawOfficeStr;
+  if (rawGuideStr.includes('-')) {
+    const [prefix, rest] = rawGuideStr.split('-', 2);
+    resolvedOffice = resolvedOffice || prefix.trim();
+    resolvedGuia = rest.trim();
+  } else if (/^\d{13}$/.test(rawGuideStr)) {
+    resolvedOffice = resolvedOffice || rawGuideStr.slice(0, 3);
+    resolvedGuia = rawGuideStr.slice(3, 11);
   }
 
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Accept': 'application/json'
-    },
-    body: JSON.stringify(payload)
-  });
-
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(`DAC wsGetPegoteJson HTTP error: ${res.status} ${res.statusText}. Response: ${text}`);
-  }
-
-  const data = await res.json();
-  if (isDebugEnabled()) {
-    console.log(`[DAC DEBUG] wsGetPegoteJson Response:`, JSON.stringify(data));
-  }
-
-  const dVal = data.d;
-  if (!dVal) {
-    throw new Error("Empty response from wsGetPegote JSON service");
-  }
-
-  if (typeof dVal === 'string') {
-    if (dVal.trim().startsWith('{') || dVal.trim().startsWith('[')) {
-      try {
-        const parsed = JSON.parse(dVal);
-        return parsed.Pegote || parsed.wsGetPegoteResult || parsed.base64 || dVal;
-      } catch {
-        return dVal;
-      }
+  // V9 p. 14 Mode 1: By K_Oficina + K_Guia when K_Oficina is known
+  if (resolvedOffice && resolvedGuia) {
+    try {
+      const b64 = await invokePegote({ K_Oficina: resolvedOffice, K_Guia: resolvedGuia, ID_Sesion: session.id_session, CodigoPedido: "" });
+      if (b64) return b64;
+    } catch {
+      // Fall through to Mode 2 / SOAP wsGetPegote
     }
-    return dVal;
-  } else if (typeof dVal === 'object') {
-    return dVal.Pegote || dVal.wsGetPegoteResult || dVal.base64 || '';
   }
 
-  throw new Error("Invalid response format from wsGetPegote JSON service");
+  // V9 p. 14 Mode 2: By CodigoPedido (leaving K_Oficina and K_Guia empty)
+  if (codigoPedido) {
+    try {
+      const b64 = await invokePegote({ K_Oficina: "", K_Guia: "", ID_Sesion: session.id_session, CodigoPedido: codigoPedido });
+      if (b64) return b64;
+    } catch {
+      // Fall through to SOAP wsGetPegote
+    }
+  }
+
+  // V9 pp. 14-15 Official SOAP wsGetPegote on GAgencia.asmx
+  const soapUrl = apiUrl.includes('/JAgencia/JAgencia.asmx')
+    ? apiUrl.replace('/JAgencia/JAgencia.asmx', '/GAgencia/GAgencia.asmx')
+    : apiUrl.replace(/\/wsGetPegote$/, '');
+  if (resolvedOffice && resolvedGuia) {
+    try {
+      return await wsGetPegote(soapUrl, session, resolvedGuia, resolvedOffice, "");
+    } catch (soapErr) {
+      if (!codigoPedido) throw soapErr;
+    }
+  }
+  if (codigoPedido) {
+    return await wsGetPegote(soapUrl, session, "", "", codigoPedido);
+  }
+  return await wsGetPegote(soapUrl, session, resolvedGuia, resolvedOffice, "");
 }
 
 export async function wsObtieneGuiasCliente(

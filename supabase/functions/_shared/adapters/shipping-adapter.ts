@@ -70,16 +70,17 @@ export class DACAdapter implements ShippingAdapter {
       const password = creds.password || creds.password_encrypted;
       const apiUrl = creds.apiUrl || creds.api_url || "https://altis-ws.grupoagencia.com:444/GAgencia/GAgencia.asmx";
       
-      let kOficinaOrigen = creds.kOficinaOrigen || "800";
+      let kOficinaOrigen = creds.kOficinaOrigen ? String(creds.kOficinaOrigen) : "";
       const deliveryCodes = resolveDacDeliveryCodes(creds.settings || {});
       const entregaDomicilio = deliveryCodes.domicilio;
       const entregaAgencia = deliveryCodes.agencia;
-      let kTipoGuia = 4;
+      const kTipoGuia = 1; // FASE 5: Strictly Flete Pagado (never Cta. Cte. 2, Flete Destino 4, or Contrareembolso 6)
       let kTipoEnvio = 1;
       
       if (creds.settings) {
-        if (creds.settings.k_oficina_origen !== undefined) kOficinaOrigen = String(creds.settings.k_oficina_origen);
-        if (creds.settings.k_tipo_guia !== undefined) kTipoGuia = Number(creds.settings.k_tipo_guia);
+        if (creds.settings.k_oficina_origen !== undefined && creds.settings.k_oficina_origen !== null) {
+          kOficinaOrigen = String(creds.settings.k_oficina_origen);
+        }
         if (creds.settings.k_tipo_envio !== undefined) kTipoEnvio = Number(creds.settings.k_tipo_envio);
       }
 
@@ -141,11 +142,11 @@ export class DACAdapter implements ShippingAdapter {
       console.log("[DAC Adapter] Creating guide on DAC...");
       const dacResult = await wsInGuiaPeso(apiUrl, sessionParam, shipmentInput);
       
-      // Fetch label pegote
+      // Fetch label pegote (V9 p. 14: by K_Oficina + K_Guia or CodigoPedido)
       let labelBase64 = "";
       let labelPublicUrl = "";
       try {
-        labelBase64 = await wsGetPegoteJson(apiUrl, sessionParam, dacResult.kGuia, kOficinaOrigen);
+        labelBase64 = await wsGetPegoteJson(apiUrl, sessionParam, dacResult.kGuia, kOficinaOrigen, orderId);
         
         // Upload label PDF to Supabase Storage
         const binaryString = atob(labelBase64);
@@ -238,6 +239,7 @@ export class DACAdapter implements ShippingAdapter {
         const guiaXml = match[0];
         const kGuia = (guiaXml.match(/<K_Guia[^>]*>([^<]*)<\/K_Guia>/i) || [])[1];
         const trackingCode = (guiaXml.match(/<Codigo_Rastreo[^>]*>([^<]*)<\/Codigo_Rastreo>/i) || [])[1] || kGuia;
+        const matchedOffice = (guiaXml.match(/<K_Oficina_Origen[^>]*>([^<]*)<\/K_Oficina_Origen>/i) || [])[1] || "";
 
         if (kGuia && trackingCode) {
           console.log(`[DAC Adapter] Found existing guide ${kGuia} with tracking ${trackingCode} for pedido ${orderId}`);
@@ -246,11 +248,11 @@ export class DACAdapter implements ShippingAdapter {
           let labelPath = "";
           let labelBase64 = "";
           try {
-            let kOficinaOrigen = creds.kOficinaOrigen || "800";
-            if (creds.settings && creds.settings.k_oficina_origen !== undefined) {
+            let kOficinaOrigen = matchedOffice || (creds.kOficinaOrigen ? String(creds.kOficinaOrigen) : "");
+            if (!kOficinaOrigen && creds.settings && creds.settings.k_oficina_origen !== undefined) {
               kOficinaOrigen = String(creds.settings.k_oficina_origen);
             }
-            labelBase64 = await wsGetPegoteJson(apiUrl, sessionParam, kGuia, kOficinaOrigen);
+            labelBase64 = await wsGetPegoteJson(apiUrl, sessionParam, kGuia, kOficinaOrigen, orderId);
             
             const binaryString = atob(labelBase64);
             if (binaryString.startsWith("%PDF")) {

@@ -134,3 +134,21 @@
 - **Seguridad e idempotencia:**
   - Se eliminó `res.status === 500` del fallback `wsInGuia_peso -> wsInGuia_Nuevo` en `dac-client.ts` (solo cae a `wsInGuia_Nuevo` ante `404` o `SOAPAction` no reconocido).
   - Se marcó `"El tipo de Guia no puede ser Flete Pagado"` y `"Pre-validación fallida"` como errores no reintentables en `shipping-worker/index.ts`.
+
+---
+
+## H. Corrección Final de Tracking (`wsRastreoGuia`) y Pegotes (`wsGetPegote`) según Manual V9
+
+- **Eliminación de oficina `800` hardcodeada:** Se eliminó el fallback fijo `"800"` en `dac-client.ts`, `shipping-adapter.ts`, `dac-get-label/index.ts` y `shipping-worker/index.ts`.
+- **Resolución automática de `K_Oficina_Origen` + `K_Guia`:** Se implementó el parseo de guías con prefijo (`"870-12960196"` → `K_Oficina_Origen = "870"`, `K_Guia = "12960196"`) y códigos de 13 dígitos (`"8701835217535"` → `K_Oficina_Origen = "870"`, `K_Guia = "18352175"`).
+- **`wsRastreoGuia` alineado al contrato oficial V9 (págs. 2–4):**
+  - Envía `<K_Oficina_Origen>`, `<K_Guia>`, `<Referencia>`, `<ID_Sesion>` (soportando búsqueda por guía + oficina o solo por `Referencia`).
+  - Parsea `Estado_de_la_Guia`, `K_Oficina_Origen`, `C_Oficina`, `D_Tipo_Guia` e historial `WS_Historia_Guia` sin fallback falso a `"DOCUMENTADA"`.
+  - Mapea `"El remitente hizo el despacho virtual y DAC está esperando tu paquete"` a `documented` (nunca `in_transit`) y `"cancelado/cancelada"` a `cancelled`.
+- **`wsGetPegote` alineado a V9 (págs. 14–15):**
+  - Soporta consulta por `K_Oficina` + `K_Guia` y por `CodigoPedido`, con extracción recursiva de `<Pegote>` (XML en `JAgencia.asmx/wsGetPegote` o JSON/SOAP `GAgencia.asmx`).
+- **Seguridad comercial (`FASE 5`):** `dac-create-shipment` y `DACAdapter` fuerzan estrictamente `K_Tipo_Guia = 1` (`Flete Pagado`), bloqueando cualquier uso automático de `2` (Cuenta Corriente), `4` (Flete Destino) o `6` (Contrareembolso).
+- **Prueba real no destructiva sobre guía existente `8701835217535` (sin vincularla al pedido):**
+  - `wsRastreoGuia` (por `870 + 18352175` y por `Referencia = f04dcc11-719e-412c-9685-2900149b6c02`): `kGuia = "18352175"`, `kOficinaOrigen = "870"`, `cOficina = "AUTOGESTION"`, `status = "documented"`, `history` real de DAC.
+  - `wsGetPegote`: `is_pdf = true` (`%PDF` verificado), `byte_length = 39,426` bytes (`39,390` por referencia), `used_k_oficina = "870"`.
+- **Estado final:** Se mantiene **`BLOCKED_EXTERNAL_PROVIDER`** exclusivamente para la emisión de nuevas guías `Flete Pagado` (`K_Tipo_Guia = 1`) hasta recibir respuesta técnica de DAC.
