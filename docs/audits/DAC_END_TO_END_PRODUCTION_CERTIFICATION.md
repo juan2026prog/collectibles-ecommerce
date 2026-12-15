@@ -152,3 +152,32 @@
   - `wsRastreoGuia` (por `870 + 18352175` y por `Referencia = f04dcc11-719e-412c-9685-2900149b6c02`): `kGuia = "18352175"`, `kOficinaOrigen = "870"`, `cOficina = "AUTOGESTION"`, `status = "documented"`, `history` real de DAC.
   - `wsGetPegote`: `is_pdf = true` (`%PDF` verificado), `byte_length = 39,426` bytes (`39,390` por referencia), `used_k_oficina = "870"`.
 - **Estado final:** Se mantiene **`BLOCKED_EXTERNAL_PROVIDER`** exclusivamente para la emisión de nuevas guías `Flete Pagado` (`K_Tipo_Guia = 1`) hasta recibir respuesta técnica de DAC.
+
+---
+
+## I. Continuidad Operativa Temporal V2.0 (Despacho Manual en Agencia + Validación Real `wsRastreoGuia`)
+
+Mientras DAC resuelve la habilitación de `Flete Pagado` (`K_Tipo_Guia = 1`) por WebService, se implementó la continuidad operativa coexistente con la integración automática:
+
+1. **Validación y registro manual de tracking (`dac-track-shipment`, `action: 'register_manual_tracking'`):**
+   - Autenticación JWT obligatoria con control de permisos: solo Admin o el Vendor propietario de la suborden (`suborder.vendor_id === callerUser.id`).
+   - Verificación previa de pedido pagado (`payment_status === 'approved'` o estado pagado equivalente) y no cancelado.
+   - Bloqueo de duplicados en `shipments` y `order_suborders`.
+   - Validación en vivo contra DAC `wsRastreoGuia` (`dac-client.ts`):
+     - Rechaza guías inexistentes o anuladas/canceladas (`DAC_CANCELLED_GUIDE`).
+     - Rechaza guías sin modalidad verificable (`UNVERIFIABLE_FREIGHT_MODE`) o de `Flete Destino` / `Contrareembolso` (`INVALID_FREIGHT_MODE`).
+     - Verifica correspondencia de destinatario y ciudad/departamento/dirección (`Destinatario`, `Ciudad_Destinatario`, `Estado_Destinatario`, `Calle_Destinatario`) con `override_recipient_check` exclusivo para Admin.
+   - Intenta recuperar pegote oficial de forma no bloqueante (`wsGetPegoteJson`) cuando DAC lo provee.
+   - Registra `documentation_source: 'manual'`, `manual_registered_by`, `manual_registered_at`, `kOficinaOrigen`, `kGuia`, `dTipoGuia` en `shipments.provider_response`, actualiza `shipments` y `order_suborders` (incluyendo `tracking_url` y `shipping_provider_cost_real` opcional para liquidación de vendors sin alterar las reglas de reintegro), y marca como `completed` las filas pendientes de `shipping_queue`.
+2. **Idempotencia en `shipping-worker`:**
+   - Si un envío ya posee `documentation_source === 'manual'` o un `tracking_code` válido no interno (distinto de `COL-*` / `suborder_number`), `shipping-worker` marca la cola `completed` y omite la emisión automática.
+3. **Interfaces existentes actualizadas (sin módulos paralelos):**
+   - `AdminOrders.tsx`: banner claro `"Pendiente de despacho en agencia DAC. Una vez realizado el envío, ingresá el número de seguimiento proporcionado por DAC."`, formulario de validación manual con override opcional Admin y badge de origen (`Origen: Manual (Agencia)` vs `Origen: Automática (WS)`).
+   - `VOrders.tsx`: `handleSaveManualTracking` para envíos DAC invoca `registerManualDacTracking` (en lugar de escribir directo a BD), muestra errores de validación DAC, permite registrar `Importe abonado en agencia DAC (UYU)` para liquidaciones y sincronizar estado con `Sincronizar DAC`.
+   - `CustomerPortal.tsx`: muestra el estado normalizado (`Documentado`, `En tránsito`, `En reparto`, `Disponible para retirar`, `Entregado`, `Pendiente de despacho`), tracking y enlace `latestShip?.tracking_url || sub.tracking_url` sin exponer datos internos ni liquidaciones.
+4. **Verificación y despliegue:**
+   - `npm run build` (`tsc --noEmit -p tsconfig.app.json && vite build`): **PASS** (`✓ built in 9.31s`).
+   - Suite Vitest (16 archivos, 112 tests incluyendo `dac_manual_tracking_continuity.test.ts`, `dac_package_classification.test.ts`, `dac_weight_based_shipping.test.ts`, `soydelivery_certification.test.ts`, `flex_dynamic_shipping_and_cutoff.test.ts`, `handy_integration_certification.test.ts`, `dlocalgo_checkout_contract.test.ts`, `mercadopago_integration.test.ts`, `vendor_collectibles_pickup_certification.test.ts`, `worker_load_controls.test.ts`, `shipping_providers_rls.test.ts`, `shipping_events_security.test.ts`): **16/16 PASS (112/112)**.
+   - Edge Functions desplegadas a `cobtsgkwcftvexaarwmo`: `dac-track-shipment`, `dac-get-label`, `dac-create-shipment`, `shipping-worker`.
+   - **Nota de certificación externa:** No se vinculó `8701835217535` (por ser `flete_destino`) ni se emitieron nuevas guías por API. La prueba E2E productiva de registro manual con una guía real `Flete Pagado` emitida en mostrador queda pendiente hasta contar con un despacho físico real en agencia DAC.
+   - **Veredicto:** Documentación automática `Flete Pagado` permanece **`BLOCKED_EXTERNAL_PROVIDER`**; continuidad operativa temporal manual lista y verificada en código/build/regresión (`READY_FOR_OPERATIONAL_CONTINUITY`).

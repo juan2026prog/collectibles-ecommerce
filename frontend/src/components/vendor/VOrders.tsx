@@ -12,6 +12,7 @@ import ShipmentLabelModal from '../ShipmentLabelModal';
 import ResponsiveDataList from '../admin/ResponsiveDataList';
 import { BackofficePrimaryAction, BackofficePageHeader, BackofficeStatusBadge, BackofficeTabs, BackofficeSearch } from '../backoffice';
 import { isOrderPaymentApproved } from '../../lib/payments';
+import { registerManualDacTracking, trackDacShipment } from '../../lib/dac';
 
 export default function VOrders() {
   const { user } = useAuth();
@@ -32,6 +33,9 @@ export default function VOrders() {
   const [manualTrackingNo, setManualTrackingNo] = useState('');
   const [manualTrackingUrl, setManualTrackingUrl] = useState('');
   const [manualNotes, setManualNotes] = useState('');
+  const [manualAgencyCost, setManualAgencyCost] = useState('');
+  const [dacValidationError, setDacValidationError] = useState<string | null>(null);
+  const [syncingDac, setSyncingDac] = useState(false);
   const [savingTracking, setSavingTracking] = useState(false);
 
   // Modal State for Labels/Slips
@@ -190,26 +194,68 @@ export default function VOrders() {
       return;
     }
 
+    const effectiveCarrier = (manualCarrier || detailData.suborder?.shipping_provider || '').trim();
+    const isDacOrder =
+      effectiveCarrier.toUpperCase().includes('DAC') ||
+      String(detailData.suborder?.shipping_method || '').toLowerCase() === 'dac';
+
+    setDacValidationError(null);
     setSavingTracking(true);
     try {
-      const { error } = await supabase
-        .from('order_suborders')
-        .update({
-          shipping_provider: manualCarrier.trim(),
-          tracking_number: manualTrackingNo.trim(),
-          tracking_url: manualTrackingUrl.trim(),
-          status: 'shipped'
-        })
-        .eq('id', detailData.suborder.id);
+      if (isDacOrder) {
+        const parsedCost = manualAgencyCost.trim() !== '' ? Number(manualAgencyCost) : undefined;
+        const res = await registerManualDacTracking({
+          suborder_id: detailData.suborder.id,
+          order_id: detailData.order?.id,
+          tracking_input: manualTrackingNo.trim(),
+          agency_cost_uyu: parsedCost,
+        });
+        if (!res.success) {
+          setDacValidationError(res.error || 'DAC rechazó la validación del tracking.');
+          toast.error(res.error || 'No se pudo validar el tracking en DAC.');
+          return;
+        }
+        toast.success(`Tracking DAC ${res.tracking_code} validado y vinculado (${res.rawStatus || res.status}).`);
+        setManualAgencyCost('');
+      } else {
+        const { error } = await supabase
+          .from('order_suborders')
+          .update({
+            shipping_provider: effectiveCarrier,
+            tracking_number: manualTrackingNo.trim(),
+            tracking_url: manualTrackingUrl.trim(),
+            status: 'shipped'
+          })
+          .eq('id', detailData.suborder.id);
 
-      if (error) throw error;
-      toast.success('Información de seguimiento guardada correctamente.');
+        if (error) throw error;
+        toast.success('Información de seguimiento guardada correctamente.');
+      }
       if (activeSuborderNumber) loadSuborderDetailByParam(activeSuborderNumber);
       fetchSuborders();
     } catch (err: any) {
       toast.error(`Error al guardar tracking: ${err.message}`);
     } finally {
       setSavingTracking(false);
+    }
+  }
+
+  async function handleSyncVendorDacTracking() {
+    if (!detailData?.order?.id || syncingDac) return;
+    setSyncingDac(true);
+    try {
+      const res = await trackDacShipment(detailData.order.id);
+      if (!res.success) {
+        toast.error(res.error || 'No se pudo sincronizar el estado con DAC.');
+        return;
+      }
+      toast.success(`Estado DAC actualizado: ${res.rawStatus || res.status}`);
+      if (activeSuborderNumber) loadSuborderDetailByParam(activeSuborderNumber);
+      fetchSuborders();
+    } catch (err: any) {
+      toast.error(`Error sincronizando DAC: ${err.message}`);
+    } finally {
+      setSyncingDac(false);
     }
   }
 
@@ -816,9 +862,37 @@ Referencias: ${addressObj.reference || 'N/A'}
                       </div>
                     </div>
 
+                    {/* Pending DAC Agency Dispatch Notice */}
+                    {String(detailData.suborder?.shipping_provider || 'DAC').toUpperCase().includes('DAC') &&
+                      !detailData.suborder?.tracking_number && (
+                      <div className="bg-amber-50 border border-amber-200 text-amber-900 p-3 rounded-xl text-[11px] leading-relaxed">
+                        <strong>Pendiente de despacho en agencia DAC.</strong> Una vez realizado el envío, ingresá el número de seguimiento proporcionado por DAC.
+                      </div>
+                    )}
+
                     {/* Manual Tracking Input Form */}
                     <form onSubmit={handleSaveManualTracking} className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3">
-                      <h5 className="text-xs font-bold text-slate-800">Actualizar Código de Seguimiento</h5>
+                      <div className="flex items-center justify-between">
+                        <h5 className="text-xs font-bold text-slate-800">Actualizar Código de Seguimiento</h5>
+                        {detailData.suborder?.tracking_number &&
+                          String(detailData.suborder?.shipping_provider || 'DAC').toUpperCase().includes('DAC') && (
+                          <button
+                            type="button"
+                            onClick={handleSyncVendorDacTracking}
+                            disabled={syncingDac}
+                            className="text-[10px] font-bold text-indigo-700 hover:underline flex items-center gap-1"
+                          >
+                            <RefreshCw className={`w-3 h-3 ${syncingDac ? 'animate-spin' : ''}`} />
+                            Sincronizar DAC
+                          </button>
+                        )}
+                      </div>
+
+                      {dacValidationError && (
+                        <div className="bg-red-50 border border-red-200 text-red-800 p-2.5 rounded-lg text-[11px]">
+                          {dacValidationError}
+                        </div>
+                      )}
                       
                       <div className="grid grid-cols-2 gap-2">
                         <div>
@@ -826,7 +900,7 @@ Referencias: ${addressObj.reference || 'N/A'}
                           <input
                             type="text"
                             placeholder="Ej. DAC, UES, SoyDelivery"
-                            disabled={detailData.order?.payment_status !== 'approved'}
+                            disabled={!isOrderPaymentApproved(detailData.order)}
                             value={manualCarrier}
                             onChange={(e) => setManualCarrier(e.target.value)}
                             className="form-input text-xs disabled:bg-gray-200 disabled:cursor-not-allowed"
@@ -836,8 +910,8 @@ Referencias: ${addressObj.reference || 'N/A'}
                           <label className="block text-[10px] font-bold text-slate-500 mb-1">Número Tracking</label>
                           <input
                             type="text"
-                            placeholder="Ej. UY-99887766"
-                            disabled={detailData.order?.payment_status !== 'approved'}
+                            placeholder="Ej. 8701835217535"
+                            disabled={!isOrderPaymentApproved(detailData.order)}
                             value={manualTrackingNo}
                             onChange={(e) => setManualTrackingNo(e.target.value)}
                             className="form-input text-xs font-mono disabled:bg-gray-200 disabled:cursor-not-allowed"
@@ -845,13 +919,33 @@ Referencias: ${addressObj.reference || 'N/A'}
                         </div>
                       </div>
 
+                      {(manualCarrier || detailData.suborder?.shipping_provider || 'DAC').toUpperCase().includes('DAC') && (
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                            Importe abonado en agencia DAC (UYU, opcional para liquidación)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="1"
+                            placeholder="Ej. 240"
+                            disabled={!isOrderPaymentApproved(detailData.order)}
+                            value={manualAgencyCost}
+                            onChange={(e) => setManualAgencyCost(e.target.value)}
+                            className="form-input text-xs disabled:bg-gray-200 disabled:cursor-not-allowed"
+                          />
+                        </div>
+                      )}
+
                       <button
                         type="submit"
-                        disabled={savingTracking || detailData.order?.payment_status !== 'approved'}
+                        disabled={savingTracking || !isOrderPaymentApproved(detailData.order)}
                         className="w-full py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg text-xs flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         <RefreshCw className={`w-3.5 h-3.5 ${savingTracking ? 'animate-spin' : ''}`} />
-                        Guardar Tracking y Marcar Despachado
+                        {(manualCarrier || detailData.suborder?.shipping_provider || 'DAC').toUpperCase().includes('DAC')
+                          ? 'Validar Tracking en DAC y Guardar'
+                          : 'Guardar Tracking y Marcar Despachado'}
                       </button>
                     </form>
                   </div>

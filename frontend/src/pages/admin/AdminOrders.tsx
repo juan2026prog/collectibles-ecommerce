@@ -4,7 +4,7 @@ import { supabase } from '../../lib/supabase';
 import { Eye, ChevronDown, Package, Truck, PhoneCall, X, Save, Ban, AlertTriangle, UserX, Gift, RefreshCw, FileText, Clock, Settings, Mail, MapPin, CreditCard, CheckCircle, XCircle, ShieldAlert, Printer } from 'lucide-react';
 import { useToast } from '../../components/admin/Toast';
 import { useConfirmModal } from '../../components/admin/ConfirmModal';
-import { createDacShipment, getDacLabel, trackDacShipment } from '../../lib/dac';
+import { createDacShipment, getDacLabel, trackDacShipment, registerManualDacTracking } from '../../lib/dac';
 import ShipmentLabelModal from '../../components/ShipmentLabelModal';
 import { printOrderDetail } from '../../lib/orderPrint';
 import ResponsiveDataList from '../../components/admin/ResponsiveDataList';
@@ -175,6 +175,9 @@ export default function AdminOrders() {
   const [isRegeneratingLabel, setIsRegeneratingLabel] = useState(false);
   const [isSyncingTracking, setIsSyncingTracking] = useState(false);
   const [isDacActive, setIsDacActive] = useState(false);
+  const [manualDacTrackingInput, setManualDacTrackingInput] = useState('');
+  const [manualDacOverrideRecipient, setManualDacOverrideRecipient] = useState(false);
+  const [isRegisteringManualDac, setIsRegisteringManualDac] = useState(false);
 
   // Added for products and suborders
   const [orderItems, setOrderItems] = useState<any[]>([]);
@@ -869,6 +872,38 @@ export default function AdminOrders() {
       toast.error(`Error de etiqueta DAC: ${e.message || e}`);
     } finally {
       setIsRegeneratingLabel(false);
+    }
+  }
+
+  async function handleRegisterManualDacTracking() {
+    if (!selectedOrder || isRegisteringManualDac) return;
+    const trimmed = manualDacTrackingInput.trim();
+    if (trimmed.length < 5) {
+      toast.warning("Ingresá un número de seguimiento DAC válido.");
+      return;
+    }
+    setIsRegisteringManualDac(true);
+    try {
+      const res = await registerManualDacTracking({
+        order_id: selectedOrder.id,
+        shipment_id: dacShipment?.id,
+        tracking_input: trimmed,
+        override_recipient_check: manualDacOverrideRecipient,
+      });
+      if (!res.success) {
+        toast.error(res.error || "No se pudo validar el tracking en DAC.");
+        return;
+      }
+      toast.success(`Tracking DAC ${res.tracking_code} validado y registrado (${res.rawStatus || res.status}).`);
+      setManualDacTrackingInput('');
+      setManualDacOverrideRecipient(false);
+      await loadDacShipmentForOrder(selectedOrder.id);
+      await loadOrderItemsAndSuborders(selectedOrder.id);
+      fetchOrders();
+    } catch (e: any) {
+      toast.error(`Error registrando tracking manual DAC: ${e.message || e}`);
+    } finally {
+      setIsRegisteringManualDac(false);
     }
   }
 
@@ -1997,8 +2032,10 @@ export default function AdminOrders() {
                             <div className="flex items-start gap-2">
                               <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                               <div>
-                                <p className="font-bold">DAC pendiente de generar</p>
-                                <p className="text-amber-705 text-[11px] mt-0.5">El pago está aprobado, pero la guía DAC aún no ha sido creada de manera automática.</p>
+                                <p className="font-bold">Pendiente de despacho en agencia DAC</p>
+                                <p className="text-amber-800 text-[11px] mt-0.5">
+                                  Pendiente de despacho en agencia DAC. Una vez realizado el envío, ingresá el número de seguimiento proporcionado por DAC.
+                                </p>
                               </div>
                             </div>
                             <button
@@ -2026,8 +2063,10 @@ export default function AdminOrders() {
                             <div className="flex items-start gap-2">
                               <AlertTriangle className="w-4 h-4 text-red-650 shrink-0 mt-0.5" />
                               <div className="flex-1">
-                                <p className="font-bold">Error DAC - Reintentar</p>
-                                <p className="text-red-750 text-[11px] mt-0.5">Pago aprobado, pero DAC no pudo crear la guía. Reintentar.</p>
+                                <p className="font-bold">Pendiente de despacho en agencia DAC / Reintentar</p>
+                                <p className="text-red-800 text-[11px] mt-0.5">
+                                  Pendiente de despacho en agencia DAC. Una vez realizado el envío, ingresá el número de seguimiento proporcionado por DAC.
+                                </p>
                                 {dacShipment.provider_response?.error && (
                                   <div className="mt-2 bg-red-100/50 p-2 rounded border border-red-200/50 font-mono text-[10px] break-words text-red-900 select-all">
                                     Detalle Técnico: {dacShipment.provider_response.error}
@@ -2052,6 +2091,51 @@ export default function AdminOrders() {
                                 </>
                               )}
                             </button>
+                          </div>
+                        )}
+
+                        {selectedOrder.payment_status === 'approved' && (!dacShipment?.tracking_code || isDacPending || isDacError) && (
+                          <div className="bg-blue-50/70 border border-blue-200 rounded-lg p-3 space-y-2 text-xs">
+                            <div className="flex items-center justify-between">
+                              <span className="font-bold text-blue-900">Registrar Tracking Manual DAC (Agencia)</span>
+                              <span className="text-[10px] text-blue-700 font-semibold">Validación en vivo DAC</span>
+                            </div>
+                            <div className="flex gap-2">
+                              <input
+                                type="text"
+                                placeholder="Ej: 8701835217535"
+                                value={manualDacTrackingInput}
+                                onChange={(e) => setManualDacTrackingInput(e.target.value)}
+                                className="form-input text-xs py-1.5 flex-1 font-mono"
+                              />
+                              <button
+                                type="button"
+                                onClick={handleRegisterManualDacTracking}
+                                disabled={isRegisteringManualDac || manualDacTrackingInput.trim().length < 5}
+                                className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg text-[11px] flex items-center gap-1.5 disabled:opacity-50 shrink-0"
+                              >
+                                {isRegisteringManualDac ? (
+                                  <>
+                                    <RefreshCw className="w-3 h-3 animate-spin" />
+                                    <span>Validando...</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <CheckCircle className="w-3 h-3" />
+                                    <span>Validar y Guardar</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                            <label className="flex items-center gap-1.5 text-[10px] text-blue-900 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={manualDacOverrideRecipient}
+                                onChange={(e) => setManualDacOverrideRecipient(e.target.checked)}
+                                className="rounded border-blue-300"
+                              />
+                              <span>Omitir verificación estricta de destinatario (solo Admin)</span>
+                            </label>
                           </div>
                         )}
 
@@ -2177,6 +2261,15 @@ export default function AdminOrders() {
                               <div>
                                 <span className="text-[9px] font-bold text-gray-400 uppercase block">Código Rastreo</span>
                                 <span className="font-mono text-gray-900 font-bold select-all">{dacShipment.tracking_code || 'N/A'}</span>
+                                <span className={`mt-1 inline-block px-2 py-0.5 rounded-full text-[9px] font-bold ${
+                                  dacShipment.provider_response?.documentation_source === 'manual'
+                                    ? 'bg-indigo-100 text-indigo-800'
+                                    : 'bg-emerald-100 text-emerald-800'
+                                }`}>
+                                  {dacShipment.provider_response?.documentation_source === 'manual'
+                                    ? 'Origen: Manual (Agencia)'
+                                    : 'Origen: Automática (WS)'}
+                                </span>
                               </div>
                               <div>
                                 <span className="text-[9px] font-bold text-gray-400 uppercase block">Estado Envío</span>

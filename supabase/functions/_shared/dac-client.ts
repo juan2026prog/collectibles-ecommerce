@@ -518,6 +518,10 @@ export async function wsRastreoGuia(
   kOficinaOrigen?: string;
   cOficina?: string;
   dTipoGuia?: string;
+  destinatario?: string;
+  ciudadDestinatario?: string;
+  departamentoDestinatario?: string;
+  direccionDestinatario?: string;
   history?: Array<{
     k_estado_guia: string;
     d_estado_guia: string;
@@ -616,6 +620,10 @@ export async function wsRastreoGuia(
   const parsedKOficinaOrigen = parseXmlTag(xml, 'K_Oficina_Origen') || kOficinaOrigen;
   const parsedCOficina = parseXmlTag(xml, 'C_Oficina');
   const parsedDTipoGuia = parseXmlTag(xml, 'D_Tipo_Guia');
+  const parsedDestinatario = parseXmlTag(xml, 'Destinatario');
+  const parsedCiudadDestinatario = parseXmlTag(xml, 'Ciudad_Destinatario');
+  const parsedDepartamentoDestinatario = parseXmlTag(xml, 'Estado_Destinatario');
+  const parsedDireccionDestinatario = parseXmlTag(xml, 'Calle_Destinatario');
 
   if (isDebugEnabled()) {
     console.log(`[DAC DEBUG] Parsed Tracking Result: rawStatus="${rawStatus}", status="${status}", kOficinaOrigen="${parsedKOficinaOrigen}"`);
@@ -629,6 +637,10 @@ export async function wsRastreoGuia(
     ...(parsedKOficinaOrigen ? { kOficinaOrigen: parsedKOficinaOrigen } : {}),
     ...(parsedCOficina ? { cOficina: parsedCOficina } : {}),
     ...(parsedDTipoGuia ? { dTipoGuia: parsedDTipoGuia } : {}),
+    ...(parsedDestinatario ? { destinatario: parsedDestinatario } : {}),
+    ...(parsedCiudadDestinatario ? { ciudadDestinatario: parsedCiudadDestinatario } : {}),
+    ...(parsedDepartamentoDestinatario ? { departamentoDestinatario: parsedDepartamentoDestinatario } : {}),
+    ...(parsedDireccionDestinatario ? { direccionDestinatario: parsedDireccionDestinatario } : {}),
     history,
   };
 }

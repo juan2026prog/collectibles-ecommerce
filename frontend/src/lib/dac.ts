@@ -218,3 +218,80 @@ export async function trackDacShipment(orderId: string): Promise<{
     return { success: false, error: e.message || 'Failed to track shipment' };
   }
 }
+
+export interface RegisterManualDacTrackingInput {
+  order_id?: string;
+  suborder_id?: string;
+  shipment_id?: string;
+  tracking_input: string;
+  agency_cost_uyu?: number | null;
+  override_recipient_check?: boolean;
+}
+
+export interface RegisterManualDacTrackingResult {
+  success: boolean;
+  code?: string;
+  error?: string;
+  documentation_source?: 'manual';
+  tracking_code?: string;
+  external_guide?: string;
+  kOficinaOrigen?: string | null;
+  dTipoGuia?: string | null;
+  status?: string;
+  rawStatus?: string;
+  description?: string;
+  pegote_available?: boolean;
+  tracking_url?: string;
+  dac_recipient?: {
+    destinatario?: string;
+    ciudad?: string;
+    departamento?: string;
+    direccion?: string;
+  };
+}
+
+/**
+ * Register and validate an agency-issued manual DAC tracking number via wsRastreoGuia
+ */
+export async function registerManualDacTracking(
+  input: RegisterManualDacTrackingInput
+): Promise<RegisterManualDacTrackingResult> {
+  try {
+    const { data, error } = await supabase.functions.invoke('dac-track-shipment', {
+      method: 'POST',
+      body: {
+        action: 'register_manual_tracking',
+        ...input,
+      },
+    });
+
+    if (error) {
+      let parsedBody: any = null;
+      try {
+        if ((error as any)?.context && typeof (error as any).context.json === 'function') {
+          parsedBody = await (error as any).context.json();
+        }
+      } catch (_ignore) {
+        parsedBody = null;
+      }
+      return {
+        success: false,
+        code: parsedBody?.code,
+        error: parsedBody?.error || error.message || 'Error al validar tracking DAC',
+        dac_recipient: parsedBody?.dac_recipient,
+      };
+    }
+
+    if (data && data.success) {
+      return data as RegisterManualDacTrackingResult;
+    }
+    return {
+      success: false,
+      code: data?.code,
+      error: data?.error || 'No se pudo validar el tracking en DAC',
+      dac_recipient: data?.dac_recipient,
+    };
+  } catch (e: any) {
+    return { success: false, error: e.message || 'Error al validar tracking DAC' };
+  }
+}

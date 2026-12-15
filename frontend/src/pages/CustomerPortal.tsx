@@ -2598,20 +2598,23 @@ export default function CustomerPortal() {
                     } else if (shipStatus === 'delivered' || subStatus === 'delivered') {
                       stageLabel = 'Entregado';
                       stageClass = 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30';
+                    } else if (shipStatus === 'out_for_delivery') {
+                      stageLabel = 'En reparto';
+                      stageClass = 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30';
                     } else if (shipStatus === 'in_transit') {
                       stageLabel = 'En tránsito';
                       stageClass = 'bg-blue-500/20 text-blue-300 border-blue-500/30';
                     } else if (shipStatus === 'picked_up') {
                       stageLabel = 'Retirado';
                       stageClass = 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30';
-                    } else if (shipStatus === 'ready_to_ship') {
-                      stageLabel = 'Pendiente de retiro';
+                    } else if (shipStatus === 'ready_to_ship' || shipStatus === 'ready_for_pickup') {
+                      stageLabel = shipStatus === 'ready_for_pickup' ? 'Disponible para retirar' : 'Pendiente de retiro';
                       stageClass = 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30';
-                    } else if (['failed', 'error', 'manual_reconciliation_required', 'incident'].includes(shipStatus)) {
-                      stageLabel = 'Incidencia';
+                    } else if (['failed', 'error', 'manual_reconciliation_required', 'incident'].includes(shipStatus) && !sub.tracking_number) {
+                      stageLabel = 'Pendiente de despacho';
                       stageClass = 'bg-amber-500/20 text-amber-300 border-amber-500/30';
-                    } else if (['created', 'confirmed', 'label_generated'].includes(shipStatus) || Boolean(sub.tracking_number)) {
-                      stageLabel = 'Envío contratado';
+                    } else if (['created', 'confirmed', 'label_generated', 'documented'].includes(shipStatus) || Boolean(sub.tracking_number)) {
+                      stageLabel = 'Documentado';
                       stageClass = 'bg-blue-500/20 text-blue-300 border-blue-500/30';
                     } else if (isPaid && subStatus === 'preparing') {
                       stageLabel = 'Preparando pedido';
@@ -2654,8 +2657,8 @@ export default function CustomerPortal() {
                             <span>Entrega estimada: <b className="text-slate-200">{sub.estimated_delivery_date}</b></span>
                           )}
                         </div>
-                        {sub.tracking_url && (
-                          <a href={sub.tracking_url} target="_blank" rel="noopener noreferrer" className="text-primary-400 hover:underline block text-[11px] font-bold mt-1">
+                        {(latestShip?.tracking_url || sub.tracking_url) && (
+                          <a href={latestShip?.tracking_url || sub.tracking_url} target="_blank" rel="noopener noreferrer" className="text-primary-400 hover:underline block text-[11px] font-bold mt-1">
                             Seguir paquete en tiempo real →
                           </a>
                         )}

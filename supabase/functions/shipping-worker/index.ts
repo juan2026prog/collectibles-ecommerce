@@ -113,6 +113,18 @@ serve(async (req) => {
           continue;
         }
 
+        const existingTracking = String(shipment.tracking_code || "").trim();
+        const isManualDoc = shipment.provider_response?.documentation_source === "manual";
+        const isInternalRef =
+          existingTracking === String(suborder.suborder_number || "").trim() ||
+          existingTracking === String(suborder.id || "").trim() ||
+          existingTracking.startsWith("COL-");
+        if (isManualDoc || (existingTracking.length > 0 && !isInternalRef)) {
+          await supabase.from("shipping_queue").update({ status: "completed", last_error: null, processed_at: new Date().toISOString() }).eq("id", item.id);
+          console.log(`[ShippingWorker] Idempotency skip for shipment ${shipment.id} (tracking=${existingTracking}, manual=${isManualDoc})`);
+          continue;
+        }
+
         const resolvedAddress = parentOrder.shipping_address || {};
 
         // Resolve credentials based on provider
