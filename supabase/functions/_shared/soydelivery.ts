@@ -889,8 +889,14 @@ export async function postSoyDeliveryJson(params: {
       signal: AbortSignal.timeout(timeoutMs + 3000),
     });
 
-    const relayJson = await relayRes.json();
-    if (!relayRes.ok || relayJson?.status === 502) {
+    const relayText = await relayRes.text();
+    let relayJson: any = null;
+    try {
+      relayJson = relayText ? JSON.parse(relayText) : null;
+    } catch {
+      relayJson = null;
+    }
+    if (!relayRes.ok || !relayJson || relayJson?.status === 502) {
       throw new Error(relayJson?.error || `SoyDelivery Relay HTTP ${relayRes.status}`);
     }
     return {

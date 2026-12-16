@@ -8,6 +8,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { authenticateRequest } from '../server/lib/authGuard.js';
 import { withDeadline } from './_lib/public-supabase.js';
+import handleSoyDeliveryRelay from './_lib/soydelivery-relay.js';
 
 const SUPABASE_URL = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://cobtsgkwcftvexaarwmo.supabase.co';
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'sb_publishable_f_7xF86CT0DFwT7YupNh_Q_TzmemHNf';
@@ -322,6 +323,10 @@ async function executeLiveSync(triggerSource = 'SCHEDULED_CRON') {
 }
 
 export default async function handler(req, res) {
+  if (req.query?.__soydelivery_relay === '1') {
+    return handleSoyDeliveryRelay(req, res);
+  }
+
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, apikey, x-cron-secret');
