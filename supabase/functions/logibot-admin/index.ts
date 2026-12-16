@@ -381,10 +381,14 @@ serve(async (req) => {
         }
       }
 
+      const sdActive = nextFlexEnabled && nextActiveProvider === "soydelivery";
+      const lbActive = nextFlexEnabled && nextActiveProvider === "logibot";
+
       const settingsPairs: Array<{ key: string; value: string }> = [
         { key: "flex_enabled", value: nextFlexEnabled ? "true" : "false" },
         { key: "flex_active_provider", value: nextActiveProvider },
-        { key: "shipping_logibot_enabled", value: nextLogibotEnabled ? "true" : "false" },
+        { key: "shipping_soydelivery_enabled", value: sdActive ? "true" : "false" },
+        { key: "shipping_logibot_enabled", value: lbActive || nextLogibotEnabled ? "true" : "false" },
       ];
 
       const optionalKeys = [
@@ -415,9 +419,6 @@ serve(async (req) => {
       await supabase.from("public_site_config").upsert(publicKeys, { onConflict: "key" });
 
       // Keep shipping_providers in sync (exclusive active operator for Collectibles-managed Flex, while never deleting creds)
-      const sdActive = nextFlexEnabled && nextActiveProvider === "soydelivery";
-      const lbActive = nextFlexEnabled && nextActiveProvider === "logibot";
-
       await Promise.all([
         supabase
           .from("shipping_providers")
@@ -427,6 +428,10 @@ serve(async (req) => {
           .from("shipping_providers")
           .update({ is_active: lbActive, status: lbActive ? "active" : "inactive" })
           .eq("code", "logibot"),
+        supabase
+          .from("delivery_providers")
+          .update({ is_active: sdActive, updated_at: new Date().toISOString() })
+          .eq("provider_key", "soydelivery"),
       ]);
 
       await supabase.from("flex_provider_audit_logs").insert({

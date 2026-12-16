@@ -655,9 +655,9 @@ Intentos Cola: ${qItem?.attempts || 0}
       }
 
       const { error: saveErr } = await supabase
-        .from('delivery_providers')
+        .from('shipping_providers')
         .update(updateData)
-        .eq('provider_key', 'dac');
+        .eq('code', 'dac');
 
       if (saveErr) throw new Error(`Error al pre-guardar credenciales: ${saveErr.message}`);
 
@@ -801,9 +801,9 @@ Intentos Cola: ${qItem?.attempts || 0}
       }
 
       const { error: saveErr } = await supabase
-        .from('delivery_providers')
+        .from('shipping_providers')
         .update(tempUpdateData)
-        .eq('provider_key', 'dac');
+        .eq('code', 'dac');
 
       if (saveErr) throw new Error(`Error al pre-guardar configuración: ${saveErr.message}`);
 
@@ -863,7 +863,9 @@ Intentos Cola: ${qItem?.attempts || 0}
         .map((d) => d.trim())
         .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
 
-      settings['shipping_soydelivery_enabled'] = flexActive ? 'true' : 'false';
+      if (settings['flex_active_provider'] !== 'logibot') {
+        settings['shipping_soydelivery_enabled'] = flexActive ? 'true' : 'false';
+      }
       settings['shipping_soydelivery_cutoff_time'] = weekdayCutoff;
       settings['shipping_soydelivery_cutoff_saturday'] = saturdayCutoff;
       settings['shipping_soydelivery_operating_weekdays'] = JSON.stringify(operatingWeekdays);
@@ -954,17 +956,20 @@ Intentos Cola: ${qItem?.attempts || 0}
 
       if (spDacErr) throw spDacErr;
 
-      // Keep legacy delivery_providers in sync
-      const legacyDacUpdate = { ...dacUpdateData };
-      delete legacyDacUpdate.status;
+      // Keep legacy delivery_providers in sync (only schema-compatible columns: is_active, environment, updated_at)
       await supabase
         .from('delivery_providers')
-        .update(legacyDacUpdate)
+        .update({
+          is_active: dacEnabled,
+          environment: dacEnv,
+          updated_at: new Date().toISOString(),
+        })
         .eq('provider_key', 'dac');
 
-      // Save UES Settings
+      // Save UES Settings in shipping_providers (authoritative) + compatible sync in legacy delivery_providers
       const uesUpdateData: any = {
         is_active: uesEnabled,
+        status: uesEnabled ? 'active' : 'inactive',
         username: uesUsername,
         environment: uesEnv,
         api_url: uesApiUrl,
@@ -979,11 +984,20 @@ Intentos Cola: ${qItem?.attempts || 0}
       }
 
       const { error: uesErr } = await supabase
-        .from('delivery_providers')
+        .from('shipping_providers')
         .update(uesUpdateData)
-        .eq('provider_key', 'ues');
+        .eq('code', 'ues');
 
       if (uesErr) throw uesErr;
+
+      await supabase
+        .from('delivery_providers')
+        .update({
+          is_active: uesEnabled,
+          environment: uesEnv,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('provider_key', 'ues');
 
       toast.success("Configuración de logística guardada correctamente");
     } catch (e: any) {

@@ -39,6 +39,8 @@ export default function FlexProvidersPanel() {
 
   const [flexEnabled, setFlexEnabled] = useState(true);
   const [activeProvider, setActiveProvider] = useState<'soydelivery' | 'logibot' | 'none'>('soydelivery');
+  const [serverActiveProvider, setServerActiveProvider] = useState<'soydelivery' | 'logibot' | 'none'>('soydelivery');
+  const [serverFlexEnabled, setServerFlexEnabled] = useState(true);
   const [logibotEnabled, setLogibotEnabled] = useState(false);
   const [serviceType, setServiceType] = useState<'ESTANDAR' | 'EXPRESS'>('ESTANDAR');
   const [packageSize, setPackageSize] = useState<'S' | 'M' | 'L' | 'XL' | 'XXL'>('S');
@@ -75,7 +77,9 @@ export default function FlexProvidersPanel() {
       const fc = data.flexConfig;
       if (fc) {
         setFlexEnabled(Boolean(fc.flexEnabled));
+        setServerFlexEnabled(Boolean(fc.flexEnabled));
         setActiveProvider(fc.activeProvider || 'soydelivery');
+        setServerActiveProvider(fc.activeProvider || 'soydelivery');
         setLogibotEnabled(Boolean(fc.providers?.logibot?.enabled));
         setServiceType(fc.providers?.logibot?.serviceType || 'ESTANDAR');
         setPackageSize((fc.providers?.logibot?.packageSize || 'S') as any);
@@ -169,14 +173,18 @@ export default function FlexProvidersPanel() {
     }
   }
 
-  async function handleSaveProviderSettings(overrideProvider?: 'soydelivery' | 'logibot' | 'none') {
+  async function handleSaveProviderSettings(
+    overrideProvider?: 'soydelivery' | 'logibot' | 'none',
+    overrideFlexEnabled?: boolean
+  ) {
     setSaving(true);
     try {
       const nextProvider = overrideProvider ?? activeProvider;
+      const nextFlexEnabled = overrideFlexEnabled !== undefined ? overrideFlexEnabled : (nextProvider === 'none' ? false : flexEnabled);
       const { data, error } = await supabase.functions.invoke('logibot-admin', {
         body: {
           action: 'save_settings',
-          flex_enabled: flexEnabled,
+          flex_enabled: nextFlexEnabled,
           flex_active_provider: nextProvider,
           shipping_logibot_enabled: nextProvider === 'logibot' ? true : logibotEnabled,
           shipping_logibot_service_type: serviceType,
@@ -234,7 +242,39 @@ export default function FlexProvidersPanel() {
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-slate-100 text-slate-800 border border-slate-200">
+            Vigente (backend): {!serverFlexEnabled || serverActiveProvider === 'none' ? 'Desactivado' : serverActiveProvider === 'logibot' ? 'Logibot' : 'Soy Delivery'}
+          </span>
+          <button
+            type="button"
+            onClick={() => handleSaveProviderSettings('soydelivery', true)}
+            disabled={saving}
+            className="btn-secondary py-1.5 px-3 text-xs"
+          >
+            Activar Soy Delivery como principal
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSaveProviderSettings('logibot', true)}
+            disabled={saving}
+            className="btn-primary py-1.5 px-3 text-xs"
+          >
+            Activar Logibot como principal
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSaveProviderSettings('none', false)}
+            disabled={saving}
+            className="py-1.5 px-3 text-xs rounded-lg border border-red-200 bg-red-50 text-red-700 font-bold hover:bg-red-100"
+          >
+            Desactivar Flex
+          </button>
+        </div>
+      </div>
+
+      <div className="p-5 space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <label className="flex items-center gap-2 text-xs font-bold text-gray-700 bg-white border border-gray-200 px-3 py-2 rounded-lg cursor-pointer">
             <input
               type="checkbox"
@@ -253,9 +293,6 @@ export default function FlexProvidersPanel() {
             {saving ? 'Guardando...' : 'Guardar Proveedor Activo'}
           </button>
         </div>
-      </div>
-
-      <div className="p-5 space-y-6">
         {/* Selector exclusivo */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           {[
