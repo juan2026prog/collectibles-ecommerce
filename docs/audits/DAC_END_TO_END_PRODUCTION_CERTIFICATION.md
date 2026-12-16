@@ -181,3 +181,25 @@ Mientras DAC resuelve la habilitación de `Flete Pagado` (`K_Tipo_Guia = 1`) por
    - Edge Functions desplegadas a `cobtsgkwcftvexaarwmo`: `dac-track-shipment`, `dac-get-label`, `dac-create-shipment`, `shipping-worker`.
    - **Nota de certificación externa:** No se vinculó `8701835217535` (por ser `flete_destino`) ni se emitieron nuevas guías por API. La prueba E2E productiva de registro manual con una guía real `Flete Pagado` emitida en mostrador queda pendiente hasta contar con un despacho físico real en agencia DAC.
    - **Veredicto:** Documentación automática `Flete Pagado` permanece **`BLOCKED_EXTERNAL_PROVIDER`**; continuidad operativa temporal manual lista y verificada en código/build/regresión (`READY_FOR_OPERATIONAL_CONTINUITY`).
+
+---
+
+## J. Certificación Final de Continuidad Operativa (Post-`8b0590c6`)
+
+1. **Modalidad comercial estricta (`dac-track-shipment/index.ts`):**
+   - `validateDacFreightMode` normaliza `D_Tipo_Guia` y **acepta exclusivamente `Flete Pagado`** (`flete pagado`, `pagado`, `1`).
+   - Rechaza explícitamente `Flete Destino`, `Cta.Cte. Remitente`, `Cta.Cte. Destinatario`, `Cuenta Corriente`, `Contrareembolso` (`INVALID_FREIGHT_MODE`) y cualquier modalidad vacía o desconocida (`UNVERIFIABLE_FREIGHT_MODE`).
+2. **Idempotencia y concurrencia (`shipping-worker/index.ts` & `dac-track-shipment/index.ts`):**
+   - Se reemplazó el chequeo por ausencia de prefijo `COL-` por `isShipmentOfficiallyValidated(ship)` que exige:
+     - Registro manual validado (`documentation_source === "manual"` + `manual_registered_at` + `last_tracking_response.status`), o
+     - Guía automática documentada (`external_guide` presente + `shipping_status` en estado oficial validado).
+   - Se agregó re-lectura anti-race-condition en `shipping-worker` inmediatamente antes de invocar `DACAdapter.createShipment`.
+   - `VOrders.tsx` bloquea doble clic/envío simultáneo (`if (savingTracking) return;`) y `dac-track-shipment` bloquea asociaciones duplicadas en `shipments` y `order_suborders`.
+3. **Liquidaciones (`shipping_provider_cost_real`):**
+   - El importe abonado en agencia (`agency_cost_uyu`) se persiste de forma consistente en `order_suborders` (`shipping_provider_cost_real`, `shipping_provider_cost`) y `shipments`, sin modificar `orders.total`/`orders.shipping_cost` ni duplicar registros en `vendor_payouts` (protegido por idempotencia de `calculate-commissions`).
+4. **Playwright (fixtures aislados):**
+   - `npx playwright test src/tests/e2e/dac_manual_tracking_ui.spec.ts`: **3 passed (14.2s)** cubriendo `AdminOrders` (banner, rechazo `Flete Destino`, validación `Flete Pagado`, origen manual y pegote), `VOrders` (suborden aislada, costo de agencia, `Sincronizar DAC`) y `CustomerPortal` (`/account`, tracking sin filtración de campos internos/liquidaciones).
+5. **Estado oficial de certificación:**
+   - **Documentación automática DAC (`Flete Pagado`):** **`BLOCKED_EXTERNAL_PROVIDER`**
+   - **Continuidad operativa manual:** **`READY_FOR_OPERATIONAL_CONTINUITY`**
+   - **Prueba con guía real `Flete Pagado`:** **`PENDING_REAL_SHIPMENT`**

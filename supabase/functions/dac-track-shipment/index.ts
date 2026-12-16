@@ -27,6 +27,51 @@ function normalizeMatchText(val: unknown): string {
     .trim();
 }
 
+function normalizeFreightMode(raw: unknown): string {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[._-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function validateDacFreightMode(rawMode: unknown):
+  | { ok: true; normalized: string }
+  | { ok: false; code: 'UNVERIFIABLE_FREIGHT_MODE' | 'INVALID_FREIGHT_MODE'; error: string } {
+  const norm = normalizeFreightMode(rawMode);
+  if (!norm) {
+    return {
+      ok: false,
+      code: 'UNVERIFIABLE_FREIGHT_MODE',
+      error: 'DAC no devolvió la modalidad de flete de esta guía. No se puede confirmar que corresponda a Flete Pagado.',
+    };
+  }
+  if (norm === 'flete pagado' || norm === 'pagado' || norm === '1') {
+    return { ok: true, normalized: 'Flete pagado' };
+  }
+  if (
+    norm.includes('destino') ||
+    norm.includes('cta cte') ||
+    norm.includes('cuenta corriente') ||
+    norm.includes('contrareembolso') ||
+    norm.includes('contra reembolso') ||
+    norm.includes('cobro')
+  ) {
+    return {
+      ok: false,
+      code: 'INVALID_FREIGHT_MODE',
+      error: `La guía corresponde a "${String(rawMode)}". Solo se aceptan guías de Flete Pagado; se rechazan Flete Destino, Cuenta Corriente y Contrareembolso.`,
+    };
+  }
+  return {
+    ok: false,
+    code: 'UNVERIFIABLE_FREIGHT_MODE',
+    error: `Modalidad de guía "${String(rawMode)}" no reconocida como Flete Pagado. Registro bloqueado por seguridad.`,
+  };
+}
+
 function hasTokenOverlap(a: string, b: string): boolean {
   const tokensA = normalizeMatchText(a).split(' ').filter((t) => t.length >= 3);
   const tokensB = normalizeMatchText(b).split(' ').filter((t) => t.length >= 3);
@@ -392,19 +437,12 @@ serve(async (req) => {
         }), { status: 422, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
       }
 
-      const dTipoUpper = String(trackResult.dTipoGuia || '').trim().toUpperCase();
-      if (!dTipoUpper) {
+      const freightCheck = validateDacFreightMode(trackResult.dTipoGuia);
+      if (!freightCheck.ok) {
         return new Response(JSON.stringify({
           success: false,
-          code: 'UNVERIFIABLE_FREIGHT_MODE',
-          error: 'DAC no devolvió la modalidad de flete de esta guía. No se puede confirmar que corresponda a Flete Pagado.'
-        }), { status: 422, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
-      }
-      if (dTipoUpper.includes('DESTINO') || dTipoUpper.includes('CONTRAREEMBOLSO') || dTipoUpper.includes('COBRO')) {
-        return new Response(JSON.stringify({
-          success: false,
-          code: 'INVALID_FREIGHT_MODE',
-          error: `La guía ${cleanTracking} corresponde a "${trackResult.dTipoGuia}". No se aceptan guías de Flete Destino ni Contrareembolso para pedidos con envío pagado.`
+          code: freightCheck.code,
+          error: freightCheck.error,
         }), { status: 422, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
       }
 
@@ -464,18 +502,29 @@ serve(async (req) => {
         last_tracking_response: trackResult,
       };
 
+      const parsedAgencyCost =
+        body.agency_cost_uyu !== undefined && body.agency_cost_uyu !== null && body.agency_cost_uyu !== ''
+          ? Number(body.agency_cost_uyu)
+          : null;
+      const hasValidAgencyCost = parsedAgencyCost !== null && Number.isFinite(parsedAgencyCost) && parsedAgencyCost >= 0;
+
       if (shipment?.id) {
+        const shipUpdate: Record<string, any> = {
+          tracking_code: cleanTracking,
+          external_guide: resolvedKGuia,
+          shipping_status: trackResult.status,
+          tracking_url: trackingUrl,
+          error_message: null,
+          provider_response: mergedProviderResponse,
+          updated_at: nowIso,
+        };
+        if (hasValidAgencyCost) {
+          shipUpdate.shipping_provider_cost_real = parsedAgencyCost;
+          shipUpdate.shipping_provider_cost = parsedAgencyCost;
+        }
         const { error: shipUpdateErr } = await supabase
           .from('shipments')
-          .update({
-            tracking_code: cleanTracking,
-            external_guide: resolvedKGuia,
-            shipping_status: trackResult.status,
-            tracking_url: trackingUrl,
-            error_message: null,
-            provider_response: mergedProviderResponse,
-            updated_at: nowIso,
-          })
+          .update(shipUpdate)
           .eq('id', shipment.id);
         if (shipUpdateErr) throw shipUpdateErr;
 
@@ -494,11 +543,9 @@ serve(async (req) => {
           shipping_carrier: 'DAC',
           shipping_status: trackResult.status,
         };
-        if (body.agency_cost_uyu !== undefined && body.agency_cost_uyu !== null && body.agency_cost_uyu !== '') {
-          const parsedCost = Number(body.agency_cost_uyu);
-          if (Number.isFinite(parsedCost) && parsedCost >= 0) {
-            subUpdate.shipping_provider_cost_real = parsedCost;
-          }
+        if (hasValidAgencyCost) {
+          subUpdate.shipping_provider_cost_real = parsedAgencyCost;
+          subUpdate.shipping_provider_cost = parsedAgencyCost;
         }
         const { error: subUpdateErr } = await supabase
           .from('order_suborders')

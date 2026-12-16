@@ -188,6 +188,7 @@ export default function VOrders() {
 
   async function handleSaveManualTracking(e: React.FormEvent) {
     e.preventDefault();
+    if (savingTracking) return;
     if (!detailData?.suborder?.id) return;
     if (!isOrderPaymentApproved(detailData?.order)) {
       toast.error('No se puede guardar información de seguimiento en una orden sin pago confirmado.');

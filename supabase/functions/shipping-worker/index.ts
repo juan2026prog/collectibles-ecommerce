@@ -15,6 +15,31 @@ import { resolveSoyDeliveryCredentials } from "../_shared/soydelivery.ts";
 const PAID_ORDER_STATUSES = new Set(["confirmed", "paid", "processing", "ready_to_ship", "in_transit", "delivered"]);
 const CANCELLED_ORDER_STATUSES = new Set(["cancelled", "cancelada", "expired", "refunded"]);
 
+const VALIDATED_SHIPMENT_STATUSES = new Set([
+  "documented",
+  "in_transit",
+  "out_for_delivery",
+  "delivered",
+  "ready_for_pickup",
+  "confirmed",
+  "label_generated",
+  "picked_up",
+]);
+
+function isShipmentOfficiallyValidated(ship: any): boolean {
+  const tracking = String(ship?.tracking_code || "").trim();
+  if (!tracking) return false;
+  const prov = (ship?.provider_response || {}) as Record<string, any>;
+  const isManualValidated =
+    prov.documentation_source === "manual" &&
+    Boolean(prov.manual_registered_at) &&
+    Boolean(prov.last_tracking_response?.status);
+  const isAutoValidated =
+    Boolean(String(ship?.external_guide || "").trim()) &&
+    VALIDATED_SHIPMENT_STATUSES.has(String(ship?.shipping_status || "").toLowerCase());
+  return isManualValidated || isAutoValidated;
+}
+
 serve(async (req) => {
   const optionsResponse = handleOptions(req);
   if (optionsResponse) return optionsResponse;
@@ -113,15 +138,9 @@ serve(async (req) => {
           continue;
         }
 
-        const existingTracking = String(shipment.tracking_code || "").trim();
-        const isManualDoc = shipment.provider_response?.documentation_source === "manual";
-        const isInternalRef =
-          existingTracking === String(suborder.suborder_number || "").trim() ||
-          existingTracking === String(suborder.id || "").trim() ||
-          existingTracking.startsWith("COL-");
-        if (isManualDoc || (existingTracking.length > 0 && !isInternalRef)) {
+        if (isShipmentOfficiallyValidated(shipment)) {
           await supabase.from("shipping_queue").update({ status: "completed", last_error: null, processed_at: new Date().toISOString() }).eq("id", item.id);
-          console.log(`[ShippingWorker] Idempotency skip for shipment ${shipment.id} (tracking=${existingTracking}, manual=${isManualDoc})`);
+          console.log(`[ShippingWorker] Idempotency skip for validated shipment ${shipment.id} (tracking=${shipment.tracking_code})`);
           continue;
         }
 
@@ -332,6 +351,16 @@ serve(async (req) => {
         } else {
           // Normal creation flow
           if (providerCode === "dac") {
+            const { data: freshShipment } = await supabase
+              .from("shipments")
+              .select("tracking_code, external_guide, shipping_status, provider_response")
+              .eq("id", shipment.id)
+              .maybeSingle();
+            if (isShipmentOfficiallyValidated(freshShipment)) {
+              await supabase.from("shipping_queue").update({ status: "completed", last_error: null, processed_at: new Date().toISOString() }).eq("id", item.id);
+              console.log(`[ShippingWorker] Race-condition idempotency skip before DAC createShipment for ${shipment.id}`);
+              continue;
+            }
             const adapter = new DACAdapter();
             if (!adapter.validateConfig(creds)) throw new Error("DAC credentials are incomplete or missing");
             

@@ -16,11 +16,17 @@ describe('DAC Manual Tracking & Operational Continuity V2.0', () => {
     expect(src).toContain('destinatario?: string');
   });
 
-  it('validates freight mode, cancellations, duplicates, and permissions in register_manual_tracking', () => {
+  it('validates strict Flete Pagado mode, cancellations, duplicates, and permissions in register_manual_tracking', () => {
     const trackFnPath = path.join(ROOT, 'supabase', 'functions', 'dac-track-shipment', 'index.ts');
     const src = fs.readFileSync(trackFnPath, 'utf8');
 
     expect(src).toContain("body?.action === 'register_manual_tracking'");
+    expect(src).toContain('validateDacFreightMode');
+    expect(src).toContain("norm === 'flete pagado'");
+    expect(src).toContain("norm.includes('cta cte')");
+    expect(src).toContain("norm.includes('cuenta corriente')");
+    expect(src).toContain("norm.includes('destino')");
+    expect(src).toContain("norm.includes('contrareembolso')");
     expect(src).toContain('DUPLICATE_TRACKING');
     expect(src).toContain('DAC_CANCELLED_GUIDE');
     expect(src).toContain('UNVERIFIABLE_FREIGHT_MODE');
@@ -31,13 +37,15 @@ describe('DAC Manual Tracking & Operational Continuity V2.0', () => {
     expect(src).toContain("from('shipping_queue')");
   });
 
-  it('prevents shipping-worker from creating duplicate guides on manual or already-tracked shipments', () => {
+  it('prevents shipping-worker from creating duplicate guides only when officially validated (not mere absence of COL-)', () => {
     const workerPath = path.join(ROOT, 'supabase', 'functions', 'shipping-worker', 'index.ts');
     const src = fs.readFileSync(workerPath, 'utf8');
 
-    expect(src).toContain('documentation_source === "manual"');
-    expect(src).toContain('existingTracking.startsWith("COL-")');
-    expect(src).toContain('Idempotency skip for shipment');
+    expect(src).toContain('isShipmentOfficiallyValidated');
+    expect(src).toContain('prov.documentation_source === "manual"');
+    expect(src).toContain('Boolean(prov.last_tracking_response?.status)');
+    expect(src).toContain('Race-condition idempotency skip before DAC createShipment');
+    expect(src).not.toContain('existingTracking.startsWith("COL-")');
   });
 
   it('wires AdminOrders, VOrders, and CustomerPortal to manual DAC validation & clear pending banner', () => {
