@@ -323,6 +323,7 @@ export async function triggerPostPaymentActions(
         
         let resolvedCode = "";
         if (provider.includes("dac") || method.includes("dac")) resolvedCode = "dac";
+        else if (provider.includes("logibot") || method.includes("logibot")) resolvedCode = "logibot";
         else if (provider.includes("soydelivery") || method.includes("soydelivery")) resolvedCode = "soydelivery";
         else if (provider.includes("ues") || method.includes("ues")) resolvedCode = "ues";
         else if (provider.includes("distrilogic") || method.includes("distrilogic")) resolvedCode = "distrilogic";
@@ -345,7 +346,7 @@ export async function triggerPostPaymentActions(
               const customerDepartment = addr.department || '';
               
               let labelType = 'courier';
-              if (resolvedCode === 'soydelivery') {
+              if (resolvedCode === 'soydelivery' || resolvedCode === 'logibot') {
                 labelType = 'flex';
               }
 
@@ -385,6 +386,7 @@ export async function triggerPostPaymentActions(
                     suborder_id: sub.id,
                     vendor_id: sub.vendor_id ?? null,
                     provider_key: resolvedCode,
+                    external_id: resolvedCode === 'logibot' ? `collectibles-suborder-${sub.id}` : null,
                     tracking_code: null,
                     internal_reference: normalizedInternalRef,
                     shipping_status: 'queued',

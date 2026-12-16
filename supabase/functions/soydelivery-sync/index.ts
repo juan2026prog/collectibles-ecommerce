@@ -64,6 +64,15 @@ serve(async (req) => {
       .maybeSingle();
 
     if (suborderData) {
+      if (String(suborderData.shipping_provider || "").toLowerCase() === "logibot") {
+        return new Response(JSON.stringify({
+          error: "Este envío está asignado a Logibot; no puede sincronizarse con SoyDelivery.",
+          code: "PROVIDER_MISMATCH",
+        }), {
+          status: 409,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
       isSuborder = true;
       parentOrderId = suborderData.parent_order_id;
       resolvedVendorId = suborderData.vendor_id ?? null;

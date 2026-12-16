@@ -14,15 +14,27 @@ import {
   computeSoyDeliveryPackageSpecs,
   postSoyDeliveryJson,
 } from "../soydelivery.ts";
+import {
+  buildLogibotShipmentPayload,
+  createLogibotShipmentRequest,
+  matchBarrioFromCache,
+  type LogibotCredentials,
+} from "../logibot.ts";
 
 export interface ShipmentResult {
   success: boolean;
   trackingCode?: string;
   externalGuide?: string;
+  externalId?: string;
+  scheduledDate?: string;
+  providerStatusRaw?: string;
   labelUrl?: string;
   labelPath?: string;
   labelBase64?: string;
   ambiguous?: boolean;
+  retryable?: boolean;
+  errorCode?: string;
+  errorCategory?: string;
   error?: string;
   rawResponse?: any;
 }
@@ -653,5 +665,148 @@ export class PickupAdapter implements ShippingAdapter {
       success: true,
       rawResponse: { method: "pickup", created_at: new Date().toISOString() }
     };
+  }
+}
+
+/**
+ * Logibot Shipping Adapter (POST /shipments with idempotent externalId)
+ */
+export class LogibotAdapter implements ShippingAdapter {
+  validateConfig(creds: any): boolean {
+    return !!(creds && creds.apiKey && creds.apiKey !== "LOGIBOT_API_KEY");
+  }
+
+  async createShipment(
+    supabaseClient: any,
+    orderId: string,
+    creds: any,
+    shippingAddress: any,
+    _weight: number,
+    _quantity: number,
+    observations?: string,
+    recipientInfo?: { name: string; phone: string }
+  ): Promise<ShipmentResult> {
+    try {
+      if (!this.validateConfig(creds)) {
+        return {
+          success: false,
+          retryable: false,
+          errorCategory: "config",
+          errorCode: "MISSING_CREDENTIALS",
+          error: "Credenciales de Logibot incompletas o no configuradas.",
+        };
+      }
+
+      const logibotCreds: LogibotCredentials = {
+        storeId: String(creds.storeId || "").trim(),
+        apiKey: String(creds.apiKey).trim(),
+        logisticsId: creds.logisticsId ? String(creds.logisticsId).trim() : undefined,
+      };
+
+      // Stable externalId per shipment/suborder (never regenerated on retries)
+      const externalId = String(creds.externalId || `collectibles-suborder-${orderId}`).trim();
+
+      const recipientName = (
+        recipientInfo?.name ||
+        `${shippingAddress?.first_name || ""} ${shippingAddress?.last_name || ""}`.trim()
+      ).trim();
+      const recipientPhone = String(recipientInfo?.phone || shippingAddress?.phone || "").trim();
+      const destStreet = String(shippingAddress?.street || "").trim();
+      const apt = String(shippingAddress?.apartment || "").trim();
+      const recipientAddress = apt ? `${destStreet}, ${apt}` : destStreet;
+      const department = String(shippingAddress?.department || "Montevideo").trim();
+      const rawBarrio = String(
+        department.toLowerCase() === "montevideo"
+          ? shippingAddress?.barrio || shippingAddress?.city || ""
+          : shippingAddress?.city || shippingAddress?.barrio || ""
+      ).trim();
+
+      // Match against synced Logibot barrios cache (prevent BARRIO_UNRESOLVED or ambiguous selection)
+      let resolvedBarrio = rawBarrio;
+      if (supabaseClient?.from) {
+        const { data: cacheRows } = await supabaseClient
+          .from("logibot_barrios_cache")
+          .select("barrio_name, normalized_name, mapped_department, mapped_city, aliases, is_ambiguous, is_active")
+          .eq("is_active", true);
+        if (cacheRows && cacheRows.length > 0) {
+          const match = matchBarrioFromCache(rawBarrio, department, cacheRows);
+          if (!match.matched || !match.barrioName) {
+            return {
+              success: false,
+              retryable: false,
+              errorCategory: "validation",
+              errorCode: match.ambiguous ? "BARRIO_AMBIGUOUS" : "BARRIO_UNRESOLVED",
+              externalId,
+              error: match.reason || `Barrio '${rawBarrio}' sin cobertura Logibot.`,
+            };
+          }
+          resolvedBarrio = match.barrioName;
+        }
+      }
+
+      const built = buildLogibotShipmentPayload({
+        externalId,
+        recipientName,
+        recipientPhone,
+        recipientAddress,
+        barrio: resolvedBarrio,
+        packageSize: creds.packageSize || "S",
+        serviceType: creds.serviceType || "ESTANDAR",
+        cashOnDelivery: false, // Paid orders: never COD
+        observations: observations || shippingAddress?.reference || "",
+        logisticsId: logibotCreds.logisticsId,
+      });
+
+      if (!built.valid) {
+        return {
+          success: false,
+          retryable: false,
+          errorCategory: "validation",
+          errorCode: "VALIDATION",
+          externalId,
+          error: built.error,
+        };
+      }
+
+      const res = await createLogibotShipmentRequest(
+        supabaseClient,
+        logibotCreds,
+        built.payload,
+        creds.fetchImpl
+      );
+
+      if (!res.ok) {
+        const ce = res.classifiedError;
+        return {
+          success: false,
+          ambiguous: ce?.category === "ambiguous",
+          retryable: Boolean(ce?.retryable),
+          errorCode: ce?.code,
+          errorCategory: ce?.category,
+          externalId,
+          error: ce?.message || "Error al crear envío en Logibot.",
+          rawResponse: res.rawResponse,
+        };
+      }
+
+      return {
+        success: true,
+        trackingCode: res.trackingId,
+        externalGuide: res.shipmentId,
+        externalId,
+        scheduledDate: res.scheduledDate,
+        providerStatusRaw: res.status || "PENDING",
+        rawResponse: res.rawResponse,
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        ambiguous: true,
+        retryable: true,
+        errorCode: "UNEXPECTED_ERROR",
+        errorCategory: "ambiguous",
+        error: err?.message || String(err),
+      };
+    }
   }
 }

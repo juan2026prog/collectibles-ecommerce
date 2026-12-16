@@ -15,6 +15,12 @@ import {
   parseFlexHolidaysSetting,
   parseFlexOperatingWeekdays,
 } from "../_shared/soydelivery.ts";
+import {
+  loadFlexGlobalConfig,
+  resolveFlexProviderForSuborder,
+  checkFlexCoverage,
+  calculateFlexRate,
+} from "../_shared/flex-core.ts";
 
 const itemSchema = z.object({
   product_id: z.string().uuid().optional(),
@@ -37,7 +43,7 @@ const checkoutSchema = z.object({
   payment_method: z.enum(["dlocalgo", "mercadopago", "paypal", "handy"]),
   currency: z.string().default("UYU"),
   reception_mode: z.enum(["pickup", "delivery"]).optional(),
-  shipping_method: z.enum(["delivery", "soydelivery", "pickup", "collectibles_pickup", "dac", "dac_home", "dac_agency", "ues", "correo_uruguayo", "manual", "international_courier_direct"]).default("delivery"),
+  shipping_method: z.enum(["delivery", "soydelivery", "flex", "pickup", "collectibles_pickup", "dac", "dac_home", "dac_agency", "ues", "correo_uruguayo", "manual", "international_courier_direct"]).default("delivery"),
   shipping_address: z.object({
     first_name: z.string().trim().min(1),
     last_name: z.string().trim().min(1),
@@ -71,9 +77,9 @@ const checkoutSchema = z.object({
   whatsapp_opt_in: z.boolean().optional().default(false),
   logistics_consent: z.boolean().optional().default(false),
   suborders_shipping: z.record(z.object({
-    shipping_method: z.enum(["delivery", "soydelivery", "pickup", "collectibles_pickup", "dac", "dac_home", "dac_agency", "ues", "correo_uruguayo", "manual", "international_courier_direct"]),
+    shipping_method: z.enum(["delivery", "soydelivery", "flex", "pickup", "collectibles_pickup", "dac", "dac_home", "dac_agency", "ues", "correo_uruguayo", "manual", "international_courier_direct"]),
     shipping_cost: z.number().finite().nonnegative().optional(),
-    collectibles_pickup_carrier: z.enum(["dac", "soydelivery"]).nullable().optional(),
+    collectibles_pickup_carrier: z.enum(["dac", "soydelivery", "logibot", "flex"]).nullable().optional(),
     dac_office_id: z.string().uuid().nullable().optional(),
     dac_k_oficina_destino: z.number().int().nullable().optional(),
     dac_office_name: z.string().nullable().optional(),
@@ -295,7 +301,7 @@ Deno.serve(async (req) => {
     }
 
     if (
-      (payload.shipping_method === "delivery" || payload.shipping_method === "soydelivery" || payload.shipping_method === "dac" || payload.shipping_method === "dac_home") &&
+      (payload.shipping_method === "delivery" || payload.shipping_method === "soydelivery" || payload.shipping_method === "flex" || payload.shipping_method === "dac" || payload.shipping_method === "dac_home") &&
       (!payload.shipping_address.street || !payload.shipping_address.city || !payload.shipping_address.department)
     ) {
       throw new Error("Completa la direccion de envio antes de continuar.");
@@ -1107,6 +1113,9 @@ function sanitizePayloadForLogging(data: any) {
         .map(p => [p.code, p.is_active])
     );
 
+    // Load centralized Flex multi-provider configuration (SoyDelivery + Logibot)
+    const flexGlobalConfig = await loadFlexGlobalConfig(supabase);
+
     // Map variants for easy lookup of SKU and name
     const variantMap = new Map<string, any>();
     if (variantIds.length > 0) {
@@ -1281,39 +1290,50 @@ function sanitizePayloadForLogging(data: any) {
         }
       }
 
-      // Check coverage & eligibility (SD-002, SD-005, SD-006)
-      const isClientCovered = isSoyDeliveryCovered(payload.shipping_address.department, shippingCity, enabledSoyDeliveryZones);
-      const isVendorCovered = vendorAddress ? isSoyDeliveryCovered(vendorAddress.department, vendorAddress.city, enabledSoyDeliveryZones) : false;
+      // Check Flex multi-provider coverage & eligibility (SoyDelivery BYOC / Platform or Logibot Platform)
+      const flexResolution = await resolveFlexProviderForSuborder(
+        supabase,
+        flexGlobalConfig,
+        vendorId,
+        shippingSettings,
+        supabaseServiceKey
+      );
 
-      let hasSoyDeliverySellerEligibility = false;
-      if (vendorId === null) {
-        const platformCreds = await resolveSoyDeliveryCredentials(supabase, null, supabaseServiceKey);
-        hasSoyDeliverySellerEligibility = platformCreds.ok;
-      } else {
-        const { data: sdConn } = await supabase
-          .from('vendor_shipping_connections')
-          .select('id, connection_status, enabled, credentials_encrypted')
-          .eq('vendor_id', vendorId)
-          .eq('provider', 'soydelivery')
-          .maybeSingle();
-        hasSoyDeliverySellerEligibility = Boolean(
-          shippingSettings.soydelivery?.active === true ||
-          (
-            sdConn &&
-            sdConn.connection_status === 'connected' &&
-            sdConn.enabled &&
-            sdConn.credentials_encrypted
-          )
+      let isClientCovered = false;
+      let isVendorCovered = false;
+      if (flexResolution.eligible && flexResolution.provider) {
+        const clientCov = await checkFlexCoverage(
+          supabase,
+          flexResolution.provider,
+          flexGlobalConfig,
+          payload.shipping_address.department || "Montevideo",
+          shippingCity
         );
+        isClientCovered = clientCov.covered;
+
+        if (vendorAddress) {
+          if (flexResolution.provider === "soydelivery") {
+            isVendorCovered = isSoyDeliveryCovered(vendorAddress.department, vendorAddress.city, enabledSoyDeliveryZones);
+          } else {
+            // For Logibot-managed Collectibles/eligible vendors, verify origin is in supported Flex metro area or synced barrios
+            const vendorCov = await checkFlexCoverage(
+              supabase,
+              flexResolution.provider,
+              flexGlobalConfig,
+              vendorAddress.department || "Montevideo",
+              vendorAddress.city || "Montevideo"
+            );
+            isVendorCovered = vendorCov.covered || isSoyDeliveryCovered(vendorAddress.department, vendorAddress.city, enabledSoyDeliveryZones);
+          }
+        }
       }
 
       const isSoyDeliveryGlobalProviderActive = globalProvidersMap['soydelivery'] !== false;
       const isSoyDeliveryAvailable =
-        isSoyDeliveryEnabledGlobally &&
-        isSoyDeliveryGlobalProviderActive &&
+        flexResolution.eligible &&
+        flexResolution.provider !== null &&
         isClientCovered &&
-        isVendorCovered &&
-        hasSoyDeliverySellerEligibility;
+        isVendorCovered;
 
       // Resolve shipping selection for this suborder
       const suborderKey = groupKey || 'collectibles';
@@ -1434,7 +1454,7 @@ function sanitizePayloadForLogging(data: any) {
         ) {
           throw new Error("La agencia DAC seleccionada no corresponde al departamento de destino.");
         }
-      } else if (selectedMethod === "soydelivery") {
+      } else if (selectedMethod === "soydelivery" || selectedMethod === "flex") {
         if (!hasCompleteAddress) {
           throw new Error("Completá tu dirección para consultar la cobertura de Envío rápido a domicilio — Flex.");
         }
@@ -1546,20 +1566,22 @@ function sanitizePayloadForLogging(data: any) {
         }
       } else if (
         selectedMethod === "soydelivery" ||
+        selectedMethod === "flex" ||
         (selectedMethod === "delivery" && isSoyDeliveryAvailable)
       ) {
-        if (selectedMethod === "soydelivery" && !isSoyDeliveryAvailable) {
+        if ((selectedMethod === "soydelivery" || selectedMethod === "flex") && !isSoyDeliveryAvailable) {
           throw new Error(`Envío rápido a domicilio — Flex no está disponible para la dirección seleccionada o el vendedor ${vendorName}. Selecciona otro método de envío.`);
         }
-        shippingProvider = "soydelivery";
-        const sdRate = calculateSoyDeliveryRate(
+        const activeFlexProv = flexResolution.provider || "soydelivery";
+        shippingProvider = activeFlexProv;
+        const flexRate = calculateFlexRate(
+          activeFlexProv,
+          flexGlobalConfig,
           shippingCity,
           payload.shipping_address.department || "Montevideo",
-          groupSubtotal,
-          freeShippingThreshold,
-          sdZonePrices
+          groupSubtotal
         );
-        groupShippingCost = isGroupFreeShipping ? 0 : sdRate.cost;
+        groupShippingCost = isGroupFreeShipping ? 0 : flexRate.cost;
       } else {
         const isDacActive = shippingSettings.dac?.active && globalProvidersMap['dac'] === true;
         const isUesActive = shippingSettings.ues?.active && globalProvidersMap['ues'] === true;
@@ -1655,6 +1677,17 @@ function sanitizePayloadForLogging(data: any) {
           cutoffSaturday: flexScheduleOptions.cutoffSaturday,
           operatingWeekdays: flexScheduleOptions.operatingWeekdays,
           holidays: flexScheduleOptions.holidays,
+          vendorCutoffTime: vendorId !== null ? shippingSettings.cutoff_time : null,
+          vendorDispatchDays: vendorId !== null ? shippingSettings.dispatch_days : null,
+          vendorPreparationDays: vendorId !== null ? shippingSettings.preparation_days : 0,
+        });
+      } else if (shippingProvider === 'logibot') {
+        lastFlexScheduleSnapshot = computeSoyDeliverySchedule({
+          now: new Date(),
+          cutoffTime: flexGlobalConfig.logibotSchedule.cutoffWeekday,
+          cutoffSaturday: flexGlobalConfig.logibotSchedule.cutoffSaturday,
+          operatingWeekdays: flexGlobalConfig.logibotSchedule.operatingWeekdays,
+          holidays: flexGlobalConfig.logibotSchedule.holidays,
           vendorCutoffTime: vendorId !== null ? shippingSettings.cutoff_time : null,
           vendorDispatchDays: vendorId !== null ? shippingSettings.dispatch_days : null,
           vendorPreparationDays: vendorId !== null ? shippingSettings.preparation_days : 0,

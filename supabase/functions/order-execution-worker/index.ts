@@ -146,7 +146,7 @@ Deno.serve(async (req: Request) => {
           const customerDepartment = addr.department || '';
 
           let labelType = 'courier';
-          if (providerCode === 'soydelivery') {
+          if (providerCode === 'soydelivery' || providerCode === 'logibot') {
             labelType = 'flex';
           }
 
@@ -178,6 +178,7 @@ Deno.serve(async (req: Request) => {
                 order_id: orderId,
                 suborder_id: suborder.id,
                 provider_key: providerCode,
+                external_id: providerCode === 'logibot' ? `collectibles-suborder-${suborder.id}` : null,
                 tracking_code: null,
                 internal_reference: `COL-${suborder.suborder_number}`,
                 shipping_status: 'queued',

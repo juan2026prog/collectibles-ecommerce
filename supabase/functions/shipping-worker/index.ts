@@ -4,13 +4,15 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
 import { getCorsHeaders, handleOptions } from "../_shared/cors.ts";
-import { DACAdapter, SoyDeliveryAdapter } from "../_shared/adapters/shipping-adapter.ts";
+import { DACAdapter, SoyDeliveryAdapter, LogibotAdapter } from "../_shared/adapters/shipping-adapter.ts";
 import { SkyPostalAdapter } from "../_shared/adapters/skypostal-adapter.ts";
 import { sanitizeProviderPayload } from "../_shared/skypostal/skypostal-sanitizer.ts";
 import { validateShipmentBeforeDispatch } from "../_shared/logistics-rules.ts";
 import { verifyAdmin } from "../_shared/auth.ts";
 import { decryptData } from "../_shared/crypto.ts";
 import { resolveSoyDeliveryCredentials } from "../_shared/soydelivery.ts";
+import { resolveLogibotCredentials } from "../_shared/logibot.ts";
+import { loadFlexGlobalConfig } from "../_shared/flex-core.ts";
 
 const PAID_ORDER_STATUSES = new Set(["confirmed", "paid", "processing", "ready_to_ship", "in_transit", "delivered"]);
 const CANCELLED_ORDER_STATUSES = new Set(["cancelled", "cancelada", "expired", "refunded"]);
@@ -258,6 +260,34 @@ serve(async (req) => {
             environment: sdRes.credentials.environment,
           };
         }
+        else if (providerCode === "logibot") {
+          const [lbRes, flexCfg] = await Promise.all([
+            resolveLogibotCredentials(supabase, supabaseKey),
+            loadFlexGlobalConfig(supabase),
+          ]);
+          if (!lbRes.ok || !lbRes.credentials) {
+            throw new Error(`[NON_RETRYABLE] ${lbRes.error || "Credenciales de Logibot no disponibles."}`);
+          }
+          const stableExternalId = String(shipment.external_id || `collectibles-suborder-${suborder.id}`).trim();
+          if (!shipment.external_id) {
+            await supabase
+              .from("shipments")
+              .update({
+                external_id: stableExternalId,
+                assigned_account_id: lbRes.credentials.storeId || "platform",
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", shipment.id);
+          }
+          creds = {
+            storeId: lbRes.credentials.storeId,
+            apiKey: lbRes.credentials.apiKey,
+            logisticsId: lbRes.credentials.logisticsId,
+            serviceType: flexCfg.providers.logibot.serviceType,
+            packageSize: flexCfg.providers.logibot.packageSize,
+            externalId: stableExternalId,
+          };
+        }
         else if (providerCode === "skypostal") {
           const { data: globalProv } = await supabase
             .from("shipping_providers")
@@ -405,6 +435,20 @@ serve(async (req) => {
               { name: shipment.customer_name, phone: shipment.customer_phone }
             );
           }
+          else if (providerCode === "logibot") {
+            const adapter = new LogibotAdapter();
+            if (!adapter.validateConfig(creds)) throw new Error("[NON_RETRYABLE] Logibot credentials are incomplete or missing");
+            result = await adapter.createShipment(
+              supabase,
+              suborder.id,
+              creds,
+              resolvedAddress,
+              Number(shipment.package_weight) || 1.0,
+              Number(shipment.package_quantity) || 1,
+              suborder.observations || "",
+              { name: shipment.customer_name, phone: shipment.customer_phone }
+            );
+          }
           else if (providerCode === "skypostal") {
             const adapter = new SkyPostalAdapter();
             if (!adapter.validateConfig(creds)) throw new Error("SkyPostal credentials or configuration is invalid");
@@ -441,7 +485,7 @@ serve(async (req) => {
           }
 
           const isVendorDirect = Boolean(suborder.vendor_id) && suborder.shipping_method !== 'collectibles_pickup';
-          const isCollectiblesEnvios = !isVendorDirect && (providerCode === 'dac' || providerCode === 'soydelivery');
+          const isCollectiblesEnvios = !isVendorDirect && (providerCode === 'dac' || providerCode === 'soydelivery' || providerCode === 'logibot');
           const isSkyPostal = providerCode === 'skypostal';
           const chargedToCustomer = Number(suborder.shipping_cost) || 0.00;
           
@@ -476,6 +520,10 @@ serve(async (req) => {
             .update({
               tracking_code: tracking,
               external_guide: extGuide,
+              ...(result.externalId ? { external_id: result.externalId } : {}),
+              ...(result.providerStatusRaw ? { provider_status_raw: result.providerStatusRaw } : {}),
+              ...(result.scheduledDate ? { scheduled_date: result.scheduledDate } : {}),
+              ...(creds.storeId && providerCode === 'logibot' ? { assigned_account_id: creds.storeId } : {}),
               shipping_label_url: labelUrl,
               shipping_label_path: labelPath,
               shipping_status: labelUrl ? "label_generated" : "created",
@@ -567,8 +615,8 @@ serve(async (req) => {
             })
             .eq("id", item.id);
         } 
-        else if (result.ambiguous) {
-          // Ambiguous network/timeout after dispatch: halt auto-retries to prevent duplicate booking
+        else if (result.ambiguous && providerCode !== 'logibot') {
+          // SoyDelivery / non-idempotent providers: halt auto-retries to prevent duplicate booking
           const ambigMsg = result.error || "Respuesta ambigua del transportista; requiere reconciliación manual.";
           await supabase
             .from("shipping_queue")
@@ -597,6 +645,10 @@ serve(async (req) => {
           });
         }
         else {
+          // Logibot idempotent retryable vs non-retryable classification
+          if (providerCode === 'logibot' && result.retryable === false) {
+            throw new Error(`[NON_RETRYABLE] ${result.error || "Error permanente en Logibot"}`);
+          }
           throw new Error(result.error || "Unknown courier registration failure");
         }
 
@@ -606,6 +658,7 @@ serve(async (req) => {
         console.error(`[Shipping Worker Error] Processing item ${item.id}:`, errorMessage);
 
         const isNonRetryableContractError =
+          errorMessage.includes("[NON_RETRYABLE]") ||
           errorMessage.includes("El tipo de Guia no puede ser Flete Pagado") ||
           errorMessage.includes("Pre-validación fallida");
 
