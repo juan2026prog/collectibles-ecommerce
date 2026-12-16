@@ -12,6 +12,7 @@ import {
   validateSoyDeliveryRecipient,
   resolveSoyDeliveryScheduleForSuborder,
   computeSoyDeliveryPackageSpecs,
+  postSoyDeliveryJson,
 } from "../soydelivery.ts";
 
 export interface ShipmentResult {
@@ -487,18 +488,19 @@ export class SoyDeliveryAdapter implements ShippingAdapter {
         : "https://soydelivery.com.uy/rest";
 
       // 3. Authenticate (stateless read-only token request: safe to retry transient connection resets)
-      let authRes: Response | null = null;
+      let authOutcome: { ok: boolean; status: number; data: any; usedRelay: boolean } | null = null;
       let lastAuthErr: any = null;
       for (let attempt = 1; attempt <= 3; attempt++) {
         try {
-          authRes = await fetch(`${baseUrl}/sdws_autenticar`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Connection': 'close' },
-            body: JSON.stringify({
+          authOutcome = await postSoyDeliveryJson({
+            baseUrl,
+            path: "/sdws_autenticar",
+            payload: {
               ApiId: Number(apiId),
-              ApiKey: String(apiKey).trim()
-            }),
-            signal: AbortSignal.timeout(12000),
+              ApiKey: String(apiKey).trim(),
+            },
+            isSandbox,
+            timeoutMs: 12000,
           });
           break;
         } catch (authNetErr: any) {
@@ -508,14 +510,14 @@ export class SoyDeliveryAdapter implements ShippingAdapter {
           }
         }
       }
-      if (!authRes) {
+      if (!authOutcome) {
         throw lastAuthErr || new Error("SoyDelivery Auth connection failed");
       }
 
-      if (!authRes.ok) {
-        throw new Error(`SoyDelivery Auth HTTP ${authRes.status}`);
+      if (!authOutcome.ok) {
+        throw new Error(`SoyDelivery Auth HTTP ${authOutcome.status}`);
       }
-      const authData = await authRes.json();
+      const authData = authOutcome.data;
       if (authData.ErrId && authData.ErrId !== "0") {
         throw new Error(`SoyDelivery Auth Error: ${authData.ErrDescription}`);
       }
@@ -571,25 +573,25 @@ export class SoyDeliveryAdapter implements ShippingAdapter {
 
       console.log(`[SoyDelivery Adapter] Creating order on SoyDelivery (${isSandbox ? 'UAT' : 'PROD'}) for ${orderId}, Fecha_entrega=${schedule.deliveryDateIso}...`);
       requestDispatched = true;
-      const createRes = await fetch(`${baseUrl}/awsnuevopedido1`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(15000),
+      const createOutcome = await postSoyDeliveryJson({
+        baseUrl,
+        path: "/awsnuevopedido1",
+        payload,
+        bearerToken: token,
+        isSandbox,
+        timeoutMs: 15000,
+        forceRelay: authOutcome.usedRelay,
       });
 
-      if (!createRes.ok) {
+      if (!createOutcome.ok) {
         return {
           success: false,
           ambiguous: true,
-          error: `SoyDelivery HTTP ${createRes.status} tras enviar solicitud (requiere reconciliación manual antes de reintentar).`
+          error: `SoyDelivery HTTP ${createOutcome.status} tras enviar solicitud (requiere reconciliación manual antes de reintentar).`
         };
       }
 
-      const createData = await createRes.json();
+      const createData = createOutcome.data;
       if (createData.Error_code !== 0) {
         throw new Error(`SoyDelivery Create Error: ${createData.Error_desc}`);
       }

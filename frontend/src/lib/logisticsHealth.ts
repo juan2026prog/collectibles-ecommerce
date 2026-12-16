@@ -131,3 +131,88 @@ export function buildLogisticsHealthCsv(
 
   return [header, ...lines].join('\n');
 }
+
+export type SoyDeliveryErrorCategory =
+  | 'Conectividad'
+  | 'Autenticación'
+  | 'Validación'
+  | 'Contratación'
+  | 'Servicio no disponible';
+
+export function classifySoyDeliveryError(errorMessage?: string | null): {
+  category: SoyDeliveryErrorCategory;
+  summary: string;
+} {
+  const raw = String(errorMessage || '').trim();
+  const lower = raw.toLowerCase();
+
+  if (
+    lower.includes('connection reset') ||
+    lower.includes('os error 104') ||
+    lower.includes('client error (connect)') ||
+    lower.includes('timeout') ||
+    lower.includes('econnreset') ||
+    lower.includes('econnrefused') ||
+    lower.includes('enotfound') ||
+    lower.includes('handshake') ||
+    lower.includes('relay') ||
+    lower.includes('fetch')
+  ) {
+    return {
+      category: 'Conectividad',
+      summary: 'No se pudo establecer conexión TLS/red con el servidor de SoyDelivery.',
+    };
+  }
+
+  if (
+    lower.includes('auth') ||
+    lower.includes('errid') ||
+    lower.includes('accesstoken') ||
+    lower.includes('credenciales') ||
+    lower.includes('apiid') ||
+    lower.includes('apikey') ||
+    lower.includes('401') ||
+    lower.includes('403')
+  ) {
+    return {
+      category: 'Autenticación',
+      summary: 'SoyDelivery rechazó las credenciales o el token de acceso.',
+    };
+  }
+
+  if (
+    lower.includes('obligatori') ||
+    lower.includes('cobertura') ||
+    lower.includes('destinatario') ||
+    lower.includes('origen') ||
+    lower.includes('pre-validación') ||
+    lower.includes('dirección') ||
+    lower.includes('teléfono') ||
+    lower.includes('pago no confirmado')
+  ) {
+    return {
+      category: 'Validación',
+      summary: 'Faltan datos requeridos o el envío no cumple las validaciones operativas.',
+    };
+  }
+
+  if (
+    lower.includes('http 5') ||
+    lower.includes('502') ||
+    lower.includes('503') ||
+    lower.includes('504') ||
+    lower.includes('desactivado') ||
+    lower.includes('inactivo') ||
+    lower.includes('suspendid')
+  ) {
+    return {
+      category: 'Servicio no disponible',
+      summary: 'El servicio de SoyDelivery no está disponible temporalmente.',
+    };
+  }
+
+  return {
+    category: 'Contratación',
+    summary: 'SoyDelivery rechazó o dejó ambigua la solicitud de contratación.',
+  };
+}

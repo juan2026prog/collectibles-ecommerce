@@ -805,3 +805,138 @@ export function computeSoyDeliveryPackageSpecs(
     servicio: "Express",
   };
 }
+
+export function isSoyDeliveryConnectResetError(err: any): boolean {
+  const msg = String(err?.message || err || "").toLowerCase();
+  return (
+    msg.includes("connection reset by peer") ||
+    msg.includes("os error 104") ||
+    msg.includes("client error (connect)") ||
+    msg.includes("handshake") ||
+    msg.includes("econnreset")
+  );
+}
+
+async function hmacSha256Hex(secret: string, message: string): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(message));
+  return Array.from(new Uint8Array(sig))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/**
+ * Sends a POST JSON request to SoyDelivery, automatically falling back to the
+ * Node.js OpenSSL relay (/api/soydelivery-relay) if Deno rustls hits a pre-HTTP
+ * TCP/TLS reset (os error 104) against IIS 8.5.
+ */
+export async function postSoyDeliveryJson(params: {
+  baseUrl: string;
+  path: "/sdws_autenticar" | "/awsnuevopedido1";
+  payload: Record<string, any>;
+  bearerToken?: string;
+  isSandbox?: boolean;
+  timeoutMs?: number;
+  forceRelay?: boolean;
+}): Promise<{ ok: boolean; status: number; data: any; usedRelay: boolean }> {
+  const {
+    baseUrl,
+    path,
+    payload,
+    bearerToken,
+    isSandbox = false,
+    timeoutMs = 15000,
+    forceRelay = false,
+  } = params;
+
+  const invokeRelay = async () => {
+    const relayUrl =
+      (typeof Deno !== "undefined" ? Deno.env.get("SOYDELIVERY_RELAY_URL") : undefined) ||
+      "https://collectibles.com.uy/api/soydelivery-relay";
+    const relaySecret =
+      (typeof Deno !== "undefined"
+        ? Deno.env.get("SOYDELIVERY_RELAY_SECRET") || Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")
+        : undefined) || "";
+
+    if (!relaySecret) {
+      throw new Error("SoyDelivery TLS relay secret unavailable.");
+    }
+
+    const bodyStr = JSON.stringify({
+      path,
+      payload,
+      authorization: bearerToken ? `Bearer ${bearerToken}` : undefined,
+      isSandbox,
+    });
+    const timestamp = String(Date.now());
+    const signature = await hmacSha256Hex(relaySecret, `${timestamp}.${bodyStr}`);
+
+    const relayRes = await fetch(relayUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-relay-timestamp": timestamp,
+        "x-relay-signature": signature,
+      },
+      body: bodyStr,
+      signal: AbortSignal.timeout(timeoutMs + 3000),
+    });
+
+    const relayJson = await relayRes.json();
+    if (!relayRes.ok || relayJson?.status === 502) {
+      throw new Error(relayJson?.error || `SoyDelivery Relay HTTP ${relayRes.status}`);
+    }
+    return {
+      ok: Boolean(relayJson?.ok),
+      status: Number(relayJson?.status || relayRes.status),
+      data: relayJson?.data,
+      usedRelay: true,
+    };
+  };
+
+  if (forceRelay) {
+    return await invokeRelay();
+  }
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "Connection": "close",
+  };
+  if (bearerToken) {
+    headers["Authorization"] = `Bearer ${bearerToken}`;
+  }
+
+  try {
+    const res = await fetch(`${baseUrl}${path}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const rawText = await res.text();
+    let data: any = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      data = { raw: rawText };
+    }
+    return { ok: res.ok, status: res.status, data, usedRelay: false };
+  } catch (err: any) {
+    const hasRelaySecret = Boolean(
+      typeof Deno !== "undefined" &&
+        (Deno.env.get("SOYDELIVERY_RELAY_SECRET") || Deno.env.get("SUPABASE_SERVICE_ROLE_KEY"))
+    );
+    if (hasRelaySecret && isSoyDeliveryConnectResetError(err)) {
+      console.warn(`[SoyDelivery] Direct TLS/Connect failed (${err?.message}); falling back to OpenSSL relay for ${path}.`);
+      return await invokeRelay();
+    }
+    throw err;
+  }
+}

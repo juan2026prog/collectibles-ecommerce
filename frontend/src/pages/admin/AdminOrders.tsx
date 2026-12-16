@@ -5,6 +5,7 @@ import { Eye, ChevronDown, Package, Truck, PhoneCall, X, Save, Ban, AlertTriangl
 import { useToast } from '../../components/admin/Toast';
 import { useConfirmModal } from '../../components/admin/ConfirmModal';
 import { createDacShipment, getDacLabel, trackDacShipment, registerManualDacTracking } from '../../lib/dac';
+import { classifySoyDeliveryError } from '../../lib/logisticsHealth';
 import ShipmentLabelModal from '../../components/ShipmentLabelModal';
 import { printOrderDetail } from '../../lib/orderPrint';
 import ResponsiveDataList from '../../components/admin/ResponsiveDataList';
@@ -1626,7 +1627,8 @@ export default function AdminOrders() {
                                   </span>
                                 )}
                               </div>
-                              {suborder.shipping_method !== 'pickup' && (
+                              {suborder.shipping_method !== 'pickup' &&
+                                (suborder.shipping_provider?.toLowerCase() !== 'soydelivery' || Boolean(suborder.tracking_number)) && (
                                 <button
                                   type="button"
                                   onClick={() => setLabelModalSuborderId(suborder.id)}
@@ -1992,8 +1994,25 @@ export default function AdminOrders() {
               )}
 
               {/* DAC / GRUPO AGENCIA SHIPPING MODULE */}
-              {!isArgentina && (isDacActive || selectedOrder.shipping_method === 'dac_home' || selectedOrder.shipping_method === 'dac_agency') && (() => {
-                const isDacOrder = selectedOrder.shipping_method === 'dac_home' || selectedOrder.shipping_method === 'dac_agency';
+              {!isArgentina && (() => {
+                const isDacOrder = selectedOrder.shipping_method === 'dac_home' || selectedOrder.shipping_method === 'dac_agency' || selectedOrder.shipping_method === 'dac';
+                const hasDacSuborder = orderSuborders.some((s: any) =>
+                  s.shipping_provider?.toLowerCase() === 'dac' ||
+                  ['dac', 'dac_home', 'dac_agency', 'collectibles_pickup'].includes(String(s.shipping_method || '').toLowerCase())
+                );
+                const isFlexOnlyOrder = (
+                  selectedOrder.shipping_method?.toLowerCase() === 'soydelivery' ||
+                  orderSuborders.some((s: any) => s.shipping_provider?.toLowerCase() === 'soydelivery' || s.shipping_method?.toLowerCase() === 'soydelivery') ||
+                  soyDeliveryShipment !== null
+                ) && !dacShipment && !hasDacSuborder && !isDacOrder;
+
+                const shouldShowDacModule =
+                  dacShipment !== null ||
+                  isDacOrder ||
+                  hasDacSuborder ||
+                  (isDacActive && !isFlexOnlyOrder && selectedOrder.shipping_method !== 'pickup' && selectedOrder.shipping_method !== 'ues' && selectedOrder.shipping_method !== 'correo_uruguayo' && selectedOrder.shipping_method !== 'manual');
+
+                if (!shouldShowDacModule) return null;
                 const isOrderPaid = selectedOrder.status === 'paid' || selectedOrder.payment_status === 'approved';
                 const hasNoTracking = !selectedOrder.tracking_number;
                 const isDacError = dacShipment?.shipping_status === 'error';
@@ -2522,11 +2541,22 @@ export default function AdminOrders() {
                       </div>
                     </div>
 
-                    {soyDeliveryShipment?.error_message && (
-                      <div className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">
-                        <b>Objeción / Error:</b> {soyDeliveryShipment.error_message}
-                      </div>
-                    )}
+                    {soyDeliveryShipment?.error_message && (() => {
+                      const errInfo = classifySoyDeliveryError(soyDeliveryShipment.error_message);
+                      return (
+                        <div className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800 space-y-1">
+                          <div className="flex items-center gap-2">
+                            <span className="px-2 py-0.5 rounded-full bg-red-200/80 text-red-900 font-black text-[10px] uppercase tracking-wider">
+                              Error de {errInfo.category}
+                            </span>
+                            <span className="font-semibold text-red-900">{errInfo.summary}</span>
+                          </div>
+                          <div className="font-mono text-[10px] text-red-700 break-words">
+                            {soyDeliveryShipment.error_message}
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     {soyDeliveryEvents.length > 0 && (
                       <div className="space-y-1.5">
@@ -2544,14 +2574,14 @@ export default function AdminOrders() {
                       </div>
                     )}
 
-                    {sdSuborder?.id && (
+                    {sdSuborder?.id && Boolean(soyDeliveryShipment?.tracking_code) && !isIncident && (
                       <button
                         type="button"
                         onClick={() => setLabelModalSuborderId(sdSuborder.id)}
                         className="w-full py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-lg flex items-center justify-center gap-1.5 text-xs"
                       >
                         <FileText className="w-3.5 h-3.5" />
-                        Ver / Descargar / Imprimir Etiqueta
+                        Ver / Descargar / Imprimir Etiqueta Interna
                       </button>
                     )}
 
@@ -2563,7 +2593,7 @@ export default function AdminOrders() {
                         className="w-full py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg flex items-center justify-center gap-1.5 text-xs disabled:opacity-50"
                       >
                         <RefreshCw className={`w-3.5 h-3.5 ${isSyncingSoyDelivery ? 'animate-spin' : ''}`} />
-                        {isSyncingSoyDelivery ? 'Sincronizando contingencia...' : 'Reintentar Contratación SoyDelivery (Contingencia)'}
+                        {isSyncingSoyDelivery ? 'Reintentando contratación Flex...' : 'Reintentar contratación Flex'}
                       </button>
                     )}
                   </div>

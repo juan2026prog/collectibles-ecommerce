@@ -1,6 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { getCorsHeaders, handleOptions } from "../_shared/cors.ts";
+import { postSoyDeliveryJson } from "../_shared/soydelivery.ts";
 
 const DAC_API_URL = "http://ws01.dac.com.uy/ws_ecommerce_v4/ServiciosGenerales.asmx";
 
@@ -145,20 +146,22 @@ serve(async (req) => {
         ? "http://testing.soydelivery.com.uy/rest"
         : "https://soydelivery.com.uy/rest";
 
-      const authRes = await fetch(`${baseUrl}/sdws_autenticar`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const authOutcome = await postSoyDeliveryJson({
+        baseUrl,
+        path: "/sdws_autenticar",
+        payload: {
           ApiId: Number(apiId),
-          ApiKey: String(apiKey).trim()
-        })
+          ApiKey: String(apiKey).trim(),
+        },
+        isSandbox,
+        timeoutMs: 12000,
       });
 
-      if (!authRes.ok) {
-        throw new Error(`Error HTTP ${authRes.status} al conectar con SoyDelivery (${environment})`);
+      if (!authOutcome.ok) {
+        throw new Error(`Error HTTP ${authOutcome.status} al conectar con SoyDelivery (${environment})`);
       }
 
-      const authData = await authRes.json();
+      const authData = authOutcome.data;
       if (authData.ErrId && authData.ErrId !== "0") {
         throw new Error(`SoyDelivery respondió error: ${authData.ErrDescription || 'Credenciales inválidas'}`);
       }
