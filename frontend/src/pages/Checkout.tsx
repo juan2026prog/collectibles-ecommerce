@@ -946,7 +946,8 @@ export default function Checkout() {
         options.push({
           id: 'dac_home',
           name: 'DAC a domicilio',
-          available: false,
+          available: true,
+          statusText: 'Error al cotizar',
           reason: dacShippingError || 'Servicio temporalmente no disponible.',
           show: true
         });
@@ -987,7 +988,8 @@ export default function Checkout() {
         options.push({
           id: 'dac_agency',
           name: 'Retiro en agencia DAC',
-          available: false,
+          available: true,
+          statusText: 'Error al cotizar',
           reason: dacShippingError || 'Servicio temporalmente no disponible.',
           show: true
         });
