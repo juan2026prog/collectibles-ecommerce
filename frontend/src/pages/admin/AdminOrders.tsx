@@ -507,12 +507,24 @@ export default function AdminOrders() {
     await loadShipmentsForOrder(orderId);
   }
 
+  async function extractEdgeFunctionError(error: any, fallback: string): Promise<string> {
+    try {
+      if (error?.context && typeof error.context.json === 'function') {
+        const parsed = await error.context.json();
+        if (parsed?.error) return String(parsed.error);
+      }
+    } catch {
+      // ignore parse failure
+    }
+    return error?.message || fallback;
+  }
+
   async function handleDownloadLogibotLabel(shipmentId: string) {
     try {
       const { data, error } = await supabase.functions.invoke('logibot-admin', {
         body: { action: 'download_label', shipment_id: shipmentId },
       });
-      if (error) throw error;
+      if (error) throw new Error(await extractEdgeFunctionError(error, 'Error descargando etiqueta Logibot'));
       if (!data?.ok || !data?.base64) throw new Error(data?.error || 'No se pudo descargar la etiqueta PDF');
       const bin = atob(data.base64);
       const bytes = new Uint8Array(bin.length);
@@ -542,7 +554,7 @@ export default function AdminOrders() {
       const { data, error } = await supabase.functions.invoke('logibot-admin', {
         body: { action: 'retry_shipment', shipment_id: shipmentId },
       });
-      if (error) throw error;
+      if (error) throw new Error(await extractEdgeFunctionError(error, 'Error reintentando envío Logibot'));
       if (!data?.ok) throw new Error(data?.error || 'No se pudo encolar el reintento');
       toast.success(`Reintento Logibot encolado (${data.externalId}).`);
       await loadShipmentsForOrder(selectedOrder.id);

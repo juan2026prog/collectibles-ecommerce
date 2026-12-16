@@ -216,6 +216,7 @@ describe('Flex Multiprovider & Logibot Contractual Suite', () => {
     const fakePdfRes = await fetchLogibotLabelPdf(null, mockCreds, 'lb-uuid-001', fakePdfFetch as any);
     expect(fakePdfRes.ok).toBe(false);
     expect(fakePdfRes.classifiedError?.code).toBe('INVALID_PDF_CONTENT');
+    expect(fakePdfRes.classifiedError?.httpStatus).toBe(502);
 
     const htmlFetch = vi.fn().mockResolvedValue(
       new Response('<html>error</html>', {
@@ -226,6 +227,7 @@ describe('Flex Multiprovider & Logibot Contractual Suite', () => {
     const badRes = await fetchLogibotLabelPdf(null, mockCreds, 'lb-uuid-001', htmlFetch as any);
     expect(badRes.ok).toBe(false);
     expect(badRes.classifiedError?.code).toBe('INVALID_CONTENT_TYPE');
+    expect(badRes.classifiedError?.httpStatus).toBe(502);
   });
 
   it('enforces centralized rate limiting for Logibot (429 when minute/day limit exceeded)', async () => {

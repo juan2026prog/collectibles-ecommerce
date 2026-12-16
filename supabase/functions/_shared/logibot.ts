@@ -572,7 +572,7 @@ export async function fetchLogibotLabelPdf(
           category: "validation",
           retryable: false,
           code: "INVALID_CONTENT_TYPE",
-          httpStatus: res.status,
+          httpStatus: 502,
           message: `Content-Type inesperado al descargar etiqueta: ${contentType || "desconocido"}`,
         },
       };
@@ -586,7 +586,7 @@ export async function fetchLogibotLabelPdf(
           category: "validation",
           retryable: false,
           code: "INVALID_PDF_SIZE",
-          httpStatus: res.status,
+          httpStatus: 502,
           message: `Tamaño de PDF inválido (${buffer.byteLength} bytes).`,
         },
       };
@@ -602,7 +602,7 @@ export async function fetchLogibotLabelPdf(
           category: "validation",
           retryable: false,
           code: "INVALID_PDF_CONTENT",
-          httpStatus: res.status,
+          httpStatus: 502,
           message: "El archivo recibido no tiene cabecera PDF válida (%PDF).",
         },
       };

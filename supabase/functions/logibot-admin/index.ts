@@ -45,8 +45,14 @@ serve(async (req) => {
     const action = String(body?.action || "").trim();
 
     if (action === "download_label") {
-      // Authorized backend proxy: Admin or owning Vendor
-      const auth = await verifyAuth(req);
+      // Authorized backend proxy: Admin (or service_role) or owning Vendor
+      const authHeader = req.headers.get("Authorization") || "";
+      const bearer = authHeader.replace("Bearer ", "").trim();
+      const isServiceRole = Boolean(supabaseKey && bearer === supabaseKey);
+      const user = isServiceRole ? { id: "service_role" } : await verifyAuth(req);
+      if (!user?.id) {
+        return jsonResponse({ ok: false, error: "No autenticado." }, 401, corsHeaders);
+      }
       const shipmentId = String(body?.shipment_id || "").trim();
       const suborderId = String(body?.suborder_id || "").trim();
       if (!shipmentId && !suborderId) {
@@ -63,13 +69,16 @@ serve(async (req) => {
         return jsonResponse({ ok: false, error: "El envío no pertenece a Logibot." }, 400, corsHeaders);
       }
 
-      // Check authorization: admin or vendor owning this shipment
-      const { data: profile } = await supabase
-        .from("profiles")
-        .select("is_admin")
-        .eq("id", auth.user.id)
-        .maybeSingle();
-      const isAdmin = profile?.is_admin === true;
+      // Check authorization: admin, service_role, or vendor owning this shipment
+      let isAdmin = isServiceRole;
+      if (!isAdmin) {
+        const { data: profile } = await supabase
+          .from("profiles")
+          .select("is_admin")
+          .eq("id", user.id)
+          .maybeSingle();
+        isAdmin = profile?.is_admin === true;
+      }
       if (!isAdmin) {
         if (!shipment.vendor_id) {
           return jsonResponse({ ok: false, error: "Acceso denegado." }, 403, corsHeaders);
@@ -78,7 +87,7 @@ serve(async (req) => {
           .from("vendors")
           .select("id")
           .eq("id", shipment.vendor_id)
-          .eq("user_id", auth.user.id)
+          .eq("user_id", user.id)
           .maybeSingle();
         if (!vendor) {
           return jsonResponse({ ok: false, error: "Acceso denegado." }, 403, corsHeaders);
@@ -98,13 +107,15 @@ serve(async (req) => {
 
       const pdfRes = await fetchLogibotLabelPdf(supabase, credsRes.credentials, externalShipmentId);
       if (!pdfRes.ok || !pdfRes.pdfBytes) {
+        const rawStatus = Number(pdfRes.classifiedError?.httpStatus || 502);
+        const errStatus = rawStatus >= 400 && rawStatus <= 599 ? rawStatus : 502;
         return jsonResponse(
           {
             ok: false,
             error: pdfRes.classifiedError?.message || "No se pudo descargar la etiqueta PDF de Logibot.",
             code: pdfRes.classifiedError?.code,
           },
-          pdfRes.classifiedError?.httpStatus || 502,
+          errStatus,
           corsHeaders
         );
       }
@@ -123,8 +134,8 @@ serve(async (req) => {
     }
 
     // All remaining actions require Admin
-    const adminAuth = await verifyAdmin(req);
-    const adminUserId = adminAuth.user?.id || null;
+    const adminUser = await verifyAdmin(req);
+    const adminUserId = adminUser?.id && adminUser.id !== "service_role" ? adminUser.id : null;
 
     if (action === "get_config") {
       const [flexConfig, credRow, barriosRes, rateRows, auditRows] = await Promise.all([
@@ -503,7 +514,16 @@ serve(async (req) => {
 
     return jsonResponse({ ok: false, error: `Acción desconocida: ${action}` }, 400, corsHeaders);
   } catch (err: any) {
-    console.error("[logibot-admin Error]:", err?.message || err);
-    return jsonResponse({ ok: false, error: err?.message || "Internal error" }, 500, corsHeaders);
+    const msg = String(err?.message || err || "Internal error");
+    const status =
+      msg.includes("No Authorization header") ||
+      msg.includes("Invalid or expired token") ||
+      msg.startsWith("Unauthorized")
+        ? 401
+        : msg.includes("Acceso denegado") || msg.startsWith("Forbidden")
+        ? 403
+        : 500;
+    console.error("[logibot-admin Error]:", msg);
+    return jsonResponse({ ok: false, error: msg }, status, corsHeaders);
   }
 });
