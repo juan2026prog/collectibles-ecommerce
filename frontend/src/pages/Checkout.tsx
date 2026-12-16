@@ -9,7 +9,7 @@ import { useSiteSettings } from '../hooks/useSiteSettings';
 import { analytics } from '../lib/analytics';
 import AddressAutocomplete from '../components/AddressAutocomplete';
 import { createCheckoutOrder, getPublicPaymentProviders, startCheckoutPayment, recoverMercadoPagoCheckout, abandonUnpaidCheckoutSession, type PublicPaymentProvider } from '../lib/payments';
-import { URUGUAY_LOCATIONS, DEPARTAMENTOS, calculateShipping, isLocationInSoyDeliveryZone, isSoyDeliveryAvailableForVendor, resolveCollectiblesNationalCarrier, parseEnabledSoyDeliveryZones } from '../utils/uruguayLocations';
+import { URUGUAY_LOCATIONS, DEPARTAMENTOS, calculateShipping, isLocationInSoyDeliveryZone, isSoyDeliveryAvailableForVendor, resolveCollectiblesNationalCarrier, parseEnabledSoyDeliveryZones, type LogibotBarrioCacheRow } from '../utils/uruguayLocations';
 import { getProductImage, resolveImage } from '../lib/imageUtils';
 import { usePromotions, evaluateItemDiscount, evaluateItemDiscountDetailed } from '../hooks/usePromotions';
 import { getProductPaymentRestrictions } from '../hooks/useData';
@@ -27,7 +27,7 @@ import { classifyHost } from '../lib/marketEngine/domainMarketResolver';
 import { classifyCheckoutHandoff, readCheckoutHandoff, saveCheckoutHandoff, clearCheckoutHandoff, withCheckoutTimeout, type CheckoutHandoff, type CheckoutReturnDecision } from '../lib/checkout-navigation';
 import { clearRecoveredCheckout, checkoutFingerprint } from '../lib/checkout-recovery';
 import { normalizeUruguayAddress, isUruguayHomeAddressComplete } from '../lib/addressNormalization';
-import { buildShippingQuoteSignature, filterShippingOptionsByReceptionMode, isAddressCompleteForDelivery, isValidShippingCost, sanitizeDacCheckoutError, resolveDefaultPackageMethod, resolveCollectiblesPickupPoint, type ReceptionMode, type SuborderShippingSelection } from '../lib/checkoutShipping';
+import { buildShippingQuoteSignature, evaluateFlexAvailabilityForPackage, filterShippingOptionsByReceptionMode, isAddressCompleteForDelivery, isValidShippingCost, sanitizeDacCheckoutError, resolveDefaultPackageMethod, resolveCollectiblesPickupPoint, type ReceptionMode, type SuborderShippingSelection } from '../lib/checkoutShipping';
 import { fetchPublicShippingProviders, type ShippingProvidersLoadStatus } from '../lib/shippingProviders';
 import {
   computeFlexSchedule,
@@ -717,6 +717,7 @@ export default function Checkout() {
   const [globalProviders, setGlobalProviders] = useState<Record<string, boolean>>({});
   const [globalProvidersStatus, setGlobalProvidersStatus] = useState<ShippingProvidersLoadStatus>('loading');
   const [globalProvidersError, setGlobalProvidersError] = useState<string | null>(null);
+  const [logibotBarrios, setLogibotBarrios] = useState<LogibotBarrioCacheRow[]>([]);
   const [subordersShipping, setSubordersShipping] = useState<Record<string, SuborderShippingSelection>>({});
 
   const getStoreKey = (item: any): string => {
@@ -827,9 +828,6 @@ export default function Checkout() {
     // 2. Flex (Internamente SoyDelivery: Modalidad A: Collectibles Flex | Modalidad B: Strict Vendor BYOC)
     const addressComplete = isAddressCompleteForDelivery(form);
     const hasDept = !!(form.department && form.department.trim());
-    const sdActive = isPlatform
-      ? (settings['shipping_soydelivery_enabled'] !== 'false')
-      : Boolean(s.soydelivery?.active || (v as any)?.has_soydelivery_byoc);
     const sdGlobalActive = !!globalProviders['soydelivery'];
     const dacActive = isPlatform ? true : !!s.dac?.active;
     const dacGlobalActive = !!globalProviders['dac'];
@@ -838,24 +836,37 @@ export default function Checkout() {
     const collectiblesPickupPoint = resolveCollectiblesPickupPoint(settings);
 
     const enabledSdZones = parseEnabledSoyDeliveryZones(settings['shipping_soydelivery_zones']);
-    const sdCov = (sdActive && sdGlobalActive && addressComplete)
-      ? isSoyDeliveryAvailableForVendor(
-          defaultAddr,
-          { department: form.department, city: resolvedCityForShipping },
-          { globalEnabled: settings['shipping_soydelivery_enabled'] !== 'false', enabledZones: enabledSdZones }
-        )
-      : { available: false, reason: addressComplete ? 'Flex no disponible para esta dirección.' : 'Completá tu dirección para consultar cobertura.' };
+    const flexEval = addressComplete
+      ? evaluateFlexAvailabilityForPackage({
+          storeKey,
+          vendorData: v,
+          department: form.department,
+          cityOrBarrio: resolvedCityForShipping,
+          subtotal: groupTotal,
+          freeShippingThreshold,
+          settings,
+          globalProviders,
+          logibotBarrios,
+        })
+      : { available: false, provider: null, mode: 'platform' as const, cost: 0, reason: 'Completá tu dirección para consultar cobertura.' };
 
+    const isLogibotEffective = flexEval.provider === 'logibot';
     const flexHolidayInfo = parseFlexHolidaysSetting(
-      settings['shipping_soydelivery_holidays'] ?? settings['shipping_holidays']
+      isLogibotEffective
+        ? (settings['shipping_logibot_holidays'] ?? settings['shipping_holidays'])
+        : (settings['shipping_soydelivery_holidays'] ?? settings['shipping_holidays'])
     );
-    const flexOperatingWeekdays = parseFlexOperatingWeekdays(settings['shipping_soydelivery_operating_weekdays']);
+    const flexOperatingWeekdays = parseFlexOperatingWeekdays(
+      isLogibotEffective
+        ? settings['shipping_logibot_operating_weekdays']
+        : settings['shipping_soydelivery_operating_weekdays']
+    );
     const vendorFlexSchedule = isPlatform
       ? flexSchedule
       : computeFlexSchedule({
           now: new Date(),
-          cutoffWeekday: flexSchedule.cutoffWeekday,
-          cutoffSaturday: flexSchedule.cutoffSaturday,
+          cutoffWeekday: isLogibotEffective ? (settings['shipping_logibot_cutoff_time'] || '15:00') : flexSchedule.cutoffWeekday,
+          cutoffSaturday: isLogibotEffective ? (settings['shipping_logibot_cutoff_saturday'] || '13:00') : flexSchedule.cutoffSaturday,
           operatingWeekdays: flexOperatingWeekdays,
           holidays: flexHolidayInfo.holidays,
           hasHolidayCalendar: flexHolidayInfo.configured,
@@ -873,16 +884,12 @@ export default function Checkout() {
       'Los pedidos confirmados después del horario de corte se procesarán durante la siguiente jornada operativa disponible.',
     ];
 
-    if (sdActive && sdGlobalActive && addressComplete && sdCov.available) {
+    if (addressComplete && flexEval.available) {
       options.push({
         id: 'soydelivery',
         name: 'Envío rápido a domicilio — Flex',
         available: true,
-        cost: isFreeForThisGroup ? 0 : calculateShipping(resolvedCityForShipping, form.department, groupTotal, freeShippingThreshold, {
-          near: settings['shipping_soydelivery_price_near'] ? Number(settings['shipping_soydelivery_price_near']) : undefined,
-          medium: settings['shipping_soydelivery_price_medium'] ? Number(settings['shipping_soydelivery_price_medium']) : undefined,
-          far: settings['shipping_soydelivery_price_far'] ? Number(settings['shipping_soydelivery_price_far']) : undefined,
-        }),
+        cost: isFreeForThisGroup ? 0 : flexEval.cost,
         estimatedTime: vendorFlexSchedule.estimatedLabel,
         badge: isFreeForThisGroup ? 'GRATIS' : 'RECOMENDADO',
         tooltipTitle: 'Horarios de corte Flex',
@@ -894,7 +901,7 @@ export default function Checkout() {
         id: 'soydelivery',
         name: 'Envío rápido a domicilio — Flex',
         available: false,
-        reason: sdCov.reason || 'Flex no disponible para esta dirección.',
+        reason: flexEval.reason || 'Flex no disponible para esta dirección.',
         show: false
       });
     }
@@ -1125,6 +1132,13 @@ export default function Checkout() {
       if (provResult.status === 'ready') {
         setGlobalProviders(provResult.providerMap);
         setGlobalProvidersStatus('ready');
+        if (provResult.providerMap['logibot']) {
+          const { data: lbRows } = await supabase
+            .from('logibot_barrios_cache')
+            .select('barrio_name, normalized_name, mapped_department, mapped_city, aliases, is_ambiguous, is_active')
+            .eq('is_active', true);
+          if (lbRows) setLogibotBarrios(lbRows as LogibotBarrioCacheRow[]);
+        }
       } else {
         console.error("Error loading delivery providers:", provResult.errorMessage);
         setGlobalProviders({});
@@ -1685,18 +1699,18 @@ export default function Checkout() {
           const isGlobalFreeShipping = freeShippingThreshold > 0 && groupTotal >= freeShippingThreshold;
           const isGroupFreeShipping = isGlobalFreeShipping || isVendorFreeShipping;
 
-          const sdSellerActive = isPlatformGroup
-            ? (settings['shipping_soydelivery_enabled'] !== 'false')
-            : Boolean(v?.shipping_settings?.soydelivery?.active || (v as any)?.has_soydelivery_byoc);
-
-          const hasSD = v && sdSellerActive && globalProviders['soydelivery'] && isSoyDeliveryAvailableForVendor(
-            v.default_address, 
-            { department: form.department, city: resolvedCityForShipping },
-            {
-              globalEnabled: settings['shipping_soydelivery_enabled'] !== 'false',
-              enabledZones: parseEnabledSoyDeliveryZones(settings['shipping_soydelivery_zones']),
-            }
-          ).available;
+          const flexPackageEval = evaluateFlexAvailabilityForPackage({
+            storeKey,
+            vendorData: v,
+            department: form.department,
+            cityOrBarrio: resolvedCityForShipping,
+            subtotal: groupTotal,
+            freeShippingThreshold,
+            settings,
+            globalProviders,
+            logibotBarrios,
+          });
+          const hasSD = Boolean(v && flexPackageEval.available);
 
           if (method === 'pickup') {
             costsByVendor[storeKey] = 0;
@@ -1767,11 +1781,7 @@ export default function Checkout() {
             costsByVendor[storeKey] = cost;
             totalCost += cost;
           } else if ((method === 'delivery' || method === 'soydelivery') && hasSD) {
-            const cost = isGroupFreeShipping ? 0 : calculateShipping(resolvedCityForShipping, form.department, groupTotal, freeShippingThreshold, {
-              near: settings['shipping_soydelivery_price_near'] ? Number(settings['shipping_soydelivery_price_near']) : undefined,
-              medium: settings['shipping_soydelivery_price_medium'] ? Number(settings['shipping_soydelivery_price_medium']) : undefined,
-              far: settings['shipping_soydelivery_price_far'] ? Number(settings['shipping_soydelivery_price_far']) : undefined,
-            });
+            const cost = isGroupFreeShipping ? 0 : flexPackageEval.cost;
             costsByVendor[storeKey] = cost;
             totalCost += cost;
           } else if (method === 'dac_home' || method === 'dac_agency') {

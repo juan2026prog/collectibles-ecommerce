@@ -261,3 +261,50 @@ export function isSoyDeliveryAvailableForVendor(
   };
 }
 
+export interface LogibotBarrioCacheRow {
+  barrio_name: string;
+  normalized_name: string;
+  mapped_department?: string | null;
+  mapped_city?: string | null;
+  aliases?: string[] | null;
+  is_ambiguous?: boolean;
+  is_active?: boolean;
+}
+
+export function matchLogibotBarrioFromCache(
+  department?: string | null,
+  cityOrBarrio?: string | null,
+  barriosCache?: LogibotBarrioCacheRow[]
+): { matched: boolean; ambiguous: boolean; barrioName?: string } {
+  if (!department || !cityOrBarrio || !barriosCache || barriosCache.length === 0) {
+    return { matched: false, ambiguous: false };
+  }
+  const normDept = normalizeLocationString(department);
+  const normInput = normalizeLocationString(cityOrBarrio).replace(/\s+/g, ' ');
+
+  const matches = barriosCache.filter((row) => {
+    if (row.is_active === false) return false;
+    if (row.mapped_department && normalizeLocationString(row.mapped_department) !== normDept) {
+      return false;
+    }
+    if (
+      normalizeLocationString(row.normalized_name) === normInput ||
+      normalizeLocationString(row.barrio_name) === normInput
+    ) {
+      return true;
+    }
+    if (row.mapped_city && normalizeLocationString(row.mapped_city) === normInput) {
+      return true;
+    }
+    if (Array.isArray(row.aliases)) {
+      return row.aliases.some((al) => normalizeLocationString(al) === normInput);
+    }
+    return false;
+  });
+
+  if (matches.length !== 1 || matches[0].is_ambiguous) {
+    return { matched: false, ambiguous: matches.length > 1 || Boolean(matches[0]?.is_ambiguous) };
+  }
+  return { matched: true, ambiguous: false, barrioName: matches[0].barrio_name };
+}
+

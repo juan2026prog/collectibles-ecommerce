@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Truck, Store, Clock } from 'lucide-react';
 import { getNextDispatchDate } from '../lib/dispatchCalculator';
-import { computeFlexScheduleFromSettings } from '../lib/flexSchedule';
+import { computeFlexScheduleFromSettings, resolveFlexGlobalStatusFromSettings } from '../lib/flexSchedule';
 import { supabase } from '../lib/supabase';
 
 interface ShippingSettings {
@@ -52,12 +52,19 @@ export default function ProductShippingBlock({
       .from('site_settings')
       .select('key, value')
       .in('key', [
+        'flex_enabled',
+        'flex_active_provider',
         'shipping_soydelivery_enabled',
         'shipping_soydelivery_cutoff_time',
         'shipping_soydelivery_cutoff_saturday',
         'shipping_soydelivery_cutoff_time_saturday',
         'shipping_soydelivery_operating_weekdays',
         'shipping_soydelivery_holidays',
+        'shipping_logibot_enabled',
+        'shipping_logibot_cutoff_time',
+        'shipping_logibot_cutoff_saturday',
+        'shipping_logibot_operating_weekdays',
+        'shipping_logibot_holidays',
         'shipping_holidays',
         'free_shipping_threshold',
       ])
@@ -74,7 +81,7 @@ export default function ProductShippingBlock({
     };
   }, []);
 
-  const isGlobalFlexEnabled = globalSettings['shipping_soydelivery_enabled'] !== 'false';
+  const isGlobalFlexEnabled = resolveFlexGlobalStatusFromSettings(globalSettings).flexEnabled;
   const flexSchedule = useMemo(
     () => computeFlexScheduleFromSettings(globalSettings),
     [globalSettings]

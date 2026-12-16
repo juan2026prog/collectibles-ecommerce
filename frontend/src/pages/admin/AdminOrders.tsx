@@ -478,7 +478,7 @@ export default function AdminOrders() {
       const shipments = data || [];
       const dac = shipments.find((s: any) => s.provider_key === 'dac') || null;
       const ues = shipments.find((s: any) => s.provider_key === 'ues') || null;
-      const sd = shipments.find((s: any) => s.provider_key === 'soydelivery') || null;
+      const sd = shipments.find((s: any) => s.provider_key === 'soydelivery' || s.provider_key === 'logibot') || null;
 
       setDacShipment(dac);
       setUesShipment(ues);
@@ -505,6 +505,31 @@ export default function AdminOrders() {
 
   async function loadDacShipmentForOrder(orderId: string) {
     await loadShipmentsForOrder(orderId);
+  }
+
+  async function handleDownloadLogibotLabel(shipmentId: string) {
+    try {
+      const { data, error } = await supabase.functions.invoke('logibot-admin', {
+        body: { action: 'download_label', shipment_id: shipmentId },
+      });
+      if (error) throw error;
+      if (!data?.ok || !data?.base64) throw new Error(data?.error || 'No se pudo descargar la etiqueta PDF');
+      const bin = atob(data.base64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const blob = new Blob([bytes], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = data.filename || `etiqueta-logibot-${shipmentId}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast.success('Etiqueta PDF Logibot descargada.');
+    } catch (err: any) {
+      toast.error(err?.message || 'Error descargando etiqueta Logibot');
+    }
   }
 
   async function handleContingencySoyDeliverySync(targetSuborderId: string) {
@@ -2483,19 +2508,25 @@ export default function AdminOrders() {
                 );
               })()}
 
-              {/* SOYDELIVERY (FLEX) SHIPPING MODULE */}
+              {/* FLEX MULTIPROVIDER SHIPPING MODULE (SOYDELIVERY + LOGIBOT) */}
               {!isArgentina && (() => {
                 const sdSuborder = orderSuborders.find((s: any) =>
-                  s.shipping_provider?.toLowerCase() === 'soydelivery' ||
-                  s.shipping_method?.toLowerCase() === 'soydelivery' ||
-                  s.shipping_method?.toLowerCase() === 'delivery'
+                  ['soydelivery', 'logibot'].includes(String(s.shipping_provider || '').toLowerCase()) ||
+                  ['soydelivery', 'flex', 'delivery'].includes(String(s.shipping_method || '').toLowerCase())
                 );
                 const isSoyDeliveryOrder =
-                  selectedOrder.shipping_method?.toLowerCase() === 'soydelivery' ||
+                  ['soydelivery', 'flex'].includes(String(selectedOrder.shipping_method || '').toLowerCase()) ||
                   Boolean(sdSuborder) ||
                   soyDeliveryShipment !== null;
 
                 if (!isSoyDeliveryOrder) return null;
+
+                const flexProviderKey = String(
+                  soyDeliveryShipment?.provider_key ||
+                  sdSuborder?.shipping_provider ||
+                  'soydelivery'
+                ).toLowerCase();
+                const isLogibot = flexProviderKey === 'logibot';
 
                 const isIncident =
                   !soyDeliveryShipment?.tracking_code ||
@@ -2505,7 +2536,7 @@ export default function AdminOrders() {
                   <div className="space-y-4 bg-white p-4 rounded-xl border border-blue-200 shadow-sm bg-blue-50/10 mt-4">
                     <div className="flex items-center justify-between border-b border-blue-100 pb-2 mb-2">
                       <h4 className="text-xs font-black text-blue-900 uppercase tracking-wider flex items-center gap-2">
-                        <Truck className="w-4 h-4 text-blue-600" /> Envíos Flex (SoyDelivery)
+                        <Truck className="w-4 h-4 text-blue-600" /> Envíos Flex ({isLogibot ? 'Logibot' : 'SoyDelivery'})
                       </h4>
                       <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                         selectedOrder.payment_status === 'approved'
@@ -2518,7 +2549,7 @@ export default function AdminOrders() {
 
                     <div className="grid grid-cols-2 gap-x-4 gap-y-2 bg-gray-50 p-3 rounded-lg border border-gray-150 text-xs font-medium">
                       <div>
-                        <span className="text-[9px] font-bold text-gray-400 uppercase block">Pedido_id / Seguimiento</span>
+                        <span className="text-[9px] font-bold text-gray-400 uppercase block">{isLogibot ? 'Tracking ID Logibot' : 'Pedido_id / Seguimiento'}</span>
                         <span className="font-mono text-gray-900 font-bold select-all">
                           {soyDeliveryShipment?.tracking_code || 'Pendiente'}
                         </span>
@@ -2527,17 +2558,20 @@ export default function AdminOrders() {
                         <span className="text-[9px] font-bold text-gray-400 uppercase block">Estado Contratación</span>
                         <span className="font-bold text-blue-800">
                           {soyDeliveryShipment?.shipping_status || 'queued'}
+                          {isLogibot && soyDeliveryShipment?.provider_status_raw ? ` (${soyDeliveryShipment.provider_status_raw})` : ''}
                         </span>
                       </div>
                       <div>
                         <span className="text-[9px] font-bold text-gray-400 uppercase block">Fecha Prevista Entrega</span>
                         <span className="text-gray-800">
-                          {soyDeliveryShipment?.provider_response?.Fecha_entrega || 'Según horario de corte'}
+                          {soyDeliveryShipment?.scheduled_date || soyDeliveryShipment?.provider_response?.Fecha_entrega || 'Según horario de corte'}
                         </span>
                       </div>
                       <div>
-                        <span className="text-[9px] font-bold text-gray-400 uppercase block">Etiqueta / Guía</span>
-                        <span className="text-gray-500 text-[11px]">No provista por API SoyDelivery</span>
+                        <span className="text-[9px] font-bold text-gray-400 uppercase block">{isLogibot ? 'External ID / Etiqueta' : 'Etiqueta / Guía'}</span>
+                        <span className="text-gray-500 text-[11px] font-mono">
+                          {isLogibot ? (soyDeliveryShipment?.external_id || soyDeliveryShipment?.external_guide || 'PDF disponible al crear') : 'No provista por API SoyDelivery'}
+                        </span>
                       </div>
                     </div>
 
@@ -2575,17 +2609,28 @@ export default function AdminOrders() {
                     )}
 
                     {sdSuborder?.id && Boolean(soyDeliveryShipment?.tracking_code) && !isIncident && (
-                      <button
-                        type="button"
-                        onClick={() => setLabelModalSuborderId(sdSuborder.id)}
-                        className="w-full py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-lg flex items-center justify-center gap-1.5 text-xs"
-                      >
-                        <FileText className="w-3.5 h-3.5" />
-                        Ver / Descargar / Imprimir Etiqueta Interna
-                      </button>
+                      isLogibot && soyDeliveryShipment?.id ? (
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadLogibotLabel(soyDeliveryShipment.id)}
+                          className="w-full py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg flex items-center justify-center gap-1.5 text-xs"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          Descargar / Imprimir Etiqueta PDF (Logibot)
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setLabelModalSuborderId(sdSuborder.id)}
+                          className="w-full py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-lg flex items-center justify-center gap-1.5 text-xs"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          Ver / Descargar / Imprimir Etiqueta Interna
+                        </button>
+                      )
                     )}
 
-                    {isIncident && sdSuborder?.id && (
+                    {isIncident && sdSuborder?.id && !isLogibot && (
                       <button
                         type="button"
                         onClick={() => handleContingencySoyDeliverySync(sdSuborder.id)}

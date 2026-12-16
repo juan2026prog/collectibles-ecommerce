@@ -1,4 +1,13 @@
-import { isLocationInSoyDeliveryZone, parseEnabledSoyDeliveryZones } from '../utils/uruguayLocations';
+import {
+  calculateShipping,
+  getSoyDeliveryZoneForLocation,
+  isLocationInSoyDeliveryZone,
+  isSoyDeliveryAvailableForVendor,
+  matchLogibotBarrioFromCache,
+  parseEnabledSoyDeliveryZones,
+  type LogibotBarrioCacheRow,
+} from '../utils/uruguayLocations';
+import { resolveFlexGlobalStatusFromSettings } from './flexSchedule';
 
 export type CheckoutShippingMethodId =
   | 'delivery'
@@ -294,5 +303,116 @@ export function isMethodCompatibleWithReceptionMode(
   }
   if (!method) return false;
   return mode === 'pickup' ? method === 'pickup' : method !== 'pickup';
+}
+
+export function evaluateFlexAvailabilityForPackage(params: {
+  storeKey: string;
+  vendorData: any;
+  department: string;
+  cityOrBarrio: string;
+  subtotal: number;
+  freeShippingThreshold: number;
+  settings: Record<string, string>;
+  globalProviders: Record<string, boolean>;
+  logibotBarrios?: LogibotBarrioCacheRow[];
+}): {
+  available: boolean;
+  provider: 'soydelivery' | 'logibot' | null;
+  mode: 'platform' | 'byoc';
+  cost: number;
+  reason?: string;
+} {
+  const {
+    storeKey,
+    vendorData,
+    department,
+    cityOrBarrio,
+    subtotal,
+    freeShippingThreshold,
+    settings,
+    globalProviders,
+    logibotBarrios = [],
+  } = params;
+
+  const isPlatform = storeKey === 'collectibles' || storeKey === 'platform';
+  const hasByoc = !isPlatform && Boolean(vendorData?.has_soydelivery_byoc);
+  const vendorFlexEnabled = isPlatform
+    ? true
+    : Boolean(vendorData?.shipping_settings?.soydelivery?.active || hasByoc);
+
+  if (!vendorFlexEnabled) {
+    return { available: false, provider: null, mode: hasByoc ? 'byoc' : 'platform', cost: 0, reason: 'No habilitado por el vendedor.' };
+  }
+
+  // BYOC vendors always stay on SoyDelivery (never auto-migrated to Logibot)
+  if (hasByoc) {
+    const enabledZones = parseEnabledSoyDeliveryZones(settings['shipping_soydelivery_zones']);
+    const globalSdOn = settings['shipping_soydelivery_enabled'] !== 'false' && settings['flex_enabled'] !== 'false' && !!globalProviders['soydelivery'];
+    const cov = isSoyDeliveryAvailableForVendor(
+      vendorData?.default_address,
+      { department, city: cityOrBarrio },
+      { globalEnabled: globalSdOn, enabledZones }
+    );
+    const cost = cov.available
+      ? calculateShipping(cityOrBarrio, department, subtotal, freeShippingThreshold, {
+          near: settings['shipping_soydelivery_price_near'] ? Number(settings['shipping_soydelivery_price_near']) : undefined,
+          medium: settings['shipping_soydelivery_price_medium'] ? Number(settings['shipping_soydelivery_price_medium']) : undefined,
+          far: settings['shipping_soydelivery_price_far'] ? Number(settings['shipping_soydelivery_price_far']) : undefined,
+        })
+      : 0;
+    return { available: cov.available, provider: cov.available ? 'soydelivery' : null, mode: 'byoc', cost, reason: cov.reason };
+  }
+
+  const flexGlobal = resolveFlexGlobalStatusFromSettings(settings, globalProviders);
+  if (!flexGlobal.flexEnabled || flexGlobal.activeProvider === 'none') {
+    return { available: false, provider: null, mode: 'platform', cost: 0, reason: 'Flex desactivado.' };
+  }
+
+  if (flexGlobal.activeProvider === 'logibot') {
+    if (!department || !cityOrBarrio) {
+      return { available: false, provider: 'logibot', mode: 'platform', cost: 0, reason: 'Completá tu dirección para consultar cobertura.' };
+    }
+    const match = matchLogibotBarrioFromCache(department, cityOrBarrio, logibotBarrios);
+    if (!match.matched) {
+      return {
+        available: false,
+        provider: 'logibot',
+        mode: 'platform',
+        cost: 0,
+        reason: match.ambiguous
+          ? 'Barrio ambiguo para envío rápido Flex.'
+          : 'Fuera de la zona de cobertura Flex.',
+      };
+    }
+    const prices = {
+      near: settings['shipping_logibot_price_near'] ? Number(settings['shipping_logibot_price_near']) : 169,
+      medium: settings['shipping_logibot_price_medium'] ? Number(settings['shipping_logibot_price_medium']) : 200,
+      far: settings['shipping_logibot_price_far'] ? Number(settings['shipping_logibot_price_far']) : 290,
+    };
+    const isFree = freeShippingThreshold > 0 && subtotal >= freeShippingThreshold;
+    const zone = getSoyDeliveryZoneForLocation(department, cityOrBarrio);
+    const cost = isFree
+      ? 0
+      : zone
+      ? calculateShipping(cityOrBarrio, department, subtotal, freeShippingThreshold, prices)
+      : prices.near;
+    return { available: true, provider: 'logibot', mode: 'platform', cost };
+  }
+
+  // Default: SoyDelivery platform
+  const enabledZones = parseEnabledSoyDeliveryZones(settings['shipping_soydelivery_zones']);
+  const cov = isSoyDeliveryAvailableForVendor(
+    vendorData?.default_address,
+    { department, city: cityOrBarrio },
+    { globalEnabled: true, enabledZones }
+  );
+  const cost = cov.available
+    ? calculateShipping(cityOrBarrio, department, subtotal, freeShippingThreshold, {
+        near: settings['shipping_soydelivery_price_near'] ? Number(settings['shipping_soydelivery_price_near']) : undefined,
+        medium: settings['shipping_soydelivery_price_medium'] ? Number(settings['shipping_soydelivery_price_medium']) : undefined,
+        far: settings['shipping_soydelivery_price_far'] ? Number(settings['shipping_soydelivery_price_far']) : undefined,
+      })
+    : 0;
+  return { available: cov.available, provider: cov.available ? 'soydelivery' : null, mode: 'platform', cost, reason: cov.reason };
 }
 

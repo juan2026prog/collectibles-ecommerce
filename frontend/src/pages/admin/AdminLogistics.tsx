@@ -9,6 +9,7 @@ import { supabase } from '../../lib/supabase';
 import { updateCachedSettings } from '../../hooks/useSiteSettings';
 import ShipmentLabelModal from '../../components/ShipmentLabelModal';
 import AdminCollectiblesPickupPanel from '../../components/admin/AdminCollectiblesPickupPanel';
+import FlexProvidersPanel from '../../components/admin/FlexProvidersPanel';
 import {
   DAC_PACKAGE_CLASSIFICATIONS,
   DacPackageTypeId,
@@ -1108,7 +1109,7 @@ Intentos Cola: ${qItem?.attempts || 0}
               activeTab === 'soydelivery' ? 'bg-[#f00856] text-white shadow-sm' : 'bg-gray-100 dark:bg-slate-800 text-gray-600 dark:text-gray-300 hover:bg-gray-200'
             }`}
           >
-            <Truck className="w-4 h-4 mr-1.5 shrink-0" /> SoyDelivery (Flex)
+            <Truck className="w-4 h-4 mr-1.5 shrink-0" /> Flex (Proveedores)
           </button>
           <button
             onClick={() => setActiveTab('dac')}
@@ -1697,8 +1698,10 @@ Intentos Cola: ${qItem?.attempts || 0}
         </div>
       )}
 
-      {/* TAB CONTENT: SOYDELIVERY */}
+      {/* TAB CONTENT: FLEX MULTIPROVIDER (SOYDELIVERY + LOGIBOT) */}
       {activeTab === 'soydelivery' && (
+        <>
+          <FlexProvidersPanel />
         <div className="bg-white border border-gray-200 rounded-xl shadow-sm overflow-hidden animate-fade-in">
           <div className="p-5 border-b border-gray-100 bg-gray-50 flex justify-between items-center">
             <div className="flex items-center gap-3">
@@ -1948,6 +1951,7 @@ Intentos Cola: ${qItem?.attempts || 0}
             </div>
           )}
         </div>
+        </>
       )}
 
       {/* TAB CONTENT: DAC / GRUPO AGENCIA */}

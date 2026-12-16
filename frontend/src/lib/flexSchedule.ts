@@ -124,17 +124,51 @@ export function parseFlexOperatingWeekdays(raw?: string | null): number[] {
   return defaultWeekdays;
 }
 
+export function resolveFlexGlobalStatusFromSettings(
+  settings: Record<string, string | undefined>,
+  globalProviders?: Record<string, boolean>
+): { flexEnabled: boolean; activeProvider: 'soydelivery' | 'logibot' | 'none' } {
+  const flexEnabled = settings['flex_enabled'] !== 'false';
+  const rawActive = String(settings['flex_active_provider'] || 'soydelivery').trim().toLowerCase();
+  if (!flexEnabled || rawActive === 'none') {
+    return { flexEnabled: false, activeProvider: 'none' };
+  }
+  if (rawActive === 'logibot') {
+    const logibotSettingOn = settings['shipping_logibot_enabled'] === 'true';
+    const logibotProvOn = globalProviders ? globalProviders['logibot'] === true : true;
+    return {
+      flexEnabled: logibotSettingOn && logibotProvOn,
+      activeProvider: logibotSettingOn && logibotProvOn ? 'logibot' : 'none',
+    };
+  }
+  const sdSettingOn = settings['shipping_soydelivery_enabled'] !== 'false';
+  const sdProvOn = globalProviders ? globalProviders['soydelivery'] !== false : true;
+  return {
+    flexEnabled: sdSettingOn && sdProvOn,
+    activeProvider: sdSettingOn && sdProvOn ? 'soydelivery' : 'none',
+  };
+}
+
 export function computeFlexScheduleFromSettings(
   settings: Record<string, string | undefined>,
   now?: Date
 ): FlexScheduleResult {
-  const holidayRaw = settings['shipping_soydelivery_holidays'] ?? settings['shipping_holidays'];
+  const activeProvider = String(settings['flex_active_provider'] || 'soydelivery').trim().toLowerCase();
+  const isLogibot = activeProvider === 'logibot';
+
+  const holidayRaw = isLogibot
+    ? (settings['shipping_logibot_holidays'] ?? settings['shipping_holidays'])
+    : (settings['shipping_soydelivery_holidays'] ?? settings['shipping_holidays']);
   const { holidays, configured } = parseFlexHolidaysSetting(holidayRaw);
-  const operatingWeekdays = parseFlexOperatingWeekdays(settings['shipping_soydelivery_operating_weekdays']);
-  const cutoffWeekday = settings['shipping_soydelivery_cutoff_time'] || '15:00';
+  const operatingWeekdays = parseFlexOperatingWeekdays(
+    isLogibot ? settings['shipping_logibot_operating_weekdays'] : settings['shipping_soydelivery_operating_weekdays']
+  );
+  const cutoffWeekday =
+    (isLogibot ? settings['shipping_logibot_cutoff_time'] : settings['shipping_soydelivery_cutoff_time']) || '15:00';
   const cutoffSaturday =
-    settings['shipping_soydelivery_cutoff_saturday'] ||
-    settings['shipping_soydelivery_cutoff_time_saturday'] ||
+    (isLogibot
+      ? settings['shipping_logibot_cutoff_saturday']
+      : (settings['shipping_soydelivery_cutoff_saturday'] || settings['shipping_soydelivery_cutoff_time_saturday'])) ||
     '13:00';
 
   return computeFlexSchedule({
