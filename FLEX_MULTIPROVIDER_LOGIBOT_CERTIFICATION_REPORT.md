@@ -4,7 +4,7 @@
 **Rama aislada:** `feat/flex-multiprovider-logibot` (base `main @ 9673c063`, sin merge ni despliegue a Producción)  
 **Supabase Staging:** `csnudufkpfzveoonjumy` *(migración aplicada y Edge Functions desplegadas)*  
 **Supabase Producción:** `cobtsgkwcftvexaarwmo` *(intacto — solo lectura sobre `COL-20261215-0002-A`)*  
-**Estado de certificación:** **`CONTRACT_VERIFIED` + `STAGING_VERIFIED` (Infraestructura/Backend/UI sin credenciales reales)** — `OPERATIONAL_VERIFIED` / `PRODUCTION_READY` **`BLOCKED`** hasta contar con credenciales reales de Logibot y autorización de despacho físico controlado.
+**Estado de certificación:** **`DEVELOPMENT_COMPLETE` + `CONTRACT_VERIFIED` + `STAGING_INFRASTRUCTURE_VERIFIED` + `STAGING_E2E_VERIFIED`** — `LIVE_CONNECTION_VERIFIED`, `OPERATIONAL_VERIFIED` y `PRODUCTION_READY` **`BLOCKED`** hasta contar con credenciales reales de Logibot y autorización de despacho físico controlado. Ver auditoría completa en [FLEX_MULTIPROVIDER_LOGIBOT_FINAL_AUDIT.md](file:///c:/Projects/Collectibles2026/FLEX_MULTIPROVIDER_LOGIBOT_FINAL_AUDIT.md).
 
 ---
 
@@ -60,7 +60,7 @@
 | Verificación | Resultado | Alcance |
 | :--- | :--- | :--- |
 | **Vitest (11 archivos)** | **PASS — 91/91** | 81 tests V2.0 existentes + 10 tests nuevos en [flex_multiprovider_logibot.test.ts](file:///c:/Projects/Collectibles2026/frontend/src/tests/flex_multiprovider_logibot.test.ts) |
-| **Playwright E2E (2 archivos)** | **PASS — 8/8** | `checkout_ux_certification.spec.ts` (4/4) + `checkout_shipping_address_consistency.spec.ts` (4/4, `QA-004` resuelto) |
+| **Playwright E2E (3 archivos)** | **PASS — 11/11** | `checkout_ux_certification.spec.ts` (4/4) + `checkout_shipping_address_consistency.spec.ts` (4/4, `QA-004` resuelto) + `flex_multiprovider_admin_and_checkout.spec.ts` (3/3 AdminLogistics + Escenarios B/C/D/F) |
 | **TypeScript + Vite Build** | **PASS — 0 errores** | `tsc --noEmit -p tsconfig.app.json && vite build` (`7.61s`) |
 | **Staging DB & RLS (`csnudufkpfzveoonjumy`)** | **PASS** | Migración aplicada; 4 tablas nuevas con `rowsecurity = true`; `logibot` inactivo por defecto |
 | **Staging Edge Functions** | **PASS — 5/5 desplegadas** | `logibot-admin`, `create-order`, `shipping-worker`, `soydelivery-sync`, `order-execution-worker` |

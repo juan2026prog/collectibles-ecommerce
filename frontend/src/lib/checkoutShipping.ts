@@ -344,10 +344,10 @@ export function evaluateFlexAvailabilityForPackage(params: {
     return { available: false, provider: null, mode: hasByoc ? 'byoc' : 'platform', cost: 0, reason: 'No habilitado por el vendedor.' };
   }
 
-  // BYOC vendors always stay on SoyDelivery (never auto-migrated to Logibot)
+  // BYOC vendors always stay on SoyDelivery (never auto-migrated to Logibot, independent of platform activeProvider)
   if (hasByoc) {
     const enabledZones = parseEnabledSoyDeliveryZones(settings['shipping_soydelivery_zones']);
-    const globalSdOn = settings['shipping_soydelivery_enabled'] !== 'false' && settings['flex_enabled'] !== 'false' && !!globalProviders['soydelivery'];
+    const globalSdOn = settings['flex_enabled'] !== 'false';
     const cov = isSoyDeliveryAvailableForVendor(
       vendorData?.default_address,
       { department, city: cityOrBarrio },

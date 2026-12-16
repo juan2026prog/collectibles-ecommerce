@@ -532,6 +532,27 @@ export default function AdminOrders() {
     }
   }
 
+  async function handleRetryLogibotShipment(shipmentId: string) {
+    if (!selectedOrder || selectedOrder.payment_status !== 'approved') {
+      toast.error("No podés reintentar Logibot sin pago aprobado.");
+      return;
+    }
+    setIsSyncingSoyDelivery(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('logibot-admin', {
+        body: { action: 'retry_shipment', shipment_id: shipmentId },
+      });
+      if (error) throw error;
+      if (!data?.ok) throw new Error(data?.error || 'No se pudo encolar el reintento');
+      toast.success(`Reintento Logibot encolado (${data.externalId}).`);
+      await loadShipmentsForOrder(selectedOrder.id);
+    } catch (err: any) {
+      toast.error(err?.message || 'Error reintentando envío Logibot');
+    } finally {
+      setIsSyncingSoyDelivery(false);
+    }
+  }
+
   async function handleContingencySoyDeliverySync(targetSuborderId: string) {
     if (!selectedOrder || selectedOrder.payment_status !== 'approved') {
       toast.error("No podés contratar SoyDelivery sin pago aprobado.");
@@ -2630,16 +2651,28 @@ export default function AdminOrders() {
                       )
                     )}
 
-                    {isIncident && sdSuborder?.id && !isLogibot && (
-                      <button
-                        type="button"
-                        onClick={() => handleContingencySoyDeliverySync(sdSuborder.id)}
-                        disabled={isSyncingSoyDelivery || selectedOrder.payment_status !== 'approved'}
-                        className="w-full py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg flex items-center justify-center gap-1.5 text-xs disabled:opacity-50"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${isSyncingSoyDelivery ? 'animate-spin' : ''}`} />
-                        {isSyncingSoyDelivery ? 'Reintentando contratación Flex...' : 'Reintentar contratación Flex'}
-                      </button>
+                    {isIncident && sdSuborder?.id && (
+                      isLogibot && soyDeliveryShipment?.id ? (
+                        <button
+                          type="button"
+                          onClick={() => handleRetryLogibotShipment(soyDeliveryShipment.id)}
+                          disabled={isSyncingSoyDelivery || selectedOrder.payment_status !== 'approved'}
+                          className="w-full py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg flex items-center justify-center gap-1.5 text-xs disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${isSyncingSoyDelivery ? 'animate-spin' : ''}`} />
+                          {isSyncingSoyDelivery ? 'Encolando reintento Logibot...' : 'Reintentar envío Logibot (mismo externalId)'}
+                        </button>
+                      ) : !isLogibot ? (
+                        <button
+                          type="button"
+                          onClick={() => handleContingencySoyDeliverySync(sdSuborder.id)}
+                          disabled={isSyncingSoyDelivery || selectedOrder.payment_status !== 'approved'}
+                          className="w-full py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg flex items-center justify-center gap-1.5 text-xs disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${isSyncingSoyDelivery ? 'animate-spin' : ''}`} />
+                          {isSyncingSoyDelivery ? 'Reintentando contratación Flex...' : 'Reintentar contratación Flex'}
+                        </button>
+                      ) : null
                     )}
                   </div>
                 );

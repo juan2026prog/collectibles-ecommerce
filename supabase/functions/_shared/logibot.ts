@@ -592,6 +592,22 @@ export async function fetchLogibotLabelPdf(
       };
     }
 
+    // Validate %PDF magic header
+    const isPdfMagic =
+      buffer[0] === 0x25 && buffer[1] === 0x50 && buffer[2] === 0x44 && buffer[3] === 0x46;
+    if (!isPdfMagic) {
+      return {
+        ok: false,
+        classifiedError: {
+          category: "validation",
+          retryable: false,
+          code: "INVALID_PDF_CONTENT",
+          httpStatus: res.status,
+          message: "El archivo recibido no tiene cabecera PDF válida (%PDF).",
+        },
+      };
+    }
+
     return { ok: true, pdfBytes: buffer, contentType };
   } catch (err: any) {
     return {

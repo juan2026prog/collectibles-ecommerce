@@ -34,6 +34,7 @@ import {
   computeFlexScheduleFromSettings,
   parseFlexHolidaysSetting,
   parseFlexOperatingWeekdays,
+  resolveFlexGlobalStatusFromSettings,
 } from '../lib/flexSchedule';
 
 const PROVINCIAS_ARGENTINA = [
@@ -1265,9 +1266,22 @@ export default function Checkout() {
       let changed = false;
 
       const resolvedCity = form.department === 'Montevideo' ? (form.barrio || form.city) : form.city;
-      const enabledSdZones = parseEnabledSoyDeliveryZones(settings['shipping_soydelivery_zones']);
-      const sdPlatformEnabled = settings['shipping_soydelivery_enabled'] !== 'false' && !!globalProviders['soydelivery'];
-      const sdPlatformCov = sdPlatformEnabled && isLocationInSoyDeliveryZone(form.department, resolvedCity, enabledSdZones);
+      const flexGlobalStatus = resolveFlexGlobalStatusFromSettings(settings, globalProviders);
+      const sdPlatformCov = flexGlobalStatus.flexEnabled && (
+        flexGlobalStatus.activeProvider === 'logibot'
+          ? evaluateFlexAvailabilityForPackage({
+              storeKey: 'collectibles',
+              vendorData: vendorsData['collectibles'] || { default_address: { department: 'Montevideo', city: 'Cordón' } },
+              department: form.department,
+              cityOrBarrio: resolvedCity,
+              subtotal: 0,
+              freeShippingThreshold,
+              settings,
+              globalProviders,
+              logibotBarrios,
+            }).available
+          : isLocationInSoyDeliveryZone(form.department, resolvedCity, parseEnabledSoyDeliveryZones(settings['shipping_soydelivery_zones']))
+      );
 
       uniqueStoreKeys.forEach(storeKey => {
         if (storeKey === 'international') {
@@ -1978,16 +1992,18 @@ export default function Checkout() {
 
     const hasAnySD = hasSelectedSD && items.some(item => {
       const storeKey = getStoreKey(item);
-      const isPlatformGroup = storeKey === 'collectibles' || storeKey === 'platform';
       const v = vendorsData[storeKey];
-      const sdSellerActive = isPlatformGroup
-        ? (settings['shipping_soydelivery_enabled'] !== 'false')
-        : !!(v && (v as any).has_soydelivery_byoc);
-      return v && sdSellerActive && globalProviders['soydelivery'] && isSoyDeliveryAvailableForVendor(
-        v.default_address, 
-        { department, city },
-        { globalEnabled: settings['shipping_soydelivery_enabled'] !== 'false' }
-      ).available;
+      return Boolean(v && evaluateFlexAvailabilityForPackage({
+        storeKey,
+        vendorData: v,
+        department,
+        cityOrBarrio: city,
+        subtotal: 0,
+        freeShippingThreshold,
+        settings,
+        globalProviders,
+        logibotBarrios,
+      }).available);
     });
 
     if (hasAnySD) {
@@ -5196,15 +5212,17 @@ export default function Checkout() {
 
                     const v = vendorsData[storeKey];
                     const sel = subordersShipping[storeKey] || { method: receptionMode === 'delivery' ? ('' as any) : 'pickup', selectedAgency: null };
-                    const enabledSdZonesSummary = parseEnabledSoyDeliveryZones(settings['shipping_soydelivery_zones']);
-                    const sdSellerActiveSummary = (storeKey === 'collectibles' || storeKey === 'platform')
-                      ? (settings['shipping_soydelivery_enabled'] !== 'false')
-                      : Boolean(v?.shipping_settings?.soydelivery?.active || (v as any)?.has_soydelivery_byoc);
-                    const hasSD = v && sdSellerActiveSummary && globalProviders['soydelivery'] && isSoyDeliveryAvailableForVendor(
-                      v.default_address,
-                      { department: form.department, city: resolvedCityForShipping },
-                      { globalEnabled: settings['shipping_soydelivery_enabled'] !== 'false', enabledZones: enabledSdZonesSummary }
-                    ).available;
+                    const hasSD = Boolean(v && evaluateFlexAvailabilityForPackage({
+                      storeKey,
+                      vendorData: v,
+                      department: form.department,
+                      cityOrBarrio: resolvedCityForShipping,
+                      subtotal: 0,
+                      freeShippingThreshold,
+                      settings,
+                      globalProviders,
+                      logibotBarrios,
+                    }).available);
 
                     let providerLabel = 'DAC';
                     if (sel.method === 'soydelivery' || (sel.method === 'delivery' && hasSD)) {

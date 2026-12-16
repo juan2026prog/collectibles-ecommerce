@@ -410,6 +410,10 @@ serve(async (req) => {
       const { error: setErr } = await supabase.from("site_settings").upsert(settingsPairs, { onConflict: "key" });
       if (setErr) throw setErr;
 
+      // Keep public_site_config in sync for non-secret Flex keys (never writes credentials)
+      const publicKeys = settingsPairs.filter((p) => !p.key.includes("key") && !p.key.includes("secret"));
+      await supabase.from("public_site_config").upsert(publicKeys, { onConflict: "key" });
+
       // Keep shipping_providers in sync (exclusive active operator for Collectibles-managed Flex, while never deleting creds)
       const sdActive = nextFlexEnabled && nextActiveProvider === "soydelivery";
       const lbActive = nextFlexEnabled && nextActiveProvider === "logibot";
@@ -440,6 +444,56 @@ serve(async (req) => {
       });
 
       return jsonResponse({ ok: true, flex_enabled: nextFlexEnabled, flex_active_provider: nextActiveProvider }, 200, corsHeaders);
+    }
+
+    if (action === "retry_shipment") {
+      const shipmentId = String(body?.shipment_id || "").trim();
+      if (!shipmentId) return jsonResponse({ ok: false, error: "shipment_id requerido." }, 400, corsHeaders);
+
+      const { data: ship, error: shipErr } = await supabase
+        .from("shipments")
+        .select("id, suborder_id, provider_key, tracking_code, external_id, shipping_status")
+        .eq("id", shipmentId)
+        .maybeSingle();
+
+      if (shipErr || !ship) return jsonResponse({ ok: false, error: "Envío no encontrado." }, 404, corsHeaders);
+      if (String(ship.provider_key || "").toLowerCase() !== "logibot") {
+        return jsonResponse({ ok: false, error: "El envío no pertenece a Logibot; no se permite reasignar operador." }, 409, corsHeaders);
+      }
+      if (ship.tracking_code) {
+        return jsonResponse({ ok: true, already_exists: true, trackingId: ship.tracking_code }, 200, corsHeaders);
+      }
+
+      const stableExternalId = String(ship.external_id || `collectibles-suborder-${ship.suborder_id}`).trim();
+      await supabase
+        .from("shipments")
+        .update({
+          external_id: stableExternalId,
+          shipping_status: "queued",
+          error_message: null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", ship.id);
+
+      await supabase
+        .from("shipping_queue")
+        .update({
+          status: "queued",
+          attempts: 0,
+          last_error: null,
+          next_retry_at: new Date().toISOString(),
+        })
+        .eq("shipment_id", ship.id);
+
+      await supabase.from("shipment_events").insert({
+        shipment_id: ship.id,
+        event_type: "retry_queued",
+        description: `Reintento manual Logibot encolado con externalId estable (${stableExternalId}).`,
+        provider_status: "queued",
+        created_by: adminUserId || "admin",
+      });
+
+      return jsonResponse({ ok: true, externalId: stableExternalId, queued: true }, 200, corsHeaders);
     }
 
     return jsonResponse({ ok: false, error: `Acción desconocida: ${action}` }, 400, corsHeaders);

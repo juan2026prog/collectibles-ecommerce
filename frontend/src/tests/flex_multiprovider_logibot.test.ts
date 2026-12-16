@@ -186,11 +186,15 @@ describe('Flex Multiprovider & Logibot Contractual Suite', () => {
     expect(matchBarrioFromCache('Barrio Inexistente', 'Montevideo', cache).matched).toBe(false);
   });
 
-  it('validates PDF label download, rejects invalid Content-Type and path traversal IDs', async () => {
+  it('validates PDF label download, rejects invalid Content-Type, invalid PDF magic bytes, and path traversal IDs', async () => {
     expect(validateLogibotShipmentId('../etc/passwd')).toBeNull();
     expect(validateLogibotShipmentId('lb-uuid-001')).toBe('lb-uuid-001');
 
     const pdfBytes = new Uint8Array(256).fill(65);
+    pdfBytes[0] = 0x25; // %
+    pdfBytes[1] = 0x50; // P
+    pdfBytes[2] = 0x44; // D
+    pdfBytes[3] = 0x46; // F
     const okPdfFetch = vi.fn().mockResolvedValue(
       new Response(pdfBytes, {
         status: 200,
@@ -200,6 +204,18 @@ describe('Flex Multiprovider & Logibot Contractual Suite', () => {
     const pdfRes = await fetchLogibotLabelPdf(null, mockCreds, 'lb-uuid-001', okPdfFetch as any);
     expect(pdfRes.ok).toBe(true);
     expect(pdfRes.pdfBytes?.byteLength).toBe(256);
+
+    // Corrupted PDF (Content-Type: application/pdf without %PDF header)
+    const fakePdfBytes = new Uint8Array(256).fill(65);
+    const fakePdfFetch = vi.fn().mockResolvedValue(
+      new Response(fakePdfBytes, {
+        status: 200,
+        headers: { 'Content-Type': 'application/pdf' },
+      })
+    );
+    const fakePdfRes = await fetchLogibotLabelPdf(null, mockCreds, 'lb-uuid-001', fakePdfFetch as any);
+    expect(fakePdfRes.ok).toBe(false);
+    expect(fakePdfRes.classifiedError?.code).toBe('INVALID_PDF_CONTENT');
 
     const htmlFetch = vi.fn().mockResolvedValue(
       new Response('<html>error</html>', {
