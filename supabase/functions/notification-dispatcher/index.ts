@@ -1293,7 +1293,7 @@ serve(async (req: Request) => {
 
           const custPrefs = await checkUserPreferences(customerId, 'customer', 'purchases', true);
           if (custPrefs.push) {
-            await dispatchPushProvider(
+            const pushResult = await dispatchPushProvider(
               [customerId],
               null,
               custTpl.push.title,
@@ -1304,6 +1304,7 @@ serve(async (req: Request) => {
               'order_paid',
               { order_id: order.id, outbox_id: evOutboxId }
             );
+            if (pushResult.transientError) anyTransientFailure = true;
           }
         }
 
@@ -1362,7 +1363,8 @@ serve(async (req: Request) => {
           if (channelPrefs.push !== false) {
             const pushKey = `vendor_order_paid:${order.id}:${vendorId}:push`;
             const vendorUserIds = group.vendor_user_id ? [group.vendor_user_id] : [vendorId];
-            await dispatchPushProvider(vendorUserIds, vendorId, tpl.push.title, tpl.push.body, tpl.deepLink, pushKey, 'vendor', 'order_paid', { order_id: order.id, outbox_id: evOutboxId });
+            const pushResult = await dispatchPushProvider(vendorUserIds, vendorId, tpl.push.title, tpl.push.body, tpl.deepLink, pushKey, 'vendor', 'order_paid', { order_id: order.id, outbox_id: evOutboxId });
+            if (pushResult.transientError) anyTransientFailure = true;
           }
 
           if (channelPrefs.email !== false) {
@@ -1471,7 +1473,8 @@ serve(async (req: Request) => {
 
           if (channelPrefs.push !== false) {
             const adminPushKey = `admin_own_order_paid:${order.id}:push`;
-            await dispatchPushProvider([], null, adminTpl.push.title, adminTpl.push.body, adminTpl.deepLink, adminPushKey, 'admin', 'order_paid', { order_id: order.id, outbox_id: evOutboxId });
+            const pushResult = await dispatchPushProvider([], null, adminTpl.push.title, adminTpl.push.body, adminTpl.deepLink, adminPushKey, 'admin', 'order_paid', { order_id: order.id, outbox_id: evOutboxId });
+            if (pushResult.transientError) anyTransientFailure = true;
           }
 
           if (channelPrefs.email !== false) {
