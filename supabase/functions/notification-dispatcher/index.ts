@@ -723,7 +723,25 @@ serve(async (req: Request) => {
         if (vendorId) {
           query = query.eq('vendor_id', vendorId);
         } else if (scope === 'admin') {
-          query = query.is('vendor_id', null);
+          // Administrative sales must never target customer devices.
+          const { data: admins, error: adminError } = await supabaseAdmin
+            .from('profiles').select('id').eq('is_admin', true);
+          if (adminError) {
+            await logNotification({ scope, event_type: evType, channel: 'push', provider: 'onesignal',
+              recipient: 'Admin device lookup', status: 'retrying', idempotency_key: idempotencyKey,
+              order_id: extraMeta?.order_id || null, outbox_id: extraMeta?.outbox_id || null,
+              error_message: 'Unable to resolve administrator identities' });
+            return { success: false, transientError: true };
+          }
+          const adminIds = (admins || []).map((profile: any) => profile.id).filter(Boolean);
+          if (adminIds.length === 0) {
+            await logNotification({ scope, event_type: evType, channel: 'push', provider: 'onesignal',
+              recipient: 'No authorized administrators', status: 'provider_unavailable', idempotency_key: idempotencyKey,
+              order_id: extraMeta?.order_id || null, outbox_id: extraMeta?.outbox_id || null,
+              error_message: 'No administrator profiles found' });
+            return { success: false, transientError: false };
+          }
+          query = query.is('vendor_id', null).eq('provider', 'onesignal').in('user_id', adminIds);
         }
 
         const { data: devices } = await query;
