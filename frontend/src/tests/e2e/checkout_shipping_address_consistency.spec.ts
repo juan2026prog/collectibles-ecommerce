@@ -199,7 +199,7 @@ test.describe('Checkout Shipping & Address Consistency (ENV-001..ENV-013)', () =
 
     // Switch to Recibir mi pedido; without address, dynamic shipping shows guidance and hides incomplete delivery options
     await page.getByTestId('checkout-reception-mode-selector').getByText('Recibir mi pedido').click();
-    await expect(page.getByText('Completá tu dirección para consultar las opciones de envío disponibles.')).toBeVisible();
+    await expect(page.getByText('Ingresá tu dirección para calcular el envío').first()).toBeVisible();
     await page.locator('input[placeholder*="18 de Julio"], input[placeholder*="Av."], input[placeholder*="Calle"]').first().fill('Av. Giannattasio 1234');
     await page.locator('#shipping-department select').selectOption('Canelones');
     await expect(page.locator('#shipping-city select option[value="Ciudad de la Costa"]')).toBeAttached();

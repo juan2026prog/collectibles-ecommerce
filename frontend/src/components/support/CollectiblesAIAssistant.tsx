@@ -6,7 +6,7 @@ import { AssistantService, type ChatMessage } from '../../services/support/assis
 import { useAuth } from '../../contexts/AuthContext';
 import { useCurrency } from '../../contexts/CurrencyContext';
 import { useLocale } from '../../contexts/LocaleContext';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 
 const INITIAL_PROMPT_SUGGESTIONS = [
   'Figuras NECA de Alien',
@@ -46,6 +46,7 @@ export const CollectiblesAIAssistant: React.FC = () => {
   const { user } = useAuth();
   const { formatCurrencyPrice } = useCurrency();
   const { country } = useLocale();
+  const location = useLocation();
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const sessionId = getOrCreateSupportSessionId();
@@ -158,7 +159,7 @@ export const CollectiblesAIAssistant: React.FC = () => {
     handleSend('Quiero hablar con una persona del equipo');
   };
 
-  if (!chatbotVisible) {
+  if (!chatbotVisible || location.pathname.startsWith('/checkout')) {
     return null;
   }
 

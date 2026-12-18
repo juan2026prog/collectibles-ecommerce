@@ -363,7 +363,7 @@ test.describe('Checkout UX Certification Suite', () => {
     await expect(page.getByText('2. Dirección de entrega')).toBeVisible();
     await expect(packagesBlock.getByText('Retiro en local')).toHaveCount(0);
     await expect(
-      packagesBlock.getByText('Completá tu dirección para consultar las opciones de envío disponibles.').first()
+      packagesBlock.getByText('Ingresá tu dirección para calcular el envío').first()
     ).toBeVisible();
 
     // 3. Complete Montevideo address -> Flex and DAC a domicilio appear, Retiro en local stays hidden

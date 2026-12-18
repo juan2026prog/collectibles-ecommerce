@@ -27,7 +27,7 @@ import { classifyHost } from '../lib/marketEngine/domainMarketResolver';
 import { classifyCheckoutHandoff, readCheckoutHandoff, saveCheckoutHandoff, clearCheckoutHandoff, withCheckoutTimeout, type CheckoutHandoff, type CheckoutReturnDecision } from '../lib/checkout-navigation';
 import { clearRecoveredCheckout, checkoutFingerprint } from '../lib/checkout-recovery';
 import { normalizeUruguayAddress, isUruguayHomeAddressComplete } from '../lib/addressNormalization';
-import { buildShippingQuoteSignature, evaluateFlexAvailabilityForPackage, filterShippingOptionsByReceptionMode, isAddressCompleteForDelivery, isValidShippingCost, sanitizeDacCheckoutError, resolveDefaultPackageMethod, resolveCollectiblesPickupPoint, type ReceptionMode, type SuborderShippingSelection } from '../lib/checkoutShipping';
+import { buildShippingQuoteSignature, evaluateFlexAvailabilityForPackage, filterShippingOptionsByReceptionMode, getPackageShippingStatusMessage, isAddressCompleteForDelivery, isValidShippingCost, resolvePackageShippingStatus, sanitizeDacCheckoutError, resolveDefaultPackageMethod, resolveCollectiblesPickupPoint, type ReceptionMode, type SuborderShippingSelection } from '../lib/checkoutShipping';
 import { fetchPublicShippingProviders, type ShippingProvidersLoadStatus } from '../lib/shippingProviders';
 import {
   computeFlexSchedule,
@@ -1588,7 +1588,10 @@ export default function Checkout() {
   const isMontevideo = form.department === 'Montevideo';
 
   useEffect(() => {
+    const reqId = ++quoteRequestIdRef.current;
+
     if (form.country === 'Argentina') {
+      setDacShippingLoading(false);
       if (mbeShippingDetails.isQuoteRequired) {
         setDacShippingCost(null);
         setDacCalculationStatus('error');
@@ -1612,6 +1615,7 @@ export default function Checkout() {
 
     const requiresCustomerDepartment = hasAnyHomeDelivery || hasAnyDacAgency;
     if (!hasAnyDelivery || (requiresCustomerDepartment && !form.department)) {
+      setDacShippingLoading(false);
       setDacShippingCost(receptionMode === 'delivery' || hasAnyDelivery ? null : 0);
       setDacShippingError(null);
       setDetectedKOficina(null);
@@ -1631,6 +1635,7 @@ export default function Checkout() {
     });
 
     if (missingAgency) {
+      setDacShippingLoading(false);
       setDacShippingCost(null);
       setDacShippingError(null);
       setDetectedKOficina(null);
@@ -1642,6 +1647,7 @@ export default function Checkout() {
     if (hasAnyHomeDelivery) {
       if (isMontevideo) {
         if (form.barrio === '') {
+          setDacShippingLoading(false);
           setDacShippingCost(null);
           setDacShippingError(null);
           setDetectedKOficina(null);
@@ -1651,6 +1657,7 @@ export default function Checkout() {
         }
       } else {
         if (!form.city) {
+          setDacShippingLoading(false);
           setDacShippingCost(null);
           setDacShippingError(null);
           setDetectedKOficina(null);
@@ -1662,7 +1669,6 @@ export default function Checkout() {
     }
 
     let active = true;
-    const reqId = ++quoteRequestIdRef.current;
     const controller = new AbortController();
 
     // Immediately invalidate stale quotes when address or shipping selection changes
@@ -1910,19 +1916,20 @@ export default function Checkout() {
 
 
 
-  const isLocationSelected = 
-    !hasAnyDelivery || 
-    (hasAnyDelivery && (
-      (!hasAnyDac && form.phone && (!isMontevideo || form.barrio !== '')) ||
-      (hasAnyDac && form.phone && form.ci && validateUruguayanCI(form.ci) && 
-        uniqueStoreKeys.every(key => {
-          const sel = subordersShipping[key];
-          if (!sel) return true;
-          if (sel.method === 'dac_agency' && !sel.selectedAgency) return false;
-          return true;
-        })
-      )
-    ));
+  const isLocationSelected =
+    receptionMode === 'pickup'
+      ? !hasAnyDelivery
+      : hasAnyDelivery && (
+          (!hasAnyDac && form.phone && (!isMontevideo || form.barrio !== '')) ||
+          (hasAnyDac && form.phone && form.ci && validateUruguayanCI(form.ci) &&
+            uniqueStoreKeys.every(key => {
+              const sel = subordersShipping[key];
+              if (!sel) return true;
+              if (sel.method === 'dac_agency' && !sel.selectedAgency) return false;
+              return true;
+            })
+          )
+        );
   
   let shipping = Object.values(vendorShippingCosts).reduce((sum, cost) => sum + cost, 0);
   // Unknown delivery quotations are NOT free delivery; do not show a final total
@@ -4094,17 +4101,35 @@ export default function Checkout() {
                         
                         const isCostLoading = dacShippingLoading && (selection.method === 'dac_home' || selection.method === 'dac_agency' || selection.method === 'collectibles_pickup');
                         const packageCost = vendorShippingCosts[storeKey];
+                        const hasQuotedCost = Object.prototype.hasOwnProperty.call(vendorShippingCosts, storeKey);
                         const hasCostError = !!dacShippingError && packageCost === undefined && (selection.method === 'dac_home' || selection.method === 'dac_agency' || selection.method === 'collectibles_pickup');
-                        const addressComplete = isAddressCompleteForDelivery(form);
+                        const availableOptionsCount = options.filter(o => o.available).length;
+                        const hasAssignedMethod = !!selection.method && options.some(o => o.id === selection.method && o.available);
+                        const pkgStatus = resolvePackageShippingStatus({
+                          storeKey,
+                          country: form.country,
+                          receptionMode,
+                          form,
+                          selection,
+                          availableOptionsCount,
+                          hasAssignedMethod,
+                          hasQuotedCost,
+                          dacCalculationStatus,
+                          globalProvidersStatus,
+                          vendorsLoaded: storeKey === 'international' || Boolean(vData),
+                          mbeQuoteRequired: mbeShippingDetails.isQuoteRequired,
+                        });
                         const hasShownDelivery = options.some(o => o.show && o.id !== 'pickup');
                         const hasAnyShown = options.some(o => o.show);
                         const emptyDeliveryNotice = globalProvidersStatus === 'loading'
                           ? 'Consultando disponibilidad de operadores logísticos...'
                           : globalProvidersStatus === 'error'
                           ? (globalProvidersError || 'No pudimos verificar los operadores logísticos disponibles. Por favor reintentá en unos instantes.')
-                          : !addressComplete && !hasShownDelivery
-                          ? 'Completá tu dirección para consultar las opciones de envío disponibles.'
-                          : addressComplete && !hasAnyShown
+                          : pkgStatus === 'ADDRESS_REQUIRED' && !hasShownDelivery
+                          ? 'Ingresá tu dirección para calcular el envío'
+                          : pkgStatus === 'ADDRESS_INCOMPLETE' && !hasShownDelivery
+                          ? 'Completá tu dirección para calcular el envío'
+                          : pkgStatus === 'UNAVAILABLE' && !hasAnyShown
                           ? 'Por el momento no encontramos opciones de envío disponibles para esta dirección.'
                           : null;
 
@@ -4338,7 +4363,7 @@ export default function Checkout() {
                       </span>
                     </div>
 
-                    {savedAddresses.length > 0 && hasAnyHomeDelivery && form.country !== 'Argentina' && selectedAddress >= 0 && !isEditingAddress && isUruguayHomeAddressComplete(form) && (
+                    {savedAddresses.length > 0 && (hasAnyHomeDelivery || (receptionMode === 'delivery' && !hasAnyDacAgency)) && form.country !== 'Argentina' && selectedAddress >= 0 && !isEditingAddress && isUruguayHomeAddressComplete(form) && (
                       <div className="p-4 rounded-xl border border-primary-500/40 bg-primary-500/5 space-y-3" data-testid="compact-saved-address-card">
                         <div className="flex items-start justify-between gap-3">
                           <div className="space-y-1 min-w-0">
@@ -4397,7 +4422,7 @@ export default function Checkout() {
                       </div>
                     )}
 
-                    {savedAddresses.length > 0 && hasAnyHomeDelivery && form.country !== 'Argentina' && (showAddressSelector || selectedAddress === -2) && (
+                    {savedAddresses.length > 0 && (hasAnyHomeDelivery || (receptionMode === 'delivery' && !hasAnyDacAgency)) && form.country !== 'Argentina' && (showAddressSelector || selectedAddress === -2) && (
                       <div className="space-y-2 mb-4">
                         <label className="form-label text-xs">Elegir dirección guardada</label>
                         <div className="grid gap-2">
@@ -5254,7 +5279,21 @@ export default function Checkout() {
                     const availableOptions = options.filter(o => o.available);
                     const unavailableOptions = options.filter(o => !o.available && o.show);
 
-                    const assignedMethod = options.find(o => o.id === sel.method);
+                    const assignedMethod = options.find(o => o.id === sel.method && o.available);
+                    const pkgStatus = resolvePackageShippingStatus({
+                      storeKey,
+                      country: form.country,
+                      receptionMode,
+                      form,
+                      selection: subordersShipping[storeKey] || null,
+                      availableOptionsCount: availableOptions.length,
+                      hasAssignedMethod: Boolean(assignedMethod),
+                      hasQuotedCost,
+                      dacCalculationStatus,
+                      globalProvidersStatus,
+                      vendorsLoaded: storeKey === 'international' || Boolean(v),
+                      mbeQuoteRequired: mbeShippingDetails.isQuoteRequired,
+                    });
 
                     return (
                       <div key={storeKey} className="p-3 rounded-xl bg-white/[0.02] border border-white/5 space-y-3">
@@ -5271,14 +5310,19 @@ export default function Checkout() {
                               </div>
                             )}
                           </div>
-                          {isLocationSelected && form.department && (
+                          {pkgStatus === 'AVAILABLE' && assignedMethod && (
                             <span className="text-[10px] font-bold text-slate-400">
-                              {sel.method === 'pickup' 
+                              {sel.method === 'pickup'
                                 ? 'Retiro en local: GRATIS'
-                                : !sel.method || groupShippingCost === null
+                                : groupShippingCost === null
                                 ? `Envío (${providerLabel}): Por calcular`
                                 : `Envío (${providerLabel}): ${groupShippingCost === 0 ? 'GRATIS' : formatCheckoutTotal(groupShippingCost)}`
                               }
+                            </span>
+                          )}
+                          {pkgStatus === 'QUOTING' && assignedMethod && (
+                            <span className="text-[10px] font-bold text-blue-300">
+                              Calculando envío...
                             </span>
                           )}
                         </div>
@@ -5408,49 +5452,82 @@ export default function Checkout() {
                         })()}
 
                         {/* Shipping Info for Package */}
-                        {isLocationSelected && (
-                          <div className="mt-3 pt-3 border-t border-white/5 space-y-2 text-xs">
-                            {assignedMethod ? (
-                              <div className="bg-white/5 p-2 rounded-lg border border-white/5">
-                                <div className="font-bold text-white flex items-center gap-1.5">
-                                  <Check className="w-3.5 h-3.5 text-emerald-400" />
-                                  {assignedMethod.name}
-                                </div>
-                                {assignedMethod.id === 'pickup' && (
-                                  <p className="text-slate-400 mt-1">
-                                    Dirección: {v?.shipping_settings?.pickup?.address || v?.default_address?.address || 'No configurada'}
-                                    {v?.shipping_settings?.pickup?.hours && ` (${v.shipping_settings.pickup.hours})`}
-                                  </p>
-                                )}
-                                {assignedMethod.id === 'manual' && assignedMethod.reason && (
-                                  <p className="text-slate-400 mt-1">{assignedMethod.reason}</p>
-                                )}
+                        <div className="mt-3 pt-3 border-t border-white/5 space-y-2 text-xs">
+                          {pkgStatus === 'AVAILABLE' && assignedMethod ? (
+                            <div className="bg-white/5 p-2 rounded-lg border border-white/5">
+                              <div className="font-bold text-white flex items-center gap-1.5">
+                                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                {assignedMethod.name}
                               </div>
-                            ) : (
-                              <div className="bg-red-500/10 p-2 rounded-lg border border-red-500/20 text-red-400 font-semibold flex items-center gap-1.5">
-                                <XCircle className="w-3.5 h-3.5 text-red-500" />
-                                No hay método de envío disponible
+                              {assignedMethod.id === 'pickup' && (
+                                <p className="text-slate-400 mt-1">
+                                  Dirección: {v?.shipping_settings?.pickup?.address || v?.default_address?.address || 'No configurada'}
+                                  {v?.shipping_settings?.pickup?.hours && ` (${v.shipping_settings.pickup.hours})`}
+                                </p>
+                              )}
+                              {assignedMethod.id === 'manual' && assignedMethod.reason && (
+                                <p className="text-slate-400 mt-1">{assignedMethod.reason}</p>
+                              )}
+                            </div>
+                          ) : pkgStatus === 'ADDRESS_REQUIRED' ? (
+                            <div className="bg-white/[0.03] p-2 rounded-lg border border-white/10 text-slate-300 font-medium flex items-center gap-1.5">
+                              <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              <span>{getPackageShippingStatusMessage('ADDRESS_REQUIRED')}</span>
+                            </div>
+                          ) : pkgStatus === 'ADDRESS_INCOMPLETE' ? (
+                            <div className="bg-amber-500/10 p-2 rounded-lg border border-amber-500/20 text-amber-200 font-medium flex items-center gap-1.5">
+                              <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                              <span>
+                                {getPackageShippingStatusMessage('ADDRESS_INCOMPLETE', {
+                                  needsAgency: sel.method === 'dac_agency' && !sel.selectedAgency,
+                                })}
+                              </span>
+                            </div>
+                          ) : pkgStatus === 'QUOTING' ? (
+                            <div className="bg-blue-500/10 p-2 rounded-lg border border-blue-500/20 text-blue-300 font-medium flex items-center gap-2">
+                              <div className="w-3.5 h-3.5 border-2 border-blue-400 border-t-transparent rounded-full animate-spin shrink-0" />
+                              <span>{getPackageShippingStatusMessage('QUOTING')}</span>
+                            </div>
+                          ) : pkgStatus === 'ERROR' ? (
+                            <div className="bg-orange-500/10 p-2.5 rounded-lg border border-orange-500/30 text-orange-200 flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <AlertCircle className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+                                <span className="font-medium truncate">
+                                  {getPackageShippingStatusMessage('ERROR', { errorMessage: dacShippingError })}
+                                </span>
                               </div>
-                            )}
+                              <button
+                                type="button"
+                                onClick={() => setRecalculateTrigger(prev => prev + 1)}
+                                className="px-2 py-1 rounded bg-orange-500/20 hover:bg-orange-500/30 border border-orange-400/40 text-orange-200 font-bold text-[11px] flex items-center gap-1 shrink-0 transition-colors"
+                              >
+                                <RefreshCcw className="w-3 h-3" /> Reintentar
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="bg-red-500/10 p-2 rounded-lg border border-red-500/20 text-red-400 font-semibold flex items-center gap-1.5">
+                              <XCircle className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                              <span>{getPackageShippingStatusMessage('UNAVAILABLE')}</span>
+                            </div>
+                          )}
 
-                            {/* Collapsible Unavailable Methods */}
-                            {unavailableOptions.length > 0 && (
-                              <details className="group mt-2">
-                                <summary className="text-[10px] text-slate-500 hover:text-slate-400 cursor-pointer select-none font-bold uppercase tracking-wider flex items-center gap-1">
-                                  <span>Otros métodos no disponibles ({unavailableOptions.length})</span>
-                                </summary>
-                                <ul className="mt-1.5 space-y-1 pl-2 border-l border-white/5">
-                                  {unavailableOptions.map(opt => (
-                                    <li key={opt.id} className="text-[10px] text-slate-500 flex items-start gap-1">
-                                      <span className="font-semibold text-slate-400">{opt.name}:</span>
-                                      <span>{opt.reason}</span>
-                                    </li>
-                                  ))}
-                                </ul>
-                              </details>
-                            )}
-                          </div>
-                        )}
+                          {/* Collapsible Unavailable Methods */}
+                          {(pkgStatus === 'AVAILABLE' || pkgStatus === 'UNAVAILABLE') && unavailableOptions.length > 0 && (
+                            <details className="group mt-2">
+                              <summary className="text-[10px] text-slate-500 hover:text-slate-400 cursor-pointer select-none font-bold uppercase tracking-wider flex items-center gap-1">
+                                <span>Otros métodos no disponibles ({unavailableOptions.length})</span>
+                              </summary>
+                              <ul className="mt-1.5 space-y-1 pl-2 border-l border-white/5">
+                                {unavailableOptions.map(opt => (
+                                  <li key={opt.id} className="text-[10px] text-slate-500 flex items-start gap-1">
+                                    <span className="font-semibold text-slate-400">{opt.name}:</span>
+                                    <span>{opt.reason}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </details>
+                          )}
+                        </div>
                       </div>
                     );
                   })}

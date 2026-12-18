@@ -125,7 +125,9 @@ export function isAddressCompleteForDelivery(form: {
   const dept = (form.department || '').trim();
   const street = (form.street || '').trim();
   if (!dept || !street) return false;
-  const loc = dept === 'Montevideo' ? (form.barrio || form.city || '').trim() : (form.city || '').trim();
+  const loc = dept === 'Montevideo'
+    ? (form.barrio || (form.city && form.city.trim().toLowerCase() !== 'montevideo' ? form.city : '') || '').trim()
+    : (form.city || '').trim();
   return loc.length > 0;
 }
 
@@ -414,5 +416,162 @@ export function evaluateFlexAvailabilityForPackage(params: {
       })
     : 0;
   return { available: cov.available, provider: cov.available ? 'soydelivery' : null, mode: 'platform', cost, reason: cov.reason };
+}
+
+export type PackageShippingStatus =
+  | 'ADDRESS_REQUIRED'
+  | 'ADDRESS_INCOMPLETE'
+  | 'QUOTING'
+  | 'AVAILABLE'
+  | 'UNAVAILABLE'
+  | 'ERROR';
+
+export interface ResolvePackageShippingStatusParams {
+  storeKey: string;
+  country: string;
+  receptionMode: ReceptionMode;
+  form: {
+    country?: string | null;
+    department?: string | null;
+    city?: string | null;
+    barrio?: string | null;
+    street?: string | null;
+  };
+  selection?: SuborderShippingSelection | null;
+  availableOptionsCount: number;
+  hasAssignedMethod: boolean;
+  hasQuotedCost: boolean;
+  dacCalculationStatus: 'idle' | 'missing_data' | 'loading' | 'success' | 'error';
+  globalProvidersStatus: 'loading' | 'ready' | 'error';
+  vendorsLoaded: boolean;
+  mbeQuoteRequired?: boolean;
+}
+
+/**
+ * Returns true when the buyer has entered at least one delivery address field
+ * beyond the default empty/Montevideo state.
+ */
+export function hasAnyDeliveryAddressInput(form: {
+  department?: string | null;
+  city?: string | null;
+  barrio?: string | null;
+  street?: string | null;
+}): boolean {
+  const dept = (form.department || '').trim();
+  const street = (form.street || '').trim();
+  const barrio = (form.barrio || '').trim();
+  const city = (form.city || '').trim();
+  if (!dept) return false;
+  const isMvd = dept === 'Montevideo';
+  const hasLocalityInput = isMvd
+    ? barrio.length > 0
+    : city.length > 0 && city !== 'Montevideo';
+  return street.length > 0 || hasLocalityInput;
+}
+
+/**
+ * Resolves the explicit shipping state for a vendor package so the UI never
+ * conflates a missing/incomplete address or pending quote with UNAVAILABLE.
+ */
+export function resolvePackageShippingStatus(
+  params: ResolvePackageShippingStatusParams
+): PackageShippingStatus {
+  const {
+    storeKey,
+    country,
+    receptionMode,
+    form,
+    selection,
+    availableOptionsCount,
+    hasAssignedMethod,
+    hasQuotedCost,
+    dacCalculationStatus,
+    globalProvidersStatus,
+    vendorsLoaded,
+    mbeQuoteRequired = false,
+  } = params;
+
+  if (storeKey === 'international') {
+    return 'AVAILABLE';
+  }
+
+  if (country === 'Argentina') {
+    return mbeQuoteRequired ? 'UNAVAILABLE' : 'AVAILABLE';
+  }
+
+  if (globalProvidersStatus === 'loading' || !vendorsLoaded) {
+    return 'QUOTING';
+  }
+
+  if (globalProvidersStatus === 'error') {
+    return 'ERROR';
+  }
+
+  if (receptionMode === 'pickup') {
+    return hasAssignedMethod && availableOptionsCount > 0 ? 'AVAILABLE' : 'UNAVAILABLE';
+  }
+
+  const method = selection?.method;
+
+  if (method === 'collectibles_pickup') {
+    if (dacCalculationStatus === 'loading') return 'QUOTING';
+    if (dacCalculationStatus === 'error' && !hasQuotedCost) return 'ERROR';
+    if (hasQuotedCost) return 'AVAILABLE';
+    return 'QUOTING';
+  }
+
+  if (method === 'dac_agency') {
+    if (!(form.department || '').trim()) return 'ADDRESS_REQUIRED';
+    if (!selection?.selectedAgency) return 'ADDRESS_INCOMPLETE';
+    if (dacCalculationStatus === 'loading') return 'QUOTING';
+    if (dacCalculationStatus === 'error' && !hasQuotedCost) return 'ERROR';
+    if (hasQuotedCost) return 'AVAILABLE';
+    return 'QUOTING';
+  }
+
+  if (!hasAnyDeliveryAddressInput(form)) {
+    return 'ADDRESS_REQUIRED';
+  }
+
+  if (!isAddressCompleteForDelivery(form)) {
+    return 'ADDRESS_INCOMPLETE';
+  }
+
+  if (availableOptionsCount === 0 || !hasAssignedMethod) {
+    return 'UNAVAILABLE';
+  }
+
+  const requiresAsyncQuote = method === 'dac_home';
+  if (requiresAsyncQuote) {
+    if (dacCalculationStatus === 'loading') return 'QUOTING';
+    if (dacCalculationStatus === 'error' && !hasQuotedCost) return 'ERROR';
+    if (hasQuotedCost) return 'AVAILABLE';
+    return 'QUOTING';
+  }
+
+  return 'AVAILABLE';
+}
+
+export function getPackageShippingStatusMessage(
+  status: PackageShippingStatus,
+  options?: { needsAgency?: boolean; errorMessage?: string | null }
+): string {
+  switch (status) {
+    case 'ADDRESS_REQUIRED':
+      return 'Ingresá tu dirección para calcular el envío';
+    case 'ADDRESS_INCOMPLETE':
+      return options?.needsAgency
+        ? 'Seleccioná una agencia DAC para calcular el envío'
+        : 'Completá tu dirección para calcular el envío';
+    case 'QUOTING':
+      return 'Calculando envío...';
+    case 'UNAVAILABLE':
+      return 'No hay método de envío disponible';
+    case 'ERROR':
+      return options?.errorMessage || 'No pudimos cotizar el envío en este momento.';
+    case 'AVAILABLE':
+    default:
+      return '';
+  }
 }
 
