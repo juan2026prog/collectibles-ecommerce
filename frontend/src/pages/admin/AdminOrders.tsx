@@ -117,6 +117,7 @@ function getEffectivePaymentInfo(order: any, attempts: any[] = [], events: any[]
 
 export default function AdminOrders() {
   const [orders, setOrders] = useState<any[]>([]);
+  const [interventionMap, setInterventionMap] = useState<Record<string, string[]>>({});
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState('all');
   const [channelFilter, setChannelFilter] = useState('all');
@@ -1030,6 +1031,29 @@ export default function AdminOrders() {
     const loadedOrders = data || [];
     setOrders(loadedOrders);
 
+    // Flag paid orders that have failed shipments or exhausted notifications for immediate admin intervention
+    try {
+      const [{ data: failedShips }, { data: exhaustedOutbox }] = await Promise.all([
+        supabase.from('shipments').select('order_id, shipping_status').in('shipping_status', ['failed', 'manual_reconciliation_required']),
+        supabase.from('notification_outbox').select('payload, status').in('status', ['exhausted', 'failed'])
+      ]);
+      const nextMap: Record<string, string[]> = {};
+      (failedShips || []).forEach((sh: any) => {
+        if (!sh?.order_id) return;
+        nextMap[sh.order_id] = nextMap[sh.order_id] || [];
+        if (!nextMap[sh.order_id].includes('Envío fallido')) nextMap[sh.order_id].push('Envío fallido');
+      });
+      (exhaustedOutbox || []).forEach((ob: any) => {
+        const oid = ob?.payload?.order_id;
+        if (!oid) return;
+        nextMap[oid] = nextMap[oid] || [];
+        if (!nextMap[oid].includes('Notificación fallida')) nextMap[oid].push('Notificación fallida');
+      });
+      setInterventionMap(nextMap);
+    } catch {
+      // Non-blocking diagnostic enrichment
+    }
+
     if (targetOrderId && loadedOrders.length > 0) {
       const match = loadedOrders.find((o: any) => o.id === targetOrderId || o.id.startsWith(targetOrderId));
       if (match) {
@@ -1333,6 +1357,14 @@ export default function AdminOrders() {
                           <span className="text-[10px] text-gray-400 capitalize">
                             {o.payment_provider || o.payment_method || 'Sin pasarela'}
                           </span>
+                          {pStat === 'approved' && interventionMap[o.id]?.length > 0 && (
+                            <span
+                              className="inline-flex items-center gap-1 w-fit px-2 py-0.5 text-[9px] font-black uppercase tracking-wider rounded-md bg-rose-100 text-rose-800 border border-rose-300 mt-0.5"
+                              title={interventionMap[o.id].join(' · ')}
+                            >
+                              Pago confirmado, pero requiere intervención ({interventionMap[o.id].join(' + ')})
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td className="px-6 py-4">

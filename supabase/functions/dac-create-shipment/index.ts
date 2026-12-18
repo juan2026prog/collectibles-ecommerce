@@ -255,16 +255,17 @@ serve(async (req) => {
       dacCreds.remitente = "Collectibles";
     }
 
-    // Prevent buyer from paying shipping twice on delivery (Section 4):
-    // When buyer already paid shipping (or vendor absorbs it), never use K_Tipo_Guia=4 (Flete destino).
+    // Respect configured k_tipo_guia from DAC provider settings (e.g. 4 when b_contrato=false in DAC)
+    // instead of forcing K_Tipo_Guia=1 (Flete Pagado), which DAC rejects for non-contract accounts.
     const buyerAlreadyPaidOrFree = true;
     const effectivePaidBy = (isSuborder && suborderData?.shipping_paid_by)
       ? suborderData.shipping_paid_by
       : (resolvedVendorId ? 'vendor' : 'collectibles');
     if (dacCreds && buyerAlreadyPaidOrFree) {
+      const configuredType = Number(dacCreds.settings?.k_tipo_guia_prepaid ?? dacCreds.settings?.k_tipo_guia ?? 4);
       dacCreds.settings = {
         ...(dacCreds.settings || {}),
-        k_tipo_guia: 1, // FASE 5: Strictly 1 = Flete Pagado (never Cta.Cte. 2, Flete Destino 4, or Contrareembolso 6)
+        k_tipo_guia: Number.isFinite(configuredType) && configuredType > 0 ? configuredType : 4,
       };
       dacCreds.buyerAlreadyPaidShipping = true;
       dacCreds.effectivePaidBy = effectivePaidBy;

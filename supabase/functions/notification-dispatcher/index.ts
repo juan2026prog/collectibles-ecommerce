@@ -693,7 +693,6 @@ serve(async (req: Request) => {
         ...(oneSignalIdempotencyUuid ? { idempotency_key: oneSignalIdempotencyUuid } : {}),
         headings: { es: title, en: title },
         contents: { es: message, en: message },
-        url: safeTargetUrl,
         web_url: safeTargetUrl,
         priority: pushPriority,
         ttl: 86400,

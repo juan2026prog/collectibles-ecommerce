@@ -1387,7 +1387,9 @@ Intentos Cola: ${qItem?.attempts || 0}
                             <div className="text-[10px] text-gray-400 font-bold">{new Date(s.created_at).toLocaleDateString()}</div>
                           </td>
                           <td className="py-4 px-5">
-                            <div className="font-black text-gray-900">COL-{s.suborder?.suborder_number}</div>
+                            <div className="font-black text-gray-900">
+                              {s.suborder?.suborder_number?.startsWith('COL-') ? s.suborder.suborder_number : `COL-${s.suborder?.suborder_number}`}
+                            </div>
                             <div className="text-[10px] text-slate-400 font-mono">Ref: {s.internal_reference}</div>
                             {s.shipping_charged_to_customer !== undefined && s.shipping_charged_to_customer !== null && (
                               <div className="text-[9px] font-bold text-slate-500 mt-1 flex gap-1 items-center bg-slate-100/50 px-1.5 py-0.5 rounded w-fit border border-gray-150">

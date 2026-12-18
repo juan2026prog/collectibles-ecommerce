@@ -14,17 +14,24 @@ export async function sendAlert(
   payload: AlertPayload
 ) {
   const { alertType, severity, message, details = {}, sellerId = null } = payload;
-  const fifteenMinutesAgo = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+  // Cooldown: 24 hours for persistent operational alerts (oauth_expired, dead_letter) to prevent
+  // burning transactional email quota; 15 minutes for transient alerts.
+  const cooldownMs = (alertType === 'oauth_expired' || alertType === 'dead_letter')
+    ? 24 * 60 * 60 * 1000
+    : 15 * 60 * 1000;
+  const cooldownCutoff = new Date(Date.now() - cooldownMs).toISOString();
 
   try {
-    // 1. Check for duplicate/similar active alert in the last 15 minutes for grouping
+    // 1. Check for duplicate/similar unresolved alert within cooldown window for grouping
     let query = supabaseClient
       .from('ml_alerts')
       .select('id, grouped_count')
       .eq('alert_type', alertType)
       .eq('message', message)
       .is('resolved_at', null)
-      .gt('last_triggered_at', fifteenMinutesAgo);
+      .gt('last_triggered_at', cooldownCutoff)
+      .order('created_at', { ascending: false })
+      .limit(1);
 
     if (sellerId) {
       query = query.eq('seller_id', sellerId);

@@ -87,12 +87,15 @@ export class DACAdapter implements ShippingAdapter {
       const deliveryCodes = resolveDacDeliveryCodes(creds.settings || {});
       const entregaDomicilio = deliveryCodes.domicilio;
       const entregaAgencia = deliveryCodes.agencia;
-      const kTipoGuia = 1; // FASE 5: Strictly Flete Pagado (never Cta. Cte. 2, Flete Destino 4, or Contrareembolso 6)
+      let kTipoGuia = 4;
       let kTipoEnvio = 1;
       
       if (creds.settings) {
         if (creds.settings.k_oficina_origen !== undefined && creds.settings.k_oficina_origen !== null) {
           kOficinaOrigen = String(creds.settings.k_oficina_origen);
+        }
+        if (creds.settings.k_tipo_guia !== undefined && creds.settings.k_tipo_guia !== null) {
+          kTipoGuia = Number(creds.settings.k_tipo_guia);
         }
         if (creds.settings.k_tipo_envio !== undefined) kTipoEnvio = Number(creds.settings.k_tipo_envio);
       }

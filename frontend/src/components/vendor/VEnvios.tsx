@@ -19,6 +19,7 @@ interface Shipment {
   internal_reference: string;
   shipping_status: string;
   shipping_label_url: string | null;
+  error_message?: string | null;
   package_number: number;
   total_packages: number;
   created_at: string;
@@ -35,6 +36,63 @@ interface Shipment {
       quantity: number;
     }[];
   };
+}
+
+function formatSuborderRef(suborderNumber?: string | null, fallbackRef?: string | null): string {
+  const raw = (suborderNumber || fallbackRef || '').trim();
+  if (!raw) return 'Sin referencia';
+  if (raw.startsWith('COL-') || raw.startsWith('ORDER-')) return raw;
+  return `COL-${raw}`;
+}
+
+function getSpanishShippingStatus(status: string, hasLabel?: boolean): string {
+  switch ((status || '').toLowerCase()) {
+    case 'pending':
+      return 'Pendiente';
+    case 'draft':
+    case 'pending_real_tracking':
+      return 'Preparando';
+    case 'created':
+      return hasLabel ? 'Guía generada' : 'Pendiente de generación de guía';
+    case 'documented':
+      return 'Guía generada';
+    case 'pending_tracking':
+      return 'Pendiente de seguimiento';
+    case 'queued':
+    case 'processing':
+    case 'retry_scheduled':
+      return 'En cola';
+    case 'in_transit':
+    case 'picked_up':
+    case 'out_for_delivery':
+      return 'En tránsito';
+    case 'delivered':
+      return 'Entregado';
+    case 'cancelled':
+      return 'Cancelado';
+    case 'failed':
+    case 'manual_reconciliation_required':
+      return 'Error de procesamiento';
+    case 'waiting_pickup':
+      return 'Listo para retiro';
+    default:
+      return status ? status.replace(/_/g, ' ') : 'Pendiente';
+  }
+}
+
+function sanitizeVendorErrorMessage(raw?: string | null): string {
+  if (!raw) return 'Error al generar la guía con el transportista. Requiere revisión administrativa.';
+  const lower = raw.toLowerCase();
+  if (lower.includes('flete pagado') || lower.includes('tipo de guia')) {
+    return 'Configuración de tipo de guía rechazada por DAC. Requiere revisión administrativa para reintentar la guía.';
+  }
+  if (lower.includes('localidad') || lower.includes('departamento') || lower.includes('direccion') || lower.includes('dirección')) {
+    return 'El transportista observó la dirección o localidad de destino. Verificá los datos o solicitá revisión administrativa.';
+  }
+  if (lower.includes('http') || lower.includes('bearer') || lower.includes('token') || lower.includes('password') || lower.includes('key')) {
+    return 'Error de comunicación con el transportista. Requiere revisión administrativa.';
+  }
+  return raw;
 }
 
 export default function VEnvios({ activeStoreId }: { activeStoreId?: string }) {
@@ -119,7 +177,8 @@ export default function VEnvios({ activeStoreId }: { activeStoreId?: string }) {
         setEventsMap(map);
       }
 
-      // 3. Compute KPIs
+      // 3. Compute KPIs (excluding cancelled from active totals and excluding failed/cancelled from SLA)
+      let activeTotal = 0;
       let preparando = 0;
       let enCola = 0;
       let enTransito = 0;
@@ -131,19 +190,24 @@ export default function VEnvios({ activeStoreId }: { activeStoreId?: string }) {
       const courierCounts: Record<string, number> = {};
 
       list.forEach(s => {
-        const status = s.shipping_status;
-        if (status === 'draft' || status === 'pending_real_tracking') preparando++;
-        else if (status === 'queued' || status === 'processing') enCola++;
+        const status = (s.shipping_status || '').toLowerCase();
+        if (status === 'cancelled') return;
+        activeTotal++;
+
+        if (status === 'pending' || status === 'draft' || status === 'pending_real_tracking') preparando++;
+        else if (status === 'queued' || status === 'processing' || status === 'retry_scheduled') enCola++;
         else if (status === 'in_transit' || status === 'picked_up' || status === 'out_for_delivery') enTransito++;
         else if (status === 'delivered') entregados++;
-        else if (status === 'failed') conError++;
+        else if (status === 'failed' || status === 'manual_reconciliation_required') conError++;
 
         if (status === 'created' && !s.shipping_label_url) pendingLabel++;
 
-        const courier = s.provider_key || 'unknown';
-        courierCounts[courier] = (courierCounts[courier] || 0) + 1;
+        const courier = (s.provider_key || s.suborder?.shipping_provider || '').trim();
+        if (courier) {
+          courierCounts[courier] = (courierCounts[courier] || 0) + 1;
+        }
 
-        if (s.guide_created_at) {
+        if (s.guide_created_at && status !== 'failed') {
           const diff = new Date(s.guide_created_at).getTime() - new Date(s.created_at).getTime();
           dispatchTimesSum += Math.max(0, diff);
           dispatchTimesCount++;
@@ -165,7 +229,7 @@ export default function VEnvios({ activeStoreId }: { activeStoreId?: string }) {
         : 0;
 
       setKpis({
-        total: list.length,
+        total: activeTotal,
         preparando,
         enCola,
         enTransito,
@@ -339,8 +403,121 @@ export default function VEnvios({ activeStoreId }: { activeStoreId?: string }) {
         </div>
       </div>
 
-      {/* Shipments Table */}
-      <div className="bg-white border border-gray-200 rounded-xl shadow-sm overflow-hidden">
+      {/* Mobile Responsive Cards */}
+      <div className="md:hidden space-y-3">
+        {filteredShipments.length === 0 ? (
+          <div className="bg-white border border-gray-200 rounded-xl p-8 text-center text-gray-500 font-medium text-sm">
+            No se encontraron envíos para los criterios seleccionados.
+          </div>
+        ) : (
+          filteredShipments.map((s) => {
+            const latestEv = eventsMap[s.id];
+            const isPickup = s.provider_key === 'pickup';
+            const isFailed = s.shipping_status === 'failed' || s.shipping_status === 'manual_reconciliation_required';
+            const courierLabel = (s.provider_key || s.suborder?.shipping_provider || 'N/A').toUpperCase();
+            const hasValidTracking = s.tracking_code && !(s.tracking_code.startsWith('COL-') || s.tracking_code.startsWith('SHIP-') || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s.tracking_code));
+
+            return (
+              <div key={s.id} className="bg-white border border-gray-200 rounded-xl p-4 shadow-sm space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-black text-gray-900 text-sm break-all">{formatSuborderRef(s.suborder?.suborder_number, s.internal_reference)}</div>
+                    <div className="text-[11px] text-gray-400 font-mono">Bulto {s.package_number} / {s.total_packages}</div>
+                  </div>
+                  <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded border shrink-0 ${
+                    s.shipping_status === 'delivered' ? 'bg-green-50 border-green-200 text-green-700' :
+                    ['in_transit', 'picked_up', 'out_for_delivery'].includes(s.shipping_status) ? 'bg-indigo-50 border-indigo-200 text-indigo-700' :
+                    ['queued', 'processing', 'retry_scheduled'].includes(s.shipping_status) ? 'bg-blue-50 border-blue-200 text-blue-700' :
+                    s.shipping_status === 'cancelled' ? 'bg-gray-100 border-gray-200 text-gray-500' :
+                    isFailed ? 'bg-red-50 border-red-200 text-red-700' :
+                    'bg-amber-50 border-amber-200 text-amber-700'
+                  }`}>
+                    {getSpanishShippingStatus(s.shipping_status, Boolean(s.shipping_label_url))}
+                  </span>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="text-[10px] font-bold uppercase text-gray-400">Productos</div>
+                  {s.suborder?.order_items && s.suborder.order_items.length > 0 ? (
+                    <ul className="space-y-1 text-xs text-gray-800 font-semibold">
+                      {s.suborder.order_items.map((item, idx) => (
+                        <li key={idx} className="leading-snug">
+                          • {item.quantity}x {item.products?.title || 'Producto'}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <div className="text-xs text-gray-500">Sin ítems</div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-xs pt-1 border-t border-gray-100">
+                  <div>
+                    <span className="text-[10px] font-bold uppercase text-gray-400 block">Courier</span>
+                    <span className="font-bold text-slate-700">{courierLabel}</span>
+                    {s.suborder?.shipping_method && (
+                      <span className="text-[10px] text-gray-500 block">{s.suborder.shipping_method}</span>
+                    )}
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold uppercase text-gray-400 block">Tracking</span>
+                    <span className="font-mono font-bold text-gray-800">
+                      {hasValidTracking ? s.tracking_code : 'Sin tracking'}
+                    </span>
+                  </div>
+                </div>
+
+                {isFailed && (
+                  <div className="bg-red-50 border border-red-200 rounded-lg p-2.5 text-xs text-red-800 space-y-1">
+                    <div className="font-bold flex items-center gap-1.5">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>Requiere intervención administrativa</span>
+                    </div>
+                    <p className="text-[11px] leading-relaxed">{sanitizeVendorErrorMessage(s.error_message || latestEv?.description)}</p>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-1 border-t border-gray-100">
+                  <button
+                    onClick={() => viewTimeline(s)}
+                    className="px-2.5 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg inline-flex items-center gap-1"
+                  >
+                    <Eye className="w-3.5 h-3.5" /> Detalle
+                  </button>
+                  {isPickup && s.shipping_status === 'ready_to_ship' && (
+                    <button
+                      onClick={() => markAsReady(s.id)}
+                      className="text-xs bg-green-600 hover:bg-green-700 text-white font-bold px-2.5 py-1.5 rounded-lg"
+                    >
+                      Listo
+                    </button>
+                  )}
+                  {s.shipping_label_url ? (
+                    <a
+                      href={s.shipping_label_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="px-2.5 py-1.5 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg inline-flex items-center gap-1"
+                    >
+                      <Download className="w-3.5 h-3.5" /> Etiqueta
+                    </a>
+                  ) : !isFailed && (
+                    <button
+                      onClick={() => setSelectedLabelSuborderId(s.suborder_id)}
+                      className="px-2.5 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg inline-flex items-center gap-1"
+                    >
+                      <Printer className="w-3.5 h-3.5" /> Etiqueta
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Shipments Desktop Table */}
+      <div className="hidden md:block bg-white border border-gray-200 rounded-xl shadow-sm overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-sm">
             <thead>
@@ -351,7 +528,7 @@ export default function VEnvios({ activeStoreId }: { activeStoreId?: string }) {
                 <th className="py-4 px-5">Bulto</th>
                 <th className="py-4 px-5">Estado</th>
                 <th className="py-4 px-5">Tracking</th>
-                <th className="py-4 px-5">Último Evento</th>
+                <th className="py-4 px-5">Último Evento / Detalle</th>
                 <th className="py-4 px-5 text-right">Acciones</th>
               </tr>
             </thead>
@@ -366,12 +543,13 @@ export default function VEnvios({ activeStoreId }: { activeStoreId?: string }) {
                 filteredShipments.map((s) => {
                   const latestEv = eventsMap[s.id];
                   const isPickup = s.provider_key === 'pickup';
-                  const isManual = s.provider_key === 'manual';
+                  const isFailed = s.shipping_status === 'failed' || s.shipping_status === 'manual_reconciliation_required';
+                  const courierLabel = (s.provider_key || s.suborder?.shipping_provider || 'N/A').toUpperCase();
 
                   return (
                     <tr key={s.id} className="hover:bg-slate-50/50 transition-colors">
                       <td className="py-4 px-5">
-                        <div className="font-black text-gray-900">COL-{s.suborder?.suborder_number}</div>
+                        <div className="font-black text-gray-900">{formatSuborderRef(s.suborder?.suborder_number, s.internal_reference)}</div>
                         <div className="text-[10px] text-gray-400 font-bold font-mono">Ref: {s.internal_reference}</div>
                         {(s.suborder?.shipping_method === 'collectibles_pickup' || s.suborder?.pickup_type === 'collectibles') && (
                           <span className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[9px] font-bold">
@@ -379,28 +557,40 @@ export default function VEnvios({ activeStoreId }: { activeStoreId?: string }) {
                           </span>
                         )}
                       </td>
-                      <td className="py-4 px-5 max-w-[200px]">
-                        <div className="truncate text-gray-700 font-bold">
-                          {s.suborder?.order_items.map(item => `${item.quantity}x ${item.products?.title || 'Producto'}`).join(', ') || 'Sin ítems'}
-                        </div>
+                      <td className="py-4 px-5 max-w-[260px]">
+                        {s.suborder?.order_items && s.suborder.order_items.length > 0 ? (
+                          <ul className="space-y-0.5 text-xs text-gray-700 font-bold">
+                            {s.suborder.order_items.map((item, idx) => (
+                              <li key={idx} className="leading-snug">
+                                {item.quantity}x {item.products?.title || 'Producto'}
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <span className="text-xs text-gray-400">Sin ítems</span>
+                        )}
                       </td>
                       <td className="py-4 px-5">
-                        <span className="font-bold text-xs uppercase text-slate-650 bg-slate-100 px-2 py-0.5 rounded border">
-                          {s.provider_key}
+                        <span className="font-bold text-xs uppercase text-slate-700 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
+                          {courierLabel}
                         </span>
+                        {s.suborder?.shipping_method && (
+                          <div className="text-[10px] text-gray-400 mt-1">{s.suborder.shipping_method}</div>
+                        )}
                       </td>
                       <td className="py-4 px-5 font-mono text-xs font-bold text-gray-700">
                         {s.package_number} / {s.total_packages}
                       </td>
                       <td className="py-4 px-5">
-                        <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded border ${
+                        <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded border inline-block ${
                           s.shipping_status === 'delivered' ? 'bg-green-50 border-green-200 text-green-700' :
                           ['in_transit', 'picked_up', 'out_for_delivery'].includes(s.shipping_status) ? 'bg-indigo-50 border-indigo-200 text-indigo-700' :
-                          ['queued', 'processing'].includes(s.shipping_status) ? 'bg-blue-50 border-blue-200 text-blue-700' :
-                          s.shipping_status === 'failed' ? 'bg-red-50 border-red-200 text-red-700' :
+                          ['queued', 'processing', 'retry_scheduled'].includes(s.shipping_status) ? 'bg-blue-50 border-blue-200 text-blue-700' :
+                          s.shipping_status === 'cancelled' ? 'bg-gray-100 border-gray-200 text-gray-500' :
+                          isFailed ? 'bg-red-50 border-red-200 text-red-700' :
                           'bg-amber-50 border-amber-200 text-amber-700'
                         }`}>
-                          {s.shipping_status.replace('_', ' ')}
+                          {getSpanishShippingStatus(s.shipping_status, Boolean(s.shipping_label_url))}
                         </span>
                       </td>
                       <td className="py-4 px-5 font-mono text-xs font-bold text-gray-800">
@@ -411,10 +601,16 @@ export default function VEnvios({ activeStoreId }: { activeStoreId?: string }) {
                            </span>
                          ) : '-'}
                       </td>
-                      <td className="py-4 px-5 max-w-[180px]">
-                        <div className="truncate text-xs text-gray-500 font-medium">
-                          {latestEv ? latestEv.description : 'Guía registrada'}
-                        </div>
+                      <td className="py-4 px-5 max-w-[260px]">
+                        {isFailed ? (
+                          <div className="text-xs text-red-700 font-medium leading-snug">
+                            {sanitizeVendorErrorMessage(s.error_message || latestEv?.description)}
+                          </div>
+                        ) : (
+                          <div className="text-xs text-gray-600 font-medium leading-snug">
+                            {latestEv ? latestEv.description : 'Guía registrada'}
+                          </div>
+                        )}
                         {latestEv && (
                           <span className="text-[9px] text-gray-400 block font-mono mt-0.5">
                             {new Date(latestEv.created_at).toLocaleDateString()}
@@ -425,7 +621,7 @@ export default function VEnvios({ activeStoreId }: { activeStoreId?: string }) {
                         <button
                           onClick={() => viewTimeline(s)}
                           className="p-1.5 text-gray-400 hover:text-slate-700 rounded transition-colors inline-flex items-center"
-                          title="Ver Timeline"
+                          title="Ver Detalle y Timeline"
                         >
                           <Clock className="w-4 h-4" />
                         </button>
@@ -449,7 +645,7 @@ export default function VEnvios({ activeStoreId }: { activeStoreId?: string }) {
                           >
                             <Download className="w-4 h-4" />
                           </a>
-                        ) : (
+                        ) : !isFailed && (
                           <button
                             onClick={() => setSelectedLabelSuborderId(s.suborder_id)}
                             className="p-1.5 text-slate-500 hover:text-slate-800 rounded transition-colors inline-flex items-center"

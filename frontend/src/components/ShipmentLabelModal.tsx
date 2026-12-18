@@ -256,7 +256,7 @@ export default function ShipmentLabelModal({ suborderId, onClose, initialTab = '
 
         const provider = (subData.shipping_provider || subData.shipping_method || 'manual').toLowerCase();
         const tracking = subData.tracking_number || null;
-        const internalRef = `COL-${subData.suborder_number}`;
+        const internalRef = subData.suborder_number?.startsWith('COL-') ? subData.suborder_number : `COL-${subData.suborder_number}`;
 
         let labelType = 'courier';
         if (provider === 'soydelivery' || provider === 'flex' || subData.shipping_method === 'express') {
