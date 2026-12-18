@@ -703,6 +703,7 @@ export default function AdminNotifications() {
                     <th className="px-5 py-3">Evento</th>
                     <th className="px-5 py-3">Clave Idempotencia</th>
                     <th className="px-5 py-3">Estado</th>
+                    <th className="px-5 py-3">Origen / Latencia</th>
                     <th className="px-5 py-3">Intentos</th>
                     <th className="px-5 py-3">Último Error</th>
                     <th className="px-5 py-3 text-right">Reprocesar</th>
@@ -726,6 +727,14 @@ export default function AdminNotifications() {
                         >
                           {ob.status}
                         </span>
+                      </td>
+                      <td className="px-5 py-3.5 font-mono text-[11px] text-gray-600 whitespace-nowrap">
+                        <div>{ob.dispatch_source || '-'}</div>
+                        {ob.processed_at && ob.created_at && (
+                          <div className="text-[10px] text-gray-400">
+                            {Math.max(0, new Date(ob.processed_at).getTime() - new Date(ob.created_at).getTime())} ms
+                          </div>
+                        )}
                       </td>
                       <td className="px-5 py-3.5 font-mono">
                         {ob.attempts} / {ob.max_attempts}

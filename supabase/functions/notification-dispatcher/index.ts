@@ -390,6 +390,15 @@ serve(async (req: Request) => {
     // ════════════════════════════════════════════════════════════════════════
     // 3. HELPERS: IDEMPOTENCY, LOGGING, IN-APP FEED & CHANNEL PROVIDERS
     // ════════════════════════════════════════════════════════════════════════
+    const toDeterministicUuid = async (input: string): Promise<string> => {
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+      const b = new Uint8Array(digest.slice(0, 16));
+      b[6] = (b[6] & 0x0f) | 0x40;
+      b[8] = (b[8] & 0x3f) | 0x80;
+      const hex = Array.from(b).map((v) => v.toString(16).padStart(2, '0')).join('');
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+    };
+
     const isAlreadyDispatched = async (idempotencyKey: string): Promise<boolean> => {
       if (!idempotencyKey) return false;
       const { data } = await supabaseAdmin
@@ -399,6 +408,69 @@ serve(async (req: Request) => {
         .in('status', ['sent', 'delivered', 'processing', 'queued'])
         .maybeSingle();
       return !!data;
+    };
+
+    // Atomically claims a notification_logs slot before calling an external provider
+    // to prevent duplicate provider requests under concurrent workers.
+    const claimProviderDeliverySlot = async (params: {
+      scope: RoleScope;
+      vendor_id?: string | null;
+      affiliate_id?: string | null;
+      user_id?: string | null;
+      order_id?: string | null;
+      suborder_id?: string | null;
+      outbox_id?: string | null;
+      event_type: string;
+      channel: 'push' | 'email';
+      provider: string;
+      recipient: string;
+      idempotency_key: string;
+    }): Promise<boolean> => {
+      if (!params.idempotency_key) return true;
+      if (await isAlreadyDispatched(params.idempotency_key)) return false;
+
+      const maskedRecipient = params.channel === 'email'
+        ? maskEmail(params.recipient)
+        : params.recipient;
+
+      // 1. Try to reclaim an existing retryable/failed log row atomically
+      const { data: reclaimed } = await supabaseAdmin
+        .from('notification_logs')
+        .update({
+          status: 'processing',
+          outbox_id: params.outbox_id || null,
+          error_message: null,
+        })
+        .eq('idempotency_key', params.idempotency_key)
+        .in('status', ['failed', 'retrying', 'exhausted', 'provider_unavailable'])
+        .select('id');
+
+      if (Array.isArray(reclaimed) && reclaimed.length > 0) {
+        return true;
+      }
+
+      // 2. Otherwise insert a fresh 'processing' claim; unique constraint blocks races
+      const { error: insertErr } = await supabaseAdmin
+        .from('notification_logs')
+        .insert({
+          scope: params.scope,
+          vendor_id: params.vendor_id || null,
+          affiliate_id: params.affiliate_id || null,
+          user_id: params.user_id || null,
+          order_id: params.order_id || null,
+          suborder_id: params.suborder_id || null,
+          outbox_id: params.outbox_id || null,
+          event_type: params.event_type,
+          recipient_number_masked: maskedRecipient || 'N/A',
+          channel: params.channel,
+          provider: params.provider,
+          status: 'processing',
+          idempotency_key: params.idempotency_key,
+          attempts: 1,
+          metadata: {},
+        });
+
+      return !insertErr;
     };
 
     const logNotification = async (params: {
@@ -566,10 +638,6 @@ serve(async (req: Request) => {
       evType: string,
       extraMeta?: { order_id?: string | null; suborder_id?: string | null; affiliate_id?: string | null; outbox_id?: string | null; subscriptionIdsOverride?: string[] }
     ): Promise<{ success: boolean; transientError?: boolean; error?: string }> => {
-      if (await isAlreadyDispatched(idempotencyKey)) {
-        return { success: true };
-      }
-
       if (!ONESIGNAL_APP_ID || !ONESIGNAL_REST_API_KEY) {
         await logNotification({
           scope,
@@ -619,8 +687,10 @@ serve(async (req: Request) => {
       const pushPriority = isCommercialEvent ? 5 : 10;
       const sentAtMs = Date.now();
 
+      const oneSignalIdempotencyUuid = idempotencyKey ? await toDeterministicUuid(idempotencyKey) : undefined;
       const payload: any = {
         app_id: ONESIGNAL_APP_ID,
+        ...(oneSignalIdempotencyUuid ? { idempotency_key: oneSignalIdempotencyUuid } : {}),
         headings: { es: title, en: title },
         contents: { es: message, en: message },
         url: safeTargetUrl,
@@ -751,6 +821,24 @@ serve(async (req: Request) => {
         }
 
         payload.include_subscription_ids = subscriptionIds;
+      }
+
+      const claimedPushSlot = await claimProviderDeliverySlot({
+        scope,
+        vendor_id: vendorId,
+        user_id: validUserIds[0] || null,
+        affiliate_id: extraMeta?.affiliate_id || null,
+        order_id: extraMeta?.order_id || null,
+        suborder_id: extraMeta?.suborder_id || null,
+        outbox_id: extraMeta?.outbox_id || null,
+        event_type: evType,
+        channel: 'push',
+        provider: 'onesignal',
+        recipient: validUserIds[0] || (vendorId || scope),
+        idempotency_key: idempotencyKey,
+      });
+      if (!claimedPushSlot) {
+        return { success: true };
       }
 
       try {
@@ -888,10 +976,6 @@ serve(async (req: Request) => {
         });
         return { success: false, status: 422, transientError: false, error: blockedMsg };
       }
-      if (await isAlreadyDispatched(idempotencyKey)) {
-        return { success: true, status: 200 };
-      }
-
       if (!RESEND_API_KEY || RESEND_API_KEY === 'mock-resend-key' || !senderConfig.allowed || !RESEND_FROM) {
         const errReason = (!RESEND_API_KEY || RESEND_API_KEY === 'mock-resend-key')
           ? 'Falta RESEND_API_KEY en Supabase Secrets'
@@ -916,12 +1000,31 @@ serve(async (req: Request) => {
         return { success: false, status: 503, transientError: true, error: errReason };
       }
 
+      const claimedEmailSlot = await claimProviderDeliverySlot({
+        scope,
+        vendor_id: vendorId,
+        user_id: extraMeta?.user_id || null,
+        affiliate_id: extraMeta?.affiliate_id || null,
+        order_id: extraMeta?.order_id || null,
+        suborder_id: extraMeta?.suborder_id || null,
+        outbox_id: extraMeta?.outbox_id || null,
+        event_type: evType,
+        channel: 'email',
+        provider: 'resend',
+        recipient: email,
+        idempotency_key: idempotencyKey,
+      });
+      if (!claimedEmailSlot) {
+        return { success: true, status: 200 };
+      }
+
       try {
         const res = await fetch("https://api.resend.com/emails", {
           method: "POST",
           headers: {
             "Authorization": `Bearer ${RESEND_API_KEY}`,
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey.slice(0, 250) } : {}),
           },
           body: JSON.stringify({
             from: RESEND_FROM,
@@ -1293,7 +1396,7 @@ serve(async (req: Request) => {
 
           const custPrefs = await checkUserPreferences(customerId, 'customer', 'purchases', true);
           if (custPrefs.push) {
-            await dispatchPushProvider(
+            const pushRes = await dispatchPushProvider(
               [customerId],
               null,
               custTpl.push.title,
@@ -1304,6 +1407,7 @@ serve(async (req: Request) => {
               'order_paid',
               { order_id: order.id, outbox_id: evOutboxId }
             );
+            if (pushRes.transientError) anyTransientFailure = true;
           }
         }
 
@@ -1362,7 +1466,8 @@ serve(async (req: Request) => {
           if (channelPrefs.push !== false) {
             const pushKey = `vendor_order_paid:${order.id}:${vendorId}:push`;
             const vendorUserIds = group.vendor_user_id ? [group.vendor_user_id] : [vendorId];
-            await dispatchPushProvider(vendorUserIds, vendorId, tpl.push.title, tpl.push.body, tpl.deepLink, pushKey, 'vendor', 'order_paid', { order_id: order.id, outbox_id: evOutboxId });
+            const vPushRes = await dispatchPushProvider(vendorUserIds, vendorId, tpl.push.title, tpl.push.body, tpl.deepLink, pushKey, 'vendor', 'order_paid', { order_id: order.id, outbox_id: evOutboxId });
+            if (vPushRes.transientError) anyTransientFailure = true;
           }
 
           if (channelPrefs.email !== false) {
@@ -1471,7 +1576,8 @@ serve(async (req: Request) => {
 
           if (channelPrefs.push !== false) {
             const adminPushKey = `admin_own_order_paid:${order.id}:push`;
-            await dispatchPushProvider([], null, adminTpl.push.title, adminTpl.push.body, adminTpl.deepLink, adminPushKey, 'admin', 'order_paid', { order_id: order.id, outbox_id: evOutboxId });
+            const aPushRes = await dispatchPushProvider([], null, adminTpl.push.title, adminTpl.push.body, adminTpl.deepLink, adminPushKey, 'admin', 'order_paid', { order_id: order.id, outbox_id: evOutboxId });
+            if (aPushRes.transientError) anyTransientFailure = true;
           }
 
           if (channelPrefs.email !== false) {
@@ -3222,7 +3328,10 @@ serve(async (req: Request) => {
       );
     }
     if (event_type === 'process_outbox') {
-      const workerId = `dispatcher-outbox-${Math.random().toString(36).slice(2, 8)}`;
+      const triggerSource = typeof body.trigger_source === 'string' && body.trigger_source.trim()
+        ? body.trigger_source.trim().slice(0, 32)
+        : (isSystemCaller ? 'system' : 'manual_admin');
+      const workerId = `dispatcher-${triggerSource}-${Math.random().toString(36).slice(2, 8)}`;
       const batchSize = Math.min(50, Math.max(1, Number(body.batch_size || 20)));
       const { data: claimed, error: claimErr } = await supabaseAdmin.rpc('claim_notification_outbox_batch', {
         p_worker_id: workerId,
@@ -3240,6 +3349,7 @@ serve(async (req: Request) => {
       let exhausted = 0;
 
       for (const row of rows) {
+        const rowStartedAt = row.locked_at || new Date().toISOString();
         try {
           const itemPayload: NotificationPayload = {
             ...(row.payload || {}),
@@ -3254,6 +3364,8 @@ serve(async (req: Request) => {
               .from('notification_outbox')
               .update({
                 status: 'sent',
+                processing_started_at: rowStartedAt,
+                dispatch_source: triggerSource,
                 processed_at: new Date().toISOString(),
                 updated_at: new Date().toISOString(),
                 locked_by: null,
@@ -3272,6 +3384,8 @@ serve(async (req: Request) => {
               .from('notification_outbox')
               .update({
                 status: isExhausted ? 'exhausted' : 'retrying',
+                processing_started_at: rowStartedAt,
+                dispatch_source: triggerSource,
                 next_retry_at: nextRetryIso,
                 updated_at: new Date().toISOString(),
                 locked_by: null,
@@ -3291,6 +3405,8 @@ serve(async (req: Request) => {
             .from('notification_outbox')
             .update({
               status: isExhausted ? 'exhausted' : 'retrying',
+              processing_started_at: rowStartedAt,
+              dispatch_source: triggerSource,
               next_retry_at: new Date(Date.now() + backoffSec * 1000).toISOString(),
               updated_at: new Date().toISOString(),
               locked_by: null,
@@ -3306,6 +3422,7 @@ serve(async (req: Request) => {
 
       return new Response(JSON.stringify({
         success: true,
+        trigger_source: triggerSource,
         claimed: rows.length,
         processed,
         retried,
