@@ -3375,8 +3375,23 @@ serve(async (req: Request) => {
               .eq('id', row.id);
             processed++;
           } else {
-            const isExhausted = row.attempts >= row.max_attempts || res.transientFailure === false;
-            const backoffSec = Math.min(3600, Math.pow(2, row.attempts) * 30);
+            let errText = String(res.error || '').toLowerCase();
+            let isQuotaError = errText.includes('daily_quota_exceeded') || errText.includes('daily email sending quota') || errText.includes('429');
+            if (!isQuotaError) {
+              const { data: quotaLog } = await supabaseAdmin
+                .from('notification_logs')
+                .select('error_message')
+                .eq('outbox_id', row.id)
+                .ilike('error_message', '%daily%quota%')
+                .limit(1)
+                .maybeSingle();
+              if (quotaLog?.error_message) {
+                isQuotaError = true;
+                errText = String(quotaLog.error_message);
+              }
+            }
+            const isExhausted = !isQuotaError && (row.attempts >= row.max_attempts || res.transientFailure === false);
+            const backoffSec = isQuotaError ? 7200 : Math.min(3600, Math.pow(2, row.attempts) * 30);
             const nextRetryIso = new Date(Date.now() + backoffSec * 1000).toISOString();
 
             await supabaseAdmin
@@ -3389,8 +3404,8 @@ serve(async (req: Request) => {
                 updated_at: new Date().toISOString(),
                 locked_by: null,
                 locked_at: null,
-                last_error: res.error || 'Error en entrega de canal',
-                error_classification: res.transientFailure ? 'transient' : 'permanent'
+                last_error: isQuotaError ? 'Resend daily quota exceeded — scheduled auto-retry' : (res.error || 'Error en entrega de canal'),
+                error_classification: isQuotaError ? 'transient' : (res.transientFailure ? 'transient' : 'permanent')
               })
               .eq('id', row.id);
 

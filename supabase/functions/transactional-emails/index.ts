@@ -709,6 +709,33 @@ serve(async (req: Request) => {
     }
 
     if (payload.emailType === 'ml_alert_critical' && payload.subject && payload.htmlContent) {
+      // Permanent Quota Protection: Cap ML technical alert emails to max 2 per 24h and suppress
+      // completely if Resend returned 429/daily_quota_exceeded recently, reserving quota for sales.
+      const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      const since1h = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+      const [{ count: recentAlertCount }, { count: recentQuotaErrors }] = await Promise.all([
+        supabaseClient
+          .from('email_logs')
+          .select('id', { count: 'exact', head: true })
+          .eq('email_type', 'ml_alert_critical')
+          .eq('status', 'sent')
+          .gte('created_at', since24h),
+        supabaseClient
+          .from('email_logs')
+          .select('id', { count: 'exact', head: true })
+          .eq('status', 'failed')
+          .ilike('error_message', '%daily_quota_exceeded%')
+          .gte('created_at', since1h),
+      ]);
+
+      if ((recentQuotaErrors || 0) > 0 || (recentAlertCount || 0) >= 2) {
+        console.warn(`[Transactional Emails] Suppressing ml_alert_critical to protect transactional quota (24h sent=${recentAlertCount}, 1h quotaErrors=${recentQuotaErrors})`);
+        return new Response(
+          JSON.stringify({ success: false, suppressed: 'transactional_quota_protection' }),
+          { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+
       const adminRecipients = await getSafeAdminRecipients();
       let sentAny = false;
       for (const adminRecipient of adminRecipients) {
