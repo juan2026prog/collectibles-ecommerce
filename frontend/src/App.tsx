@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect } from 'react';
-import { BrowserRouter, Routes, Route, Navigate, useParams } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useParams, useLocation, useNavigate } from 'react-router-dom';
 import { syncRuntimeConfig } from './lib/providers/PublicCatalogProvider';
-import { AuthProvider } from './contexts/AuthContext';
+import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { CartProvider } from './contexts/CartContext';
 import { WishlistProvider } from './contexts/WishlistContext';
 import { FeatureToggleProvider } from './contexts/FeatureToggleContext';
@@ -22,6 +22,7 @@ import InternationalReview from './pages/international/InternationalReview';
 import InternationalOrderPreview from './pages/international/InternationalOrderPreview';
 
 import StorefrontLayout from './layouts/StorefrontLayout';
+import { consumeCheckoutAuthReturn } from './lib/checkout-auth';
 import Home from './pages/Home';
 
 const AdminLayout = lazy(() => import('./layouts/AdminLayout'));
@@ -155,6 +156,20 @@ function NavigateToThemeDetail() {
   return <Navigate to={`/themes/${slug || ''}`} replace />;
 }
 
+// Supabase's already-allowed OAuth return URL is the store root. Retain it,
+// then restore checkout after the SDK has actually established a user session.
+function CheckoutAuthReturn() {
+  const { user } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (user?.id && !user.is_anonymous && location.pathname === '/' && consumeCheckoutAuthReturn()) {
+      navigate('/checkout', { replace: true });
+    }
+  }, [user?.id, user?.is_anonymous, location.pathname, navigate]);
+  return null;
+}
+
 function App() {
   useEffect(() => {
     syncRuntimeConfig().catch((err) => {
@@ -169,6 +184,7 @@ function App() {
       <AnalyticsProvider>
         <ReferralTracker />
         <AuthProvider>
+          <CheckoutAuthReturn />
           <AdminModeProvider>
           <MetaPixelTracker />
           <WishlistProvider>
