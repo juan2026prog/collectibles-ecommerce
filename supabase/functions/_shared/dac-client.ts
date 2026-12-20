@@ -829,6 +829,7 @@ export async function wsGetPegoteJson(
           }
         }
         const clean = s.replace(/-/g, '+').replace(/_/g, '/').replace(/[^A-Za-z0-9+/=]/g, '');
+        if (!clean.startsWith('JVBERi0') || clean.length < 100) return '';
         return clean.length % 4 === 0 ? clean : clean.padEnd(Math.ceil(clean.length / 4) * 4, '=');
       }
       if (typeof val === 'object') {
@@ -857,10 +858,10 @@ export async function wsGetPegoteJson(
   let resolvedOffice = rawOfficeStr;
   if (rawGuideStr.includes('-')) {
     const [prefix, rest] = rawGuideStr.split('-', 2);
-    resolvedOffice = resolvedOffice || prefix.trim();
+    resolvedOffice = prefix.trim() || rawOfficeStr;
     resolvedGuia = rest.trim();
   } else if (/^\d{13}$/.test(rawGuideStr)) {
-    resolvedOffice = resolvedOffice || rawGuideStr.slice(0, 3);
+    resolvedOffice = rawGuideStr.slice(0, 3) || rawOfficeStr;
     resolvedGuia = rawGuideStr.slice(3, 11);
   }
 
