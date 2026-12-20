@@ -93,6 +93,8 @@ const checkoutSchema = z.object({
   })).optional(),
   expected_shipping_cost: z.number().finite().nonnegative().optional(),
   checkout_request_key: z.string().trim().min(8).max(128).optional(),
+  // Client assertion only; never used to determine ownership.
+  checkout_account_id: z.string().uuid().optional(),
 });
 
 function normalizeLocation(value?: string | null) {
@@ -298,6 +300,15 @@ Deno.serve(async (req) => {
           headers: { ...getCorsHeaders(req), "Content-Type": "application/json" },
         }
       );
+    }
+
+    // Signed-in orders must never fall back silently to guest if the token expired,
+    // verification failed or the account changed. Ownership still comes from verified Auth.
+    if (payload.checkout_account_id && (!user || user.id !== payload.checkout_account_id || (user as any).is_anonymous)) {
+      return new Response(JSON.stringify({
+        success: false, code: "CHECKOUT_ACCOUNT_MISMATCH",
+        error: "Tu sesión cambió o venció. Volvé a iniciar sesión antes de confirmar el pedido.",
+      }), { status: 401, headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } });
     }
 
     if (

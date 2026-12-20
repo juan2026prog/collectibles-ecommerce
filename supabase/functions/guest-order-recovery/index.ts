@@ -2,8 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.7";
 import { getCorsHeaders, getCorsOrigin, handleOptions } from "../_shared/cors.ts";
 import { getGuestTokenSecret, verifyOrderAccessToken } from "../_shared/order-token.ts";
-import { isUntrustedEmailAddress, resolveSafeEmailSender, checkGlobalResendQuotaGuard } from "../_shared/email-guard.ts";
-import { UUID_RE, normalizeRecoveryEmail, makeRecoveryChallenge, recoveryChallengeTime, makeRecoveryCode, verifyRecoveryCode, recoveryRateKey, isEligibleGuestOrder } from "../_shared/guest-order-recovery.ts";
+import { UUID_RE, normalizeRecoveryEmail, recoveryRateKey, isEligibleGuestOrder, hasVerifiedCheckoutMailbox } from "../_shared/guest-order-recovery.ts";
 
 const orderColumns = "id,order_number,customer_id,user_id,customer_email,order_source,is_test_order,ml_order_id,created_at";
 
@@ -52,7 +51,8 @@ Deno.serve(async (req: Request) => {
       return data?.length || 0;
     }
 
-    if (body.action === "claim_checkout_tokens") {
+    // Older bundles can still present checkout proofs; there is no email recovery action.
+    if (body.action === "claim_automatic" || body.action === "claim_checkout_tokens") {
       if (!Array.isArray(body.tokens) || body.tokens.length > 12) return respond({ error: "Solicitud inválida." }, 400);
       if (!(await limit("guest_recovery_tokens_"+rateKey, 12, 100))) return respond({ error: "Demasiados intentos. Reintentá más tarde." }, 429);
       let claimed = 0;
@@ -64,63 +64,19 @@ Deno.serve(async (req: Request) => {
         if (error) throw new Error("order_lookup_failed");
         if (data) claimed += await claimOrder(data, Date.now());
       }
-      return respond({ claimed });
-    }
-
-    if (body.action === "request_code") {
-      if (isUntrustedEmailAddress(email)) return respond({ error: "No podemos enviar el código a este correo. Contactanos." }, 400);
-      if (!(await limit("guest_recovery_send_"+rateKey, 1, 4)) || !(await limit("guest_recovery_send_global", 6, 40))) {
-        return respond({ error: "Demasiadas solicitudes. Esperá antes de pedir otro código." }, 429);
+      // On another device, only an independently verified mailbox from the normal
+      // login flow can prove ownership. Never trust an autoconfirmed password account.
+      if (body.action === "claim_automatic" && hasVerifiedCheckoutMailbox(user, jwt)) {
+        const cutoff = Date.now();
+        const escaped = email.replace(/[\\%_]/g, "\\$&");
+        const { data, error } = await db.from("orders").select(orderColumns)
+          .ilike("customer_email", escaped).is("customer_id", null).is("user_id", null)
+          .is("ml_order_id", null).eq("order_source", "online_checkout").like("order_number", "COL-%")
+          .or("is_test_order.is.null,is_test_order.eq.false").lte("created_at", new Date(cutoff).toISOString())
+          .order("created_at", { ascending: true }).limit(200);
+        if (error) throw new Error("order_lookup_failed");
+        for (const order of data || []) claimed += await claimOrder(order, cutoff);
       }
-      const apiKey = Deno.env.get("RESEND_API_KEY");
-      let from = Deno.env.get("RESEND_FROM") || "";
-      if (!from) {
-        const { data } = await db.from("site_settings").select("value").eq("key", "resend_from").maybeSingle();
-        from = typeof data?.value === "string" ? data.value.trim() : "";
-      }
-      const sender = resolveSafeEmailSender(from);
-      if (!apiKey || apiKey === "mock-resend-key" || !sender.allowed || !sender.from) return respond({ error: "No pudimos enviar el código. Contactanos si el problema continúa." }, 503);
-      const quota = await checkGlobalResendQuotaGuard(db, "guest_order_recovery");
-      if (!quota.allowed) return respond({ error: "El servicio de correo está ocupado. Reintentá más tarde." }, 503);
-      const challenge = makeRecoveryChallenge();
-      const code = await makeRecoveryCode(secret, user.id, email, challenge);
-      const subject = "Código para recuperar tus pedidos | Collectibles";
-      let sent = false;
-      let providerMessageId: string | null = null;
-      try {
-        const result = await fetch("https://api.resend.com/emails", {
-          method: "POST", headers: { Authorization: "Bearer "+apiKey, "Content-Type": "application/json" },
-          body: JSON.stringify({ from: sender.from, reply_to: sender.replyTo, to: [email], subject,
-            html: "<p>Tu código para vincular tus compras anteriores a tu cuenta de Collectibles es:</p><p style='font-size:28px;font-weight:bold;letter-spacing:3px'>"+code+"</p><p>Ingresalo en Mi cuenta → Mis pedidos. Vence en 15 minutos. Si no lo solicitaste, ignorá este mensaje.</p>",
-            text: "Código de recuperación de pedidos: "+code+". Ingresalo en Mi cuenta / Mis pedidos. Vence en 15 minutos. Si no lo solicitaste, ignorá este mensaje." }),
-        });
-        sent = result.ok;
-        if (sent) providerMessageId = (await result.json())?.id || null;
-      } catch { /* provider errors and the verification code are never exposed or logged */ }
-      await db.from("email_logs").insert({ customer_id: user.id, recipient_email: "***@"+email.split("@").pop(),
-        subject, email_type: "guest_order_recovery", status: sent ? "sent" : "failed",
-        provider_message_id: providerMessageId, error_message: sent ? null : "guest_recovery_delivery_failed" });
-      if (!sent) return respond({ error: "No pudimos enviar el código. Reintentá más tarde." }, 503);
-      return respond({ challenge, expires_in: 900 });
-    }
-
-    if (body.action === "confirm_code") {
-      if (!(await limit("guest_recovery_verify_"+rateKey, 5, 20))) return respond({ error: "Demasiados intentos. Reintentá más tarde." }, 429);
-      const now = Date.now();
-      const cutoff = recoveryChallengeTime(body.challenge, now);
-      if (cutoff === null || !(await verifyRecoveryCode(secret, user.id, email, body.challenge, body.code, now))) {
-        return respond({ error: "El código es incorrecto o venció. Revisalo o pedí otro." }, 400);
-      }
-      // The lookup is scoped by the verified mailbox. Treat LIKE wildcards as literals; also recheck normalized equality server-side.
-      const escaped = email.replace(/[\\%_]/g, "\\$&");
-      const { data, error } = await db.from("orders").select(orderColumns)
-        .ilike("customer_email", escaped).is("customer_id", null).is("user_id", null)
-        .is("ml_order_id", null).eq("order_source", "online_checkout").like("order_number", "COL-%")
-        .or("is_test_order.is.null,is_test_order.eq.false").lte("created_at", new Date(cutoff).toISOString())
-        .limit(200);
-      if (error) throw new Error("order_lookup_failed");
-      let claimed = 0;
-      for (const order of data || []) claimed += await claimOrder(order, cutoff);
       return respond({ claimed });
     }
     return respond({ error: "Solicitud inválida." }, 400);
