@@ -487,7 +487,18 @@ export async function wsGetPegote(
   // Validate SOAP faults first
   checkSoapFault(xml);
 
-  const base64 = (parseXmlTag(xml, 'wsGetPegoteResult') || parseXmlTag(xml, 'Pegote') || '').replace(/\s+/g, '');
+  let base64 = (parseXmlTag(xml, 'wsGetPegoteResult') || parseXmlTag(xml, 'Pegote') || '').trim();
+  if (base64.includes('&lt;Pegote&gt;')) {
+    const m = base64.match(/&lt;Pegote&gt;([\s\S]*?)&lt;\/Pegote&gt;/i);
+    if (m) base64 = m[1];
+  } else if (base64.includes('<Pegote>')) {
+    const m = base64.match(/<Pegote>([\s\S]*?)<\/Pegote>/i);
+    if (m) base64 = m[1];
+  }
+  base64 = base64.replace(/-/g, '+').replace(/_/g, '/').replace(/[^A-Za-z0-9+/=]/g, '');
+  if (base64 && base64.length % 4 !== 0) {
+    base64 = base64.padEnd(Math.ceil(base64.length / 4) * 4, '=');
+  }
 
   if (isDebugEnabled()) {
     console.log(`[DAC DEBUG] Parsed Pegote Base64: ${base64 ? '(Found, length: ' + base64.length + ')' : '(Not Found)'}`);

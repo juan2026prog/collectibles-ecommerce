@@ -182,7 +182,14 @@ serve(async (req) => {
     );
 
     // Call wsGetPegoteJson (V9 p. 14: K_Oficina + K_Guia or CodigoPedido)
-    const labelBase64 = await wsGetPegoteJson(api_url, sessionParam, kGuia, kOficinaOrigen, codigoPedido);
+    const rawLabelBase64 = await wsGetPegoteJson(api_url, sessionParam, kGuia, kOficinaOrigen, codigoPedido);
+    const pStart = rawLabelBase64.indexOf('<Pegote>');
+    const pEnd = rawLabelBase64.indexOf('</Pegote>');
+    const extractedB64 = pStart !== -1
+      ? (pEnd > pStart ? rawLabelBase64.slice(pStart + 8, pEnd) : rawLabelBase64.slice(pStart + 8))
+      : rawLabelBase64;
+    const cleanB64 = extractedB64.replace(/-/g, '+').replace(/_/g, '/').replace(/[^A-Za-z0-9+/=]/g, '');
+    const labelBase64 = cleanB64.length % 4 === 0 ? cleanB64 : cleanB64.padEnd(Math.ceil(cleanB64.length / 4) * 4, '=');
 
     // Convert and Upload
     const binaryString = atob(labelBase64);
