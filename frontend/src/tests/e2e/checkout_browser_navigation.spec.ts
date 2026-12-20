@@ -80,7 +80,7 @@ test.describe('checkout browser back/forward recovery', () => {
       await step.locator('input[required]').nth(2).fill('Comprador');
       await step.locator('#shipping-phone input').fill('099123456');
       await step.getByRole('button', { name: 'Continuar' }).click();
-      await expect(step.getByText('Dirección y envío', { exact: true })).toBeVisible();
+      await expect(step.getByText('¿Cómo querés recibir tu pedido?', { exact: true })).toBeVisible();
       // The platform package defaults to local pickup (no delivery charge).
       await expect(step.getByText('Retiro en local', { exact: true }).first()).toBeVisible();
       await step.getByText('Retiro en local', { exact: true }).first().click();
@@ -135,7 +135,7 @@ test.describe('checkout browser back/forward recovery', () => {
 async function chooseCheckout(page:Page, method:string) {
   const step=page.locator('.checkout-step-content');
   const email=step.locator('input[type=email]');
-  const shipping=step.getByText('Dirección y envío',{exact:true});
+  const shipping=step.getByText('¿Cómo querés recibir tu pedido?',{exact:true});
   const pay=step.getByText(method,{exact:true});
   await expect(email.or(shipping).or(pay).first()).toBeVisible({timeout:15000});
   // After history navigation, the component may remount at step 1 or restore
