@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom';
+import { CHECKOUT_LOGIN_URL, rememberCheckoutAuthReturn, clearCheckoutAuthReturn } from '../lib/checkout-auth';
 import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
 import { ChevronRight, ChevronLeft, ChevronDown, Truck, Store, Tag, Sparkles, X, Home, Ticket, Share2, Clock, AlertCircle, MapPin, Building2, Search, Check, Trash2, Plus, Minus, XCircle, RefreshCcw, Info, CheckCircle, AlertTriangle, Package } from 'lucide-react';
 import { useCartContext } from '../contexts/CartContext';
@@ -142,6 +143,59 @@ interface BankPromo {
 }
 
 export default function Checkout() {
+  const { user, loading, signInWithGoogle } = useAuth();
+  const { items } = useCartContext();
+  const [legacyHandoff] = useState(readCheckoutHandoff);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState('');
+
+  const continueWithGoogle = async () => {
+    if (authBusy) return;
+    setAuthBusy(true);
+    setAuthError('');
+    rememberCheckoutAuthReturn();
+    try {
+      const { data, error } = await signInWithGoogle();
+      if (error || !data?.url) throw new Error(error?.message || 'No pudimos abrir el acceso con Google.');
+      window.location.href = data.url;
+    } catch (err) {
+      clearCheckoutAuthReturn();
+      setAuthError(err instanceof Error ? err.message : 'No pudimos iniciar sesión con Google.');
+      setAuthBusy(false);
+    }
+  };
+
+  if (loading && !user) {
+    return <div className="max-w-3xl mx-auto px-6 py-16 text-center" role="status">Comprobando tu sesión...</div>;
+  }
+  if (!user || user.is_anonymous) {
+    return (
+      <section className="max-w-lg mx-auto px-4 sm:px-6 py-12 md:py-20" data-testid="checkout-account-required">
+        <div className="rounded-2xl border border-white/10 bg-neutral-900/90 p-6 sm:p-8 shadow-xl text-center space-y-5">
+          <div className="mx-auto w-14 h-14 rounded-full bg-primary-500/15 text-primary-400 flex items-center justify-center"><Package className="w-7 h-7" /></div>
+          <h1 className="text-2xl font-bold text-white">Ingresá a tu cuenta para comprar</h1>
+          <p className="text-sm text-slate-300">Iniciá sesión o creá tu cuenta gratis. Así podés consultar tus pedidos, pagos y seguimiento desde cualquier dispositivo.</p>
+          {items.length > 0 && <p className="text-xs text-emerald-300">Tu carrito se mantiene al iniciar sesión.</p>}
+          {authError && <p role="alert" className="text-sm text-rose-400">{authError}</p>}
+          <button type="button" disabled={authBusy} onClick={() => void continueWithGoogle()} className="w-full rounded-xl border border-white/15 bg-white text-slate-900 py-3 px-4 font-bold flex justify-center items-center gap-3 disabled:opacity-50">
+            <span aria-hidden="true" className="text-lg font-extrabold text-blue-600">G</span>
+            {authBusy ? 'Conectando con Google...' : 'Continuar con Google'}
+          </button>
+          <Link to={CHECKOUT_LOGIN_URL} className="btn-primary block w-full py-3 text-center">Iniciar sesión o crear cuenta</Link>
+          {legacyHandoff && (
+            <Link to={`/checkout/success?order_id=${encodeURIComponent(legacyHandoff.orderId)}&provider=${encodeURIComponent(legacyHandoff.provider)}&checkout_return=1`} className="block text-sm text-primary-300 hover:underline">
+              Consultar el estado de una compra anterior
+            </Link>
+          )}
+          <Link to="/cart" className="block text-sm text-slate-400 hover:text-white">Volver al carrito</Link>
+        </div>
+      </section>
+    );
+  }
+  return <CheckoutContent key={user.id} />;
+}
+
+function CheckoutContent() {
   const { items, total, addItem, updateQuantity, removeItem } = useCartContext();
   const { settings, loaded: settingsLoaded } = useSiteSettings();
   const rawFreeThreshold = Number(settings['free_shipping_threshold'] || 0);
@@ -2692,6 +2746,10 @@ export default function Checkout() {
 
   async function handlePlaceOrder(e: React.FormEvent) {
     e.preventDefault();
+    if (!user || user.is_anonymous) {
+      setCheckoutError('Iniciá sesión para finalizar tu compra.');
+      return;
+    }
     if (currentStep < 3) {
       goNext();
       return;
