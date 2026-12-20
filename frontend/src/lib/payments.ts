@@ -100,24 +100,33 @@ async function getAuthHeaders() {
   };
 }
 
-export async function createCheckoutOrder(params: CreateOrderParams) {
+export async function createCheckoutOrder(params: CreateOrderParams, expectedAccountId?: string) {
+  const { data: { session }, error } = await supabase.auth.getSession();
+  if (error || (expectedAccountId && session?.user?.id !== expectedAccountId)) {
+    throw new Error('Tu sesión cambió o venció. Volvé a iniciar sesión antes de confirmar el pedido.');
+  }
+  const checkoutAccountId = session?.user?.id;
+  const authHeaders = {
+    'Content-Type': 'application/json',
+    'Authorization': `Bearer ${session?.access_token || ANON_KEY}`,
+    'apikey': ANON_KEY,
+  };
   if (params.payment_method === 'mercadopago') {
-    const { data: { session } } = await supabase.auth.getSession();
     return withRecoverableCheckout(
-      { ...params, customer_scope: session?.user?.id || 'guest' },
-      async (requestKey) => createCheckoutOrderRequest(params, requestKey)
+      { ...params, customer_scope: checkoutAccountId || 'guest' },
+      async (requestKey) => createCheckoutOrderRequest(params, authHeaders, checkoutAccountId, requestKey)
     );
   }
-  return (await createCheckoutOrderRequest(params)).order;
+  return (await createCheckoutOrderRequest(params, authHeaders, checkoutAccountId)).order;
 }
 
-async function createCheckoutOrderRequest(params:CreateOrderParams,requestKey?:string) {
+async function createCheckoutOrderRequest(params:CreateOrderParams,authHeaders:Record<string,string>,checkoutAccountId?:string,requestKey?:string) {
   console.log("createCheckoutOrder initiating with fetch...");
   try {
     const response = await fetch(CREATE_ORDER_URL, {
       method: 'POST',
-      headers: await getAuthHeaders(),
-      body: JSON.stringify({...params,checkout_request_key:requestKey}),
+      headers: authHeaders,
+      body: JSON.stringify({...params,checkout_request_key:requestKey, checkout_account_id:checkoutAccountId}),
       signal:AbortSignal.timeout(60000),
     });
 
