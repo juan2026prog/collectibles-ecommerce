@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { rememberCheckoutAuthReturn, clearCheckoutAuthReturn } from '../lib/checkout-auth';
 import { Mail, Lock, Eye, EyeOff, ArrowRight } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useSiteSettings } from '../hooks/useSiteSettings';
@@ -11,9 +12,10 @@ export default function Login() {
   const { signIn, signUp, signInWithGoogle, signInWithOtp, resetPassword } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const rawRedirect = searchParams.get('redirect') ? decodeURIComponent(searchParams.get('redirect')!) : '/';
-  // Anti-open-redirect guard: only allow relative internal paths
-  const redirectTarget = /^\/(?!\/)/.test(rawRedirect) ? rawRedirect : '/';
+  const rawRedirect = searchParams.get('redirect') || '/';
+  // URLSearchParams already decodes the value; reject protocol-relative and backslash redirects.
+  const redirectTarget = /^\/(?![\/\\])/.test(rawRedirect) && !rawRedirect.includes('\\') ? rawRedirect : '/';
+  const checkoutReturn = redirectTarget === '/checkout';
   const isResetCallback = searchParams.get('mode') === 'reset';
   const { settings, loaded: settingsLoaded } = useSiteSettings();
 
@@ -84,16 +86,18 @@ export default function Login() {
     }
 
     if (isMagicLink) {
+      if (checkoutReturn) rememberCheckoutAuthReturn();
       const { error } = await signInWithOtp(email);
-      if (error) setError(error.message);
+      if (error) { if (checkoutReturn) clearCheckoutAuthReturn(); setError(error.message); }
       else setSuccess('¡Te enviamos un enlace mágico! Revisa tu email para iniciar sesión.');
     } else if (isLogin) {
       const { error } = await signIn(email, password);
       if (error) setError(error.message);
-      else navigate(redirectTarget);
+      else { if (checkoutReturn) clearCheckoutAuthReturn(); navigate(redirectTarget); }
     } else {
+      if (checkoutReturn) rememberCheckoutAuthReturn();
       const { data, error } = await signUp(email, password);
-      if (error) setError(error.message);
+      if (error) { if (checkoutReturn) clearCheckoutAuthReturn(); setError(error.message); }
       else {
         trackCompleteRegistration(generateMetaEventId(), { status: true, user_email: email });
 
@@ -112,7 +116,8 @@ export default function Login() {
         if (data?.session) {
           setSuccess('¡Cuenta creada con éxito! Redirigiendo...');
           setTimeout(() => {
-            navigate('/');
+            if (checkoutReturn) clearCheckoutAuthReturn();
+            navigate(redirectTarget);
           }, 1500);
         } else {
           setSuccess('¡Cuenta creada! Por favor revisá tu email para confirmar tu cuenta e iniciar sesión.');
@@ -306,14 +311,17 @@ export default function Login() {
                       setError('');
                       setLoading(true);
                       try {
+                        if (checkoutReturn) rememberCheckoutAuthReturn();
                         const { data, error } = await signInWithGoogle();
-                        if (error) {
-                          setError(error.message || 'Error al conectar con Google.');
+                        if (error || !data?.url) {
+                          if (checkoutReturn) clearCheckoutAuthReturn();
+                          setError(error?.message || 'Error al conectar con Google.');
                           setLoading(false);
                         } else if (data?.url) {
                           window.location.href = data.url;
                         }
                       } catch (err: any) {
+                        if (checkoutReturn) clearCheckoutAuthReturn();
                         setError(err?.message || 'Error inesperado al conectar con Google.');
                         setLoading(false);
                       }
