@@ -2,6 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { z } from "https://deno.land/x/zod@v3.22.4/mod.ts";
 import { verifyOptionalAuth } from "../_shared/auth.ts";
+import { getVerifiedCheckoutAccountId } from "../_shared/checkout-account.ts";
 
 import { getCorsHeaders, handleOptions } from "../_shared/cors.ts";
 import { syncProductsToCloudflareD1 } from "../_shared/cloudflareCatalogSync.ts";
@@ -258,6 +259,15 @@ Deno.serve(async (req) => {
     const supabaseUrl = Deno.env.get("SUPABASE_URL") || "";
     const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
     const user = await verifyOptionalAuth(req);
+    // Account ownership is mandatory for every NEW web order. Legacy payment
+    // callbacks/status use their existing endpoints and are not changed here.
+    const checkoutAccountId = getVerifiedCheckoutAccountId(user);
+    if (!checkoutAccountId) {
+      return new Response(JSON.stringify({
+        success: false, code: "CHECKOUT_AUTH_REQUIRED",
+        error: "Iniciá sesión o creá una cuenta para finalizar la compra.",
+      }), { status: 401, headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } });
+    }
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
     let payload;
@@ -304,7 +314,7 @@ Deno.serve(async (req) => {
 
     // Signed-in orders must never fall back silently to guest if the token expired,
     // verification failed or the account changed. Ownership still comes from verified Auth.
-    if (payload.checkout_account_id && (!user || user.id !== payload.checkout_account_id || (user as any).is_anonymous)) {
+    if (payload.checkout_account_id && checkoutAccountId !== payload.checkout_account_id) {
       return new Response(JSON.stringify({
         success: false, code: "CHECKOUT_ACCOUNT_MISMATCH",
         error: "Tu sesión cambió o venció. Volvé a iniciar sesión antes de confirmar el pedido.",
@@ -2233,7 +2243,7 @@ function sanitizePayloadForLogging(data: any) {
       .map((it: any) => `${it.product_id}:${it.variant_id || "none"}:${it.quantity}`)
       .sort()
       .join("|");
-    const actorKey = (user?.id || payload.customer_email || "anon").trim().toLowerCase();
+    const actorKey = checkoutAccountId.toLowerCase();
     const intentFingerprint = `${actorKey}::${normalizedItemsKey}`;
 
     if (payload.payment_method === "handy") {
@@ -2289,7 +2299,7 @@ function sanitizePayloadForLogging(data: any) {
         : `anon_req_${crypto.randomUUID()}`);
 
     const createOrderRpcParams = {
-      p_customer_id: user?.id || null,
+      p_customer_id: checkoutAccountId,
       p_total_amount: totalAmount,
       p_currency: isArgentinaOrder ? "USD" : (hasUSDOrderItems ? "USD" : (payload.currency || "UYU")),
       p_payment_method: payload.payment_method,
