@@ -41,3 +41,28 @@ export function isEligibleGuestOrder(order: any, accountEmail: string, cutoff = 
     sameRecoveryEmail(order.customer_email, accountEmail) &&
     Number.isFinite(Date.parse(order.created_at)) && Date.parse(order.created_at) <= cutoff;
 }
+
+/**
+ * The caller MUST first validate this exact access token with Supabase Auth getUser().
+ * Account autoconfirm and user_metadata are not evidence of mailbox ownership.
+ * An authenticated OAuth session with a matching verified Google identity, or an
+ * actual mailbox-based Auth session (no phone identity), is sufficient proof.
+ */
+export function hasVerifiedCheckoutMailbox(user: any, verifiedJwt: string): boolean {
+  try {
+    if (!user?.id || !user.email_confirmed_at || user.is_anonymous || !normalizeRecoveryEmail(user.email)) return false;
+    const encoded = verifiedJwt.split('.')[1];
+    if (!encoded) return false;
+    const payload = JSON.parse(atob(encoded.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(encoded.length / 4) * 4, '=')));
+    if (payload.sub !== user.id || !sameRecoveryEmail(payload.email, user.email) || !Array.isArray(payload.amr)) return false;
+    const methods = new Set(payload.amr.map((amr: any) => amr?.method));
+    const identities: any[] = Array.isArray(user.identities) ? user.identities : [];
+    const matching = (i: any) => sameRecoveryEmail(i?.identity_data?.email, user.email);
+    if (methods.has('oauth') && identities.some(i => i.provider === 'google' && matching(i) && i.identity_data?.email_verified === true)) return true;
+    // A phone OTP must never be treated as a verified e-mail.
+    if ((methods.has('magiclink') || methods.has('otp')) && !user.phone &&
+        !identities.some(i => i.provider === 'phone') &&
+        identities.some(i => i.provider === 'email' && matching(i))) return true;
+    return false;
+  } catch { return false; }
+}
