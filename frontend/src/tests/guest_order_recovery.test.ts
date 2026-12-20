@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isEligibleGuestOrder, makeRecoveryChallenge, makeRecoveryCode, verifyRecoveryCode, recoveryChallengeTime, RECOVERY_TTL_MS, recoveryRateKey } from '../../../supabase/functions/_shared/guest-order-recovery';
+import { hasVerifiedCheckoutMailbox, isEligibleGuestOrder, makeRecoveryChallenge, makeRecoveryCode, verifyRecoveryCode, recoveryChallengeTime, RECOVERY_TTL_MS, recoveryRateKey } from '../../../supabase/functions/_shared/guest-order-recovery';
 
 const secret = 'test-only-secret-1234567890';
 const id = 'e53e30aa-0f11-43c4-84aa-81c841a5cd00';
@@ -42,5 +42,30 @@ describe('guest order recovery', () => {
       { ...guest, is_test_order: true }, { ...guest, order_source: 'admin' },
       { ...guest, order_number: 'ORDER-100' }, { ...guest, created_at: new Date(now+1).toISOString() },
     ]) expect(isEligibleGuestOrder(invalid, email, now)).toBe(false);
+  });
+});
+
+describe('automatic mailbox ownership', () => {
+  const baseUser = { id, email, email_confirmed_at: '2026-12-18T00:00:00Z', identities: [{ provider: 'email', identity_data: { email, email_verified: false } }] };
+  const token = (method: string, sub = id, address = email) => 'header.' + btoa(JSON.stringify({ sub, email: address, amr: [{ method }] })).replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_') + '.signature';
+  it('rejects autoconfirmed password account and editable metadata', () => {
+    expect(hasVerifiedCheckoutMailbox({...baseUser, user_metadata: { email_verified: true }}, token('password'))).toBe(false);
+    expect(hasVerifiedCheckoutMailbox(baseUser, 'invalid')).toBe(false);
+  });
+  it('accepts a Google login only with a matching provider-verified email', () => {
+    const googleUser = { ...baseUser, identities: [{provider: 'google', identity_data: {email: 'BUYER@example.test', email_verified: true}}] };
+    expect(hasVerifiedCheckoutMailbox(googleUser, token('oauth'))).toBe(true);
+    expect(hasVerifiedCheckoutMailbox(googleUser, token('password'))).toBe(false);
+    expect(hasVerifiedCheckoutMailbox(googleUser, token('oauth', otherId))).toBe(false);
+    expect(hasVerifiedCheckoutMailbox(googleUser, token('oauth', id, 'another@example.test'))).toBe(false);
+    expect(hasVerifiedCheckoutMailbox({...googleUser, identities: [{provider:'google', identity_data:{email:'other@example.test', email_verified:true}}]}, token('oauth'))).toBe(false);
+    expect(hasVerifiedCheckoutMailbox({...googleUser, identities: [{provider:'google', identity_data:{email, email_verified:false}}]}, token('oauth'))).toBe(false);
+  });
+  it('accepts real normal email OTP/magic link login but not phone OTP or anonymous accounts', () => {
+    expect(hasVerifiedCheckoutMailbox(baseUser, token('magiclink'))).toBe(true);
+    expect(hasVerifiedCheckoutMailbox(baseUser, token('otp'))).toBe(true);
+    expect(hasVerifiedCheckoutMailbox({...baseUser, phone:'123'}, token('otp'))).toBe(false);
+    expect(hasVerifiedCheckoutMailbox({...baseUser, is_anonymous:true}, token('otp'))).toBe(false);
+    expect(hasVerifiedCheckoutMailbox({...baseUser, email_confirmed_at:null}, token('otp'))).toBe(false);
   });
 });
