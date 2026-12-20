@@ -839,8 +839,8 @@ export async function wsGetPegoteJson(
             return '';
           }
         }
-        const clean = s.replace(/-/g, '+').replace(/_/g, '/').replace(/[^A-Za-z0-9+/=]/g, '');
-        if (!clean.startsWith('JVBERi0') || clean.length < 100) return '';
+        const clean = s.replace(/^data:application\/pdf;base64,/i, '').replace(/-/g, '+').replace(/_/g, '/').replace(/[^A-Za-z0-9+/=]/g, '');
+        if (clean.length < 100) return '';
         return clean.length % 4 === 0 ? clean : clean.padEnd(Math.ceil(clean.length / 4) * 4, '=');
       }
       if (typeof val === 'object') {

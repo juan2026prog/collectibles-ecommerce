@@ -194,7 +194,7 @@ serve(async (req) => {
     // Convert and Upload
     const binaryString = atob(labelBase64);
     if (!binaryString.startsWith("%PDF")) {
-      throw new Error("Invalid PDF: Decoded content does not start with %PDF magic bytes.");
+      throw new Error(`Invalid PDF: Decoded content does not start with %PDF magic bytes. Preview: ${binaryString.slice(0, 80).replace(/[^\x20-\x7E]/g, '?')}`);
     }
 
     const bytes = new Uint8Array(binaryString.length);
