@@ -172,3 +172,54 @@ export function sanitizeStoredRecipients(
 
   return result;
 }
+
+const PRIORITY_TRANSACTIONAL_TYPES = new Set([
+  'order_paid',
+  'order_confirmation',
+  'vendor_new_sale',
+  'password_reset',
+  'auth_recovery',
+  'order_shipped',
+  'shipping_label',
+  'welcome_email',
+  'order_cancelled',
+  'refund_processed',
+]);
+
+export async function checkGlobalResendQuotaGuard(
+  supabaseClient: any,
+  emailType: string,
+): Promise<{ allowed: boolean; reason?: string }> {
+  const normalized = String(emailType || '').trim().toLowerCase();
+  if (PRIORITY_TRANSACTIONAL_TYPES.has(normalized)) {
+    return { allowed: true };
+  }
+
+  try {
+    const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const since2h = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+    const [{ count: sent24h }, { count: recentQuotaErr }] = await Promise.all([
+      supabaseClient
+        .from('email_logs')
+        .select('id', { count: 'exact', head: true })
+        .eq('status', 'sent')
+        .gte('created_at', since24h),
+      supabaseClient
+        .from('email_logs')
+        .select('id', { count: 'exact', head: true })
+        .eq('status', 'failed')
+        .ilike('error_message', '%daily_quota_exceeded%')
+        .gte('created_at', since2h),
+    ]);
+
+    if ((recentQuotaErr || 0) > 0) {
+      return { allowed: false, reason: 'circuit_breaker_daily_quota_exceeded' };
+    }
+    if ((sent24h || 0) >= 75) {
+      return { allowed: false, reason: `reserved_transactional_capacity_24h_${sent24h}` };
+    }
+  } catch (err: any) {
+    console.warn('[EmailGuard] Quota guard check error (allowing fallback):', err?.message);
+  }
+  return { allowed: true };
+}

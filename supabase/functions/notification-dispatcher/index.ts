@@ -8,6 +8,7 @@ import {
   resolveSafeEmailSender,
   sanitizeStoredRecipients,
   STABLE_ADMIN_EMAIL,
+  checkGlobalResendQuotaGuard,
 } from "../_shared/email-guard.ts";
 import {
   mintOneSignalIdentityJwt,
@@ -997,6 +998,29 @@ serve(async (req: Request) => {
           error_message: errReason
         });
         return { success: false, status: 503, transientError: true, error: errReason };
+      }
+
+      const quotaGuard = await checkGlobalResendQuotaGuard(supabaseAdmin, evType);
+      if (!quotaGuard.allowed) {
+        const errReason = `Capacidad reservada para correos transaccionales críticos (${quotaGuard.reason})`;
+        await logNotification({
+          scope,
+          vendor_id: vendorId,
+          user_id: extraMeta?.user_id || null,
+          affiliate_id: extraMeta?.affiliate_id || null,
+          order_id: extraMeta?.order_id || null,
+          suborder_id: extraMeta?.suborder_id || null,
+          outbox_id: extraMeta?.outbox_id || null,
+          event_type: evType,
+          channel: 'email',
+          provider: 'resend',
+          recipient: email,
+          status: 'retrying',
+          idempotency_key: idempotencyKey,
+          is_permanent_error: false,
+          error_message: errReason,
+        });
+        return { success: false, status: 429, transientError: true, error: `daily_quota_exceeded:${quotaGuard.reason}` };
       }
 
       const claimedEmailSlot = await claimProviderDeliverySlot({

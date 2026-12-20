@@ -613,6 +613,27 @@ export default function VMercadoLibre() {
 
   return (
     <div className="space-y-8 animation-fade-in text-gray-900">
+      {account && account?.expires_at && new Date(account.expires_at) < new Date() && (
+        <div className="bg-red-50 border border-red-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+            <div>
+              <h4 className="text-sm font-black text-red-900">Tu cuenta de Mercado Libre necesita reconectarse</h4>
+              <p className="text-xs text-red-700 mt-0.5">
+                La autorización OAuth de <strong>{account.nickname || account.seller_id}</strong> expiró. Reconectala para reanudar la sincronización automática de stock, precios y ventas.
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={handleConnect}
+            className="bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-4 py-2.5 rounded-lg transition-colors inline-flex items-center gap-2 shrink-0"
+          >
+            <Link2 className="w-4 h-4" />
+            Reconectar cuenta
+          </button>
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-6 border-b border-gray-100 pb-4">
         <div>

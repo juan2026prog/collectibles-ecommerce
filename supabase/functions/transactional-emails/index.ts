@@ -10,6 +10,7 @@ import {
   isUntrustedEmailAddress,
   resolveSafeEmailSender,
   sanitizeStoredRecipients,
+  checkGlobalResendQuotaGuard,
 } from "../_shared/email-guard.ts";
 
 declare const Deno: any;
@@ -106,6 +107,12 @@ async function sendEmailAndLog(
   let errorMsg: string | null = null;
   let providerMessageId: string | null = null;
   let isPermanentError = false;
+
+  const quotaGuard = await checkGlobalResendQuotaGuard(supabaseClient, emailType);
+  if (!quotaGuard.allowed) {
+    console.warn(`[Transactional Emails] Suppressed non-priority email (${emailType}) by global quota guard: ${quotaGuard.reason}`);
+    return { sent: false, status: 'suppressed_quota_guard', error: quotaGuard.reason };
+  }
 
   const senderCheck = resolveSafeEmailSender(await resolveConfiguredResendFrom());
 
