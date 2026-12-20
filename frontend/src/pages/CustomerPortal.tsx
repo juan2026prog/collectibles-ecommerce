@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
@@ -30,6 +30,7 @@ import {
   removeAddressAtIndex,
 } from '../lib/addressNormalization';
 import { printOrderDetail } from '../lib/orderPrint';
+import { GuestOrderRecovery, claimStoredGuestOrders } from '../components/customer/GuestOrderRecovery';
 
 function getOrderItemImage(item: any): string {
   const img = item.products?.images?.[0];
@@ -213,12 +214,19 @@ export default function CustomerPortal() {
 
   const [ordersLoading, setOrdersLoading] = useState<boolean>(false);
   const [ordersError, setOrdersError] = useState<string | null>(null);
+  const guestClaimAttempt = useRef<string | null>(null);
 
   const loadOrders = async () => {
     if (!user) return;
     setOrdersLoading(true);
     setOrdersError(null);
     try {
+      // The original checkout token proves possession even for password accounts that have not verified email.
+      // Existing orders remain available if the optional recovery endpoint is temporarily unavailable.
+      if (guestClaimAttempt.current !== user.id) {
+        guestClaimAttempt.current = user.id;
+        try { await claimStoredGuestOrders(); } catch { guestClaimAttempt.current = null; }
+      }
       const orderSelect = `
         id, order_number, total_amount, currency, status, payment_status, reconciliation_status, created_at, paid_at, payment_processed_at, payment_method, customer_id, user_id, customer_email, shipping_address, total_shipping, is_international, fx_rate,
         payments(id, status, payment_url, created_at, provider, amount),
@@ -256,11 +264,14 @@ export default function CustomerPortal() {
       }
 
       // 2. Consultar exclusivamente por customer_id / user_id autenticado con políticas RLS activas
-      let { data: ordersData, error } = await supabase
+      const primaryResult = await supabase
         .from('orders')
         .select(orderSelect)
         .or(`customer_id.eq.${user.id},user_id.eq.${user.id}`)
         .order('created_at', { ascending: false });
+      // The two projections deliberately have different optional relations.
+      let ordersData: any[] | null = primaryResult.data;
+      let error = primaryResult.error;
 
       const isPermissionError = (err: any) =>
         err?.code === '42501' || (err?.message || '').toLowerCase().includes('permission denied');
@@ -1303,6 +1314,8 @@ export default function CustomerPortal() {
                 </div>
               </div>
 
+              <GuestOrderRecovery key={user?.id || 'signed-out'} email={user?.email || ''} onRecovered={async () => { setOrderFilter('all'); setShowHiddenOrders(false); await loadOrders(); }} />
+
               {/* Mensaje de Confirmación Visual Transitorio */}
               {hidingSuccessMsg && (
                 <div className="bg-emerald-500/15 border border-emerald-500/30 rounded-2xl p-4 flex items-center gap-3 text-emerald-300 text-xs font-bold animate-fade-in shadow-lg shadow-emerald-500/5">
@@ -1342,7 +1355,7 @@ export default function CustomerPortal() {
                       ¡Tu vitrina de pedidos está lista para empezar!
                     </h3>
                     <p className="text-sm text-slate-400 max-w-md mx-auto mb-6">
-                      No encontramos pedidos vinculados a esta cuenta. Si compraste antes de registrarte, o con otro correo, contactanos con tu número de pedido para ayudarte a recuperarlo.
+                      No encontramos pedidos vinculados a esta cuenta. Si compraste como invitado con este correo, usá Recuperar pedidos anteriores. Si usaste otro correo, contactanos con tu número de pedido.
                     </p>
                     <div className="flex flex-wrap items-center justify-center gap-3">
                       <Link 
@@ -1408,7 +1421,7 @@ export default function CustomerPortal() {
                     </Link>
                   </div>
                 </div>
-              ) : (
+              ) : ordersError ? null : (
             <div className="space-y-4">
               {filteredOrders.length === 0 ? (
                 <div className="bg-white/5 border border-white/10 rounded-2xl p-8 text-center">
