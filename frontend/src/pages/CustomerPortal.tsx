@@ -59,6 +59,13 @@ const EMPTY_ADDRESS: SavedAddress = {
 };
 
 export default function CustomerPortal() {
+  const { user } = useAuth();
+  // Remount account-scoped UI when authentication changes. Old async responses
+  // and modals must never remain visible when another customer signs in.
+  return <CustomerPortalContent key={user?.id || 'signed-out'} />;
+}
+
+function CustomerPortalContent() {
   const { getImageProps } = useImageProtection({ isProduct: true });
   const { user, profile } = useAuth();
   const { wishlist } = useWishlistContext();
