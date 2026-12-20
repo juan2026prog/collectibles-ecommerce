@@ -5,6 +5,10 @@ on:
       - 'frontend/src/pages/CustomerPortal.tsx'
       - 'frontend/src/components/customer/CustomerRequestsTab.tsx'
       - 'frontend/src/tests/order_source_currency.test.ts'
+      - 'frontend/src/components/customer/GuestOrderRecovery.tsx'
+      - 'frontend/src/tests/guest_order_recovery.test.ts'
+      - 'supabase/functions/guest-order-recovery/**'
+      - 'supabase/functions/_shared/guest-order-recovery.ts'
       - '.github/workflows/customer-order-currency.yml'
   workflow_dispatch:
 jobs:
@@ -21,5 +25,5 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
-      - run: npx vitest run src/tests/order_source_currency.test.ts
+      - run: npx vitest run src/tests/order_source_currency.test.ts src/tests/guest_order_recovery.test.ts
       - run: npm run build

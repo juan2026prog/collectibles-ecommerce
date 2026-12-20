@@ -165,3 +165,7 @@ verify_jwt = false
 [functions.smart-wishlist-cron]
 enabled = true
 verify_jwt = false
+
+[functions.guest-order-recovery]
+enabled = true
+verify_jwt = true

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
@@ -30,6 +30,7 @@ import {
   removeAddressAtIndex,
 } from '../lib/addressNormalization';
 import { printOrderDetail } from '../lib/orderPrint';
+import { GuestOrderRecovery, claimStoredGuestOrders } from '../components/customer/GuestOrderRecovery';
 
 function getOrderItemImage(item: any): string {
   const img = item.products?.images?.[0];
@@ -213,14 +214,21 @@ export default function CustomerPortal() {
 
   const [ordersLoading, setOrdersLoading] = useState<boolean>(false);
   const [ordersError, setOrdersError] = useState<string | null>(null);
+  const guestClaimAttempt = useRef<string | null>(null);
 
   const loadOrders = async () => {
     if (!user) return;
     setOrdersLoading(true);
     setOrdersError(null);
     try {
+      // The original checkout token proves possession even for password accounts that have not verified email.
+      // Existing orders remain available if the optional recovery endpoint is temporarily unavailable.
+      if (guestClaimAttempt.current !== user.id) {
+        guestClaimAttempt.current = user.id;
+        try { await claimStoredGuestOrders(); } catch { guestClaimAttempt.current = null; }
+      }
       const orderSelect = `
-        id, order_number, total_amount, currency, status, payment_status, reconciliation_status, created_at, paid_at, payment_method, customer_id, user_id, customer_email, shipping_address, total_shipping, is_international, fx_rate,
+        id, order_number, total_amount, currency, status, payment_status, reconciliation_status, created_at, paid_at, payment_processed_at, payment_method, customer_id, user_id, customer_email, shipping_address, total_shipping, is_international, fx_rate,
         payments(id, status, payment_url, created_at, provider, amount),
         refunds:refunds(id, amount, status, reason, created_at),
         order_items (
@@ -232,8 +240,8 @@ export default function CustomerPortal() {
           international_order_items (id, purchase_status, zinc_order_id, tracking_number, carrier, tracking_url, final_price_usd, estimated_delivery_to_courier)
         ),
         order_suborders (
-          id, suborder_number, status, is_collectibles_order, is_international, product_subtotal, vendor_policy_snapshot, vendor_id, shipping_method, shipping_provider, shipping_cost, tracking_number, tracking_url, estimated_delivery_date, exchange_rate_used,
-          shipments(id, tracking_code, external_guide, shipping_status, package_number, total_packages),
+          id, suborder_number, status, is_collectibles_order, is_international, product_subtotal, vendor_policy_snapshot, vendor_id, vendor_name, vendor_store_name, shipping_method, shipping_provider, shipping_cost, shipping_status, tracking_number, tracking_url, pickup_type, collectibles_reception_status, exchange_rate_used,
+          shipments(id, tracking_code, external_guide, shipping_status, package_number, total_packages, updated_at),
           vendor:vendors(store_name, slug, logo_url),
           vendor_store:vendor_stores(store_name, slug, logo_url)
         ),
@@ -256,11 +264,14 @@ export default function CustomerPortal() {
       }
 
       // 2. Consultar exclusivamente por customer_id / user_id autenticado con políticas RLS activas
-      let { data: ordersData, error } = await supabase
+      const primaryResult = await supabase
         .from('orders')
         .select(orderSelect)
         .or(`customer_id.eq.${user.id},user_id.eq.${user.id}`)
         .order('created_at', { ascending: false });
+      // The two projections deliberately have different optional relations.
+      let ordersData: any[] | null = primaryResult.data;
+      let error = primaryResult.error;
 
       const isPermissionError = (err: any) =>
         err?.code === '42501' || (err?.message || '').toLowerCase().includes('permission denied');
@@ -275,15 +286,16 @@ export default function CustomerPortal() {
           (error.message || '').toLowerCase().includes('does not exist'))
       ) {
         const orderSelectFallback = `
-          *,
+          id, order_number, total_amount, currency, status, payment_status, reconciliation_status, created_at, paid_at, payment_processed_at, payment_method, customer_id, user_id, customer_email, shipping_address, total_shipping, is_international, fx_rate,
           payments(id, status, payment_url, created_at, provider, amount),
-          order_items (*, products (title, slug)),
-          order_suborders (*)
+          refunds(id, amount, status, reason, created_at),
+          order_items (id, suborder_id, quantity, unit_price, total_price, product_id, variant_id, vendor_id, vendor_store_id, sku, product_name, final_total, status, refunded_quantity, refunded_amount, products(title, slug)),
+          order_suborders (id, suborder_number, status, is_collectibles_order, is_international, product_subtotal, vendor_policy_snapshot, vendor_id, vendor_name, vendor_store_name, shipping_method, shipping_provider, shipping_cost, shipping_status, tracking_number, tracking_url, pickup_type, collectibles_reception_status, exchange_rate_used, shipments(id, tracking_code, external_guide, shipping_status, package_number, total_packages, updated_at))
         `;
         const retry = await supabase
           .from('orders')
           .select(orderSelectFallback)
-          .eq('customer_id', user.id)
+          .or(`customer_id.eq.${user.id},user_id.eq.${user.id}`)
           .order('created_at', { ascending: false });
         ordersData = retry.data;
         error = retry.error;
@@ -1302,6 +1314,8 @@ export default function CustomerPortal() {
                 </div>
               </div>
 
+              <GuestOrderRecovery key={user?.id || 'signed-out'} email={user?.email || ''} onRecovered={async () => { setOrderFilter('all'); setShowHiddenOrders(false); await loadOrders(); }} />
+
               {/* Mensaje de Confirmación Visual Transitorio */}
               {hidingSuccessMsg && (
                 <div className="bg-emerald-500/15 border border-emerald-500/30 rounded-2xl p-4 flex items-center gap-3 text-emerald-300 text-xs font-bold animate-fade-in shadow-lg shadow-emerald-500/5">
@@ -1341,7 +1355,7 @@ export default function CustomerPortal() {
                       ¡Tu vitrina de pedidos está lista para empezar!
                     </h3>
                     <p className="text-sm text-slate-400 max-w-md mx-auto mb-6">
-                      Aún no realizaste compras en Collectibles. Explora las figuras de tus universos favoritos o aprovecha tu franquicia USA de USD 800.
+                      No encontramos pedidos vinculados a esta cuenta. Si compraste como invitado con este correo, usá Recuperar pedidos anteriores. Si usaste otro correo, contactanos con tu número de pedido.
                     </p>
                     <div className="flex flex-wrap items-center justify-center gap-3">
                       <Link 
@@ -1349,6 +1363,9 @@ export default function CustomerPortal() {
                         className="px-6 py-3 rounded-2xl bg-[#f00856] hover:bg-[#d0074b] text-white text-xs font-black uppercase tracking-wider flex items-center gap-2 shadow-lg shadow-[#f00856]/30 transition transform hover:scale-105"
                       >
                         <ShoppingCart className="w-4 h-4" /> Ir a la Tienda de Figuras
+                      </Link>
+                      <Link to="/contact" className="px-6 py-3 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-white text-xs font-black uppercase tracking-wider transition">
+                        No encuentro mi pedido
                       </Link>
                       <button
                         onClick={() => setActiveTab('franchise')}
@@ -1404,7 +1421,7 @@ export default function CustomerPortal() {
                     </Link>
                   </div>
                 </div>
-              ) : (
+              ) : ordersError ? null : (
             <div className="space-y-4">
               {filteredOrders.length === 0 ? (
                 <div className="bg-white/5 border border-white/10 rounded-2xl p-8 text-center">
@@ -2563,9 +2580,9 @@ export default function CustomerPortal() {
                 </h4>
                 <div className="space-y-2">
                   {selectedDetailOrder.order_suborders.map((sub: any) => {
-                    const storeName = sub.vendor_store?.store_name || sub.vendor?.store_name || 'Collectibles';
-                    const latestShip = Array.isArray(sub.shipments) ? sub.shipments[0] : null;
-                    const shipStatus = String(latestShip?.shipping_status || '').toLowerCase();
+                    const storeName = sub.vendor_store?.store_name || sub.vendor?.store_name || sub.vendor_store_name || sub.vendor_name || 'Collectibles';
+                    const latestShip = Array.isArray(sub.shipments) ? [...sub.shipments].sort((a, b) => Date.parse(b.updated_at || '') - Date.parse(a.updated_at || ''))[0] : null;
+                    const shipStatus = String(latestShip?.shipping_status || sub.shipping_status || '').toLowerCase();
                     const subStatus = String(sub.status || '').toLowerCase();
                     const payStatus = String(selectedDetailOrder.payment_status || '').toLowerCase();
                     const isPaid = payStatus === 'approved' || payStatus === 'paid' || selectedDetailOrder.status === 'confirmed';
@@ -2624,7 +2641,7 @@ export default function CustomerPortal() {
                       stageClass = 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30';
                     }
 
-                    const trackingId = sub.tracking_number || latestShip?.tracking_code || null;
+                    const trackingId = sub.tracking_number || latestShip?.tracking_code || latestShip?.external_guide || null;
 
                     return (
                       <div key={sub.id} className="p-3.5 rounded-xl bg-white/5 border border-white/5 text-xs space-y-1.5">
@@ -2653,12 +2670,10 @@ export default function CustomerPortal() {
                               <b className="text-blue-400 font-mono">{trackingId}</b>
                             </span>
                           )}
-                          {sub.estimated_delivery_date && (
-                            <span>Entrega estimada: <b className="text-slate-200">{sub.estimated_delivery_date}</b></span>
-                          )}
+
                         </div>
-                        {(latestShip?.tracking_url || sub.tracking_url) && (
-                          <a href={latestShip?.tracking_url || sub.tracking_url} target="_blank" rel="noopener noreferrer" className="text-primary-400 hover:underline block text-[11px] font-bold mt-1">
+                        {sub.tracking_url && (
+                          <a href={sub.tracking_url} target="_blank" rel="noopener noreferrer" className="text-primary-400 hover:underline block text-[11px] font-bold mt-1">
                             Seguir paquete en tiempo real →
                           </a>
                         )}
