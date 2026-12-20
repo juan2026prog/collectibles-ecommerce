@@ -487,18 +487,38 @@ export async function wsGetPegote(
   // Validate SOAP faults first
   checkSoapFault(xml);
 
-  let base64 = (parseXmlTag(xml, 'wsGetPegoteResult') || parseXmlTag(xml, 'Pegote') || '').trim();
-  if (base64.includes('&lt;Pegote&gt;')) {
-    const m = base64.match(/&lt;Pegote&gt;([\s\S]*?)&lt;\/Pegote&gt;/i);
-    if (m) base64 = m[1];
-  } else if (base64.includes('<Pegote>')) {
-    const m = base64.match(/<Pegote>([\s\S]*?)<\/Pegote>/i);
-    if (m) base64 = m[1];
+  let rawResult = (parseXmlTag(xml, 'Pegote') || parseXmlTag(xml, 'wsGetPegoteResult') || '').trim();
+  const pegoteMatch = rawResult.match(/<Pegote[^>]*>([\s\S]*?)<\/Pegote>/i) || rawResult.match(/&lt;Pegote[^&]*&gt;([\s\S]*?)&lt;\/Pegote&gt;/i);
+  if (pegoteMatch) {
+    rawResult = pegoteMatch[1].trim();
   }
-  base64 = base64.replace(/-/g, '+').replace(/_/g, '/').replace(/[^A-Za-z0-9+/=]/g, '');
-  if (base64 && base64.length % 4 !== 0) {
-    base64 = base64.padEnd(Math.ceil(base64.length / 4) * 4, '=');
-  }
+
+  const extractFromAny = (val: unknown): string => {
+    if (!val) return '';
+    if (typeof val === 'string') {
+      const s = val.trim();
+      const innerMatch = s.match(/<Pegote[^>]*>([\s\S]*?)<\/Pegote>/i) || s.match(/&lt;Pegote[^&]*&gt;([\s\S]*?)&lt;\/Pegote&gt;/i);
+      if (innerMatch) return extractFromAny(innerMatch[1]);
+      if (s.startsWith('{') || s.startsWith('[')) {
+        try {
+          return extractFromAny(JSON.parse(s));
+        } catch {
+          return '';
+        }
+      }
+      const clean = s.replace(/^data:application\/pdf;base64,/i, '').replace(/-/g, '+').replace(/_/g, '/').replace(/[^A-Za-z0-9+/=]/g, '');
+      return clean.length % 4 === 0 ? clean : clean.padEnd(Math.ceil(clean.length / 4) * 4, '=');
+    }
+    if (typeof val === 'object') {
+      const obj = val as any;
+      if (Array.isArray(obj)) return extractFromAny(obj[0]);
+      if (Array.isArray(obj.data) && obj.data.length > 0) return extractFromAny(obj.data[0]);
+      return extractFromAny(obj.Pegote || obj.wsGetPegoteResult || obj.base64 || '');
+    }
+    return '';
+  };
+
+  const base64 = extractFromAny(rawResult);
 
   if (isDebugEnabled()) {
     console.log(`[DAC DEBUG] Parsed Pegote Base64: ${base64 ? '(Found, length: ' + base64.length + ')' : '(Not Found)'}`);

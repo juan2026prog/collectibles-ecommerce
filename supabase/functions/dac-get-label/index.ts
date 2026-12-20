@@ -188,13 +188,17 @@ serve(async (req) => {
     const extractedB64 = pStart !== -1
       ? (pEnd > pStart ? rawLabelBase64.slice(pStart + 8, pEnd) : rawLabelBase64.slice(pStart + 8))
       : rawLabelBase64;
-    const cleanB64 = extractedB64.replace(/-/g, '+').replace(/_/g, '/').replace(/[^A-Za-z0-9+/=]/g, '');
+    let cleanB64 = extractedB64.replace(/-/g, '+').replace(/_/g, '/').replace(/[^A-Za-z0-9+/=]/g, '');
+    const jvIdx = cleanB64.indexOf('JVBERi0');
+    if (jvIdx > 0) {
+      cleanB64 = cleanB64.slice(jvIdx);
+    }
     const labelBase64 = cleanB64.length % 4 === 0 ? cleanB64 : cleanB64.padEnd(Math.ceil(cleanB64.length / 4) * 4, '=');
 
     // Convert and Upload
     const binaryString = atob(labelBase64);
     if (!binaryString.startsWith("%PDF")) {
-      throw new Error(`Invalid PDF: Decoded content does not start with %PDF magic bytes. Preview: ${binaryString.slice(0, 80).replace(/[^\x20-\x7E]/g, '?')}`);
+      throw new Error("Invalid PDF: Decoded content does not start with %PDF magic bytes.");
     }
 
     const bytes = new Uint8Array(binaryString.length);
