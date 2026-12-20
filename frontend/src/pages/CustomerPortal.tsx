@@ -30,7 +30,7 @@ import {
   removeAddressAtIndex,
 } from '../lib/addressNormalization';
 import { printOrderDetail } from '../lib/orderPrint';
-import { GuestOrderRecovery, claimStoredGuestOrders } from '../components/customer/GuestOrderRecovery';
+import { claimStoredGuestOrders } from '../components/customer/GuestOrderRecovery';
 
 function getOrderItemImage(item: any): string {
   const img = item.products?.images?.[0];
@@ -221,8 +221,8 @@ export default function CustomerPortal() {
     setOrdersLoading(true);
     setOrdersError(null);
     try {
-      // The original checkout token proves possession even for password accounts that have not verified email.
-      // Existing orders remain available if the optional recovery endpoint is temporarily unavailable.
+      // Reconcile guest orders automatically using the original checkout proof or verified login.
+      // Existing owned orders remain visible if the reconciliation endpoint is temporarily unavailable.
       if (guestClaimAttempt.current !== user.id) {
         guestClaimAttempt.current = user.id;
         try { await claimStoredGuestOrders(); } catch { guestClaimAttempt.current = null; }
@@ -1313,8 +1313,6 @@ export default function CustomerPortal() {
                   </button>
                 </div>
               </div>
-
-              <GuestOrderRecovery key={user?.id || 'signed-out'} email={user?.email || ''} onRecovered={async () => { setOrderFilter('all'); setShowHiddenOrders(false); await loadOrders(); }} />
 
               {/* Mensaje de Confirmación Visual Transitorio */}
               {hidingSuccessMsg && (
