@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { getVerifiedCheckoutAccountId } from '../../../supabase/functions/_shared/checkout-account';
+import { rememberCheckoutAuthReturn, consumeCheckoutAuthReturn, clearCheckoutAuthReturn } from '../lib/checkout-auth';
 import { classifyCheckoutHandoff, withCheckoutTimeout } from '../lib/checkout-navigation';
 
 const orderId = '55555555-5555-4555-8555-555555555505';
@@ -30,5 +32,32 @@ describe('checkout navigation financial guard', () => {
   });
   it('bounds an unavailable status response', async () => {
     await expect(withCheckoutTimeout(new Promise(() => {}), 5)).rejects.toThrow('demoró');
+  });
+});
+
+describe('mandatory checkout account', () => {
+  const id = '44444444-4444-4444-8444-444444444444';
+  it('rejects missing, anonymous or non-user credentials', () => {
+    expect(getVerifiedCheckoutAccountId(null)).toBeNull();
+    expect(getVerifiedCheckoutAccountId(undefined)).toBeNull();
+    expect(getVerifiedCheckoutAccountId({id:'service_role'})).toBeNull();
+    expect(getVerifiedCheckoutAccountId({id,is_anonymous:true})).toBeNull();
+    expect(getVerifiedCheckoutAccountId({id,is_anonymous:false})).toBe(id);
+    expect(getVerifiedCheckoutAccountId({id})).toBe(id);
+  });
+  it('restores checkout once, expires the marker and tolerates blocked storage', () => {
+    const values = new Map<string,string>();
+    vi.stubGlobal('sessionStorage', {getItem:(k:string)=>values.get(k)??null,setItem:(k:string,v:string)=>values.set(k,v),removeItem:(k:string)=>values.delete(k)});
+    try {
+      expect(consumeCheckoutAuthReturn()).toBe(false);
+      rememberCheckoutAuthReturn();
+      expect(consumeCheckoutAuthReturn()).toBe(true);
+      expect(consumeCheckoutAuthReturn()).toBe(false);
+      rememberCheckoutAuthReturn();
+      clearCheckoutAuthReturn();
+      expect(consumeCheckoutAuthReturn()).toBe(false);
+      values.set('collectibles_checkout_auth_return_v1', String(Date.now()-31*60*1000));
+      expect(consumeCheckoutAuthReturn()).toBe(false);
+    } finally { vi.unstubAllGlobals(); }
   });
 });

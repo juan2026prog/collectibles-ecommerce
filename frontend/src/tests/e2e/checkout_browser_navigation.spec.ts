@@ -9,9 +9,18 @@ const cors = {
   'access-control-allow-methods': 'GET, POST, OPTIONS',
   'access-control-allow-headers': '*',
 };
+const accountId = '44444444-4444-4444-8444-444444444444';
+const accountEmail = 'qa@example.test';
+const authStorageKey = 'sb-placeholder-auth-token';
+const qaUser = { id: accountId, email: accountEmail, aud: 'authenticated', role: 'authenticated', app_metadata: { provider: 'email', providers: ['email'] }, user_metadata: {}, created_at: '2026-01-01T00:00:00Z', is_anonymous: false };
+const makeQaSession = () => {
+  const exp = Math.floor(Date.now() / 1000) + 3600;
+  const encoded = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url');
+  return { access_token: encoded({alg:'HS256',typ:'JWT'})+'.'+encoded({sub:accountId,email:accountEmail,role:'authenticated',exp,aud:'authenticated'})+'.fixture', token_type:'bearer', refresh_token:'fixture-refresh-token',expires_in:3600,expires_at:exp,user:qaUser };
+};
 const cart = [{ product_id: 'qa-product', variant_id: 'qa-variant', title: 'Producto QA', price: 5, currency: 'UYU', quantity: 1 }];
 
-async function fixture(page: Page, provider: string) {
+async function fixture(page: Page, provider: string, authenticated = true) {
   let statusReads = 0;
   let newOrders = 0;
   let newPayments = 0;
@@ -31,11 +40,15 @@ async function fixture(page: Page, provider: string) {
     if (url.origin === gateway) return route.fulfill({ contentType: 'text/html', body: '<h1>Pasarela de prueba</h1>' });
     if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
     const json = (value: unknown) => route.fulfill({ status: 200, headers: cors, contentType: 'application/json', body: JSON.stringify(value) });
+    if (url.pathname.endsWith('/auth/v1/user')) return json(qaUser);
     if (url.pathname.endsWith('/get-order-status')) {
       statusReads++;
       return json({ order: { id: activeOrderId, status: 'awaiting_payment', payment_method: currentProvider, payment_status: 'redirected', capabilities: { scenario: 'not_paid', can_retry_payment: true, can_switch_gateway: true } } });
     }
     if (url.pathname.endsWith('/create-order')) {
+      if (request.postDataJSON().checkout_account_id !== accountId || !request.headers()['authorization']?.includes('.fixture')) {
+        return route.fulfill({status:401,headers:cors,json:{error:'CHECKOUT_AUTH_REQUIRED'}});
+      }
       newOrders++;
       currentProvider = request.postDataJSON().payment_method;
       activeOrderId = newOrders === 1 ? orderId : '55555555-5555-4555-8555-555555555506';
@@ -61,11 +74,12 @@ async function fixture(page: Page, provider: string) {
     }
     return json([]);
   });
-  await page.addInitScript(items => {
+  await page.addInitScript(({items, account, storageKey}) => {
     if (location.origin !== 'http://localhost:5173') return;
     if (!localStorage.getItem('cart')) localStorage.setItem('cart', JSON.stringify(items));
+    if (account && !localStorage.getItem(storageKey)) localStorage.setItem(storageKey, JSON.stringify(account));
     sessionStorage.setItem('geoip_detected', 'true');
-  }, cart);
+  }, {items:cart, account:authenticated ? makeQaSession() : null, storageKey:authStorageKey});
   return { counts: () => ({ statusReads, newOrders, newPayments, resumes, closures }), releasePayment, blockRecovery: () => { recoveryBlocked = true; } };
 }
 
@@ -192,4 +206,41 @@ test('MP back → Handy with unverified payment never creates new order',async({
   expect(f.counts().closures).toBe(1);
   expect(f.counts().newOrders).toBe(1);
   expect(f.counts().newPayments).toBe(1);
+});
+
+test('anonymous visitor must sign in before checkout and keeps their cart', async ({ page }) => {
+  const f = await fixture(page, 'handy', false);
+  await page.goto('/checkout');
+  await expect(page.getByTestId('checkout-account-required')).toBeVisible({timeout:15000});
+  await expect(page.getByRole('button', {name:'Continuar con Google'})).toBeVisible();
+  await expect(page.getByRole('link', {name:'Iniciar sesión o crear cuenta'})).toHaveAttribute('href', '/login?redirect=%2Fcheckout');
+  await expect(page.getByRole('button', {name:'Finalizar compra'})).toHaveCount(0);
+  expect(f.counts().newOrders).toBe(0);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cart') || '[]').length)).toBe(1);
+  await page.getByRole('link', {name:'Iniciar sesión o crear cuenta'}).click();
+  await expect(page).toHaveURL(/\/login\?redirect=%2Fcheckout/);
+});
+
+test('prior guest checkout can still be consulted without creating a new order', async ({page}) => {
+  const f = await fixture(page, 'handy', false);
+  await page.addInitScript(({key, id}) => {
+    if(location.origin === 'http://localhost:5173') sessionStorage.setItem(key, JSON.stringify({orderId:id,provider:'handy'}));
+  }, {key:markerKey,id:orderId});
+  await page.goto('/checkout');
+  await expect(page.getByRole('link',{name:'Consultar el estado de una compra anterior'})).toHaveAttribute('href', '/checkout/success?order_id='+orderId+'&provider=handy&checkout_return=1');
+  expect(f.counts().newOrders).toBe(0);
+});
+
+test('confirmed OAuth return restores checkout and the existing cart', async ({page}) => {
+  await fixture(page, 'handy', true);
+  // Mock the SDK's already-established session after the real OAuth callback.
+  // The provider itself is not contacted from CI.
+  await page.addInitScript(() => {
+    if (location.origin === 'http://localhost:5173' && location.pathname === '/') sessionStorage.setItem('collectibles_checkout_auth_return_v1', String(Date.now()));
+  });
+  await page.goto('/');
+  await expect(page).toHaveURL(/\/checkout$/, {timeout:15000});
+  await expect(page.locator('.checkout-step-content')).toBeVisible();
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cart') || '[]').length)).toBe(1);
+  expect(await page.evaluate(() => sessionStorage.getItem('collectibles_checkout_auth_return_v1'))).toBeNull();
 });

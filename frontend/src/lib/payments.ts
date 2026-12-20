@@ -102,10 +102,10 @@ async function getAuthHeaders() {
 
 export async function createCheckoutOrder(params: CreateOrderParams, expectedAccountId?: string) {
   const { data: { session }, error } = await supabase.auth.getSession();
-  if (error || (expectedAccountId && session?.user?.id !== expectedAccountId)) {
+  if (error || !session?.user?.id || session.user.is_anonymous || (expectedAccountId && session.user.id !== expectedAccountId)) {
     throw new Error('Tu sesión cambió o venció. Volvé a iniciar sesión antes de confirmar el pedido.');
   }
-  const checkoutAccountId = session?.user?.id;
+  const checkoutAccountId = session.user.id;
   const authHeaders = {
     'Content-Type': 'application/json',
     'Authorization': `Bearer ${session?.access_token || ANON_KEY}`,
@@ -113,7 +113,7 @@ export async function createCheckoutOrder(params: CreateOrderParams, expectedAcc
   };
   if (params.payment_method === 'mercadopago') {
     return withRecoverableCheckout(
-      { ...params, customer_scope: checkoutAccountId || 'guest' },
+      { ...params, customer_scope: checkoutAccountId },
       async (requestKey) => createCheckoutOrderRequest(params, authHeaders, checkoutAccountId, requestKey)
     );
   }
