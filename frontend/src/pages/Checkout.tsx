@@ -2983,7 +2983,7 @@ export default function Checkout() {
         suborders_shipping: subordersShippingPayload,
         expected_shipping_cost: !hasUnquotedShipping && form.country !== 'Argentina' ? shipping : undefined,
         logistics_consent: form.country === 'Argentina' ? form.consent : undefined,
-      });
+      }, user?.id);
 
       console.log("create-order success:", order);
 
