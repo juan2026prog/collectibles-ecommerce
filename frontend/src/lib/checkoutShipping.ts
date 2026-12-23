@@ -8,6 +8,7 @@ import {
   type LogibotBarrioCacheRow,
 } from '../utils/uruguayLocations';
 import { resolveFlexGlobalStatusFromSettings } from './flexSchedule';
+import { evaluateFreeShippingPolicy } from './freeShippingPolicy';
 
 export type CheckoutShippingMethodId =
   | 'delivery'
@@ -337,6 +338,27 @@ export function evaluateFlexAvailabilityForPackage(params: {
   } = params;
 
   const isPlatform = storeKey === 'collectibles' || storeKey === 'platform';
+  const effectiveFlexFreeEval = evaluateFreeShippingPolicy({
+    isPlatformOrder: isPlatform,
+    platformConfig: {
+      enabled: freeShippingThreshold > 0,
+      threshold: freeShippingThreshold,
+    },
+    vendorShippingSettings: vendorData?.shipping_settings,
+    storeShippingSettings: vendorData?.store_shipping_settings,
+    eligibleSubtotal: subtotal,
+    shippingMethod: 'flex',
+    destinationDepartment: department,
+    storeId: vendorData?.vendor_store_id || vendorData?.vendor_id,
+  });
+  const effectiveFlexThreshold = effectiveFlexFreeEval.isFreeShipping
+    ? Math.max(1, subtotal)
+    : effectiveFlexFreeEval.thresholdAmount > 0
+    ? effectiveFlexFreeEval.thresholdAmount
+    : 0;
+  // Pass 0 when not free (e.g., method excluded or below threshold) so calculateShipping never uses global threshold for vendors
+  const thresholdForCalc = effectiveFlexFreeEval.isFreeShipping ? effectiveFlexThreshold : 0;
+
   const hasByoc = !isPlatform && Boolean(vendorData?.has_soydelivery_byoc);
   const vendorFlexEnabled = isPlatform
     ? true
@@ -356,7 +378,7 @@ export function evaluateFlexAvailabilityForPackage(params: {
       { globalEnabled: globalSdOn, enabledZones }
     );
     const cost = cov.available
-      ? calculateShipping(cityOrBarrio, department, subtotal, freeShippingThreshold, {
+      ? calculateShipping(cityOrBarrio, department, subtotal, thresholdForCalc, {
           near: settings['shipping_soydelivery_price_near'] ? Number(settings['shipping_soydelivery_price_near']) : undefined,
           medium: settings['shipping_soydelivery_price_medium'] ? Number(settings['shipping_soydelivery_price_medium']) : undefined,
           far: settings['shipping_soydelivery_price_far'] ? Number(settings['shipping_soydelivery_price_far']) : undefined,
@@ -391,12 +413,12 @@ export function evaluateFlexAvailabilityForPackage(params: {
       medium: settings['shipping_logibot_price_medium'] ? Number(settings['shipping_logibot_price_medium']) : 200,
       far: settings['shipping_logibot_price_far'] ? Number(settings['shipping_logibot_price_far']) : 290,
     };
-    const isFree = freeShippingThreshold > 0 && subtotal >= freeShippingThreshold;
+    const isFree = effectiveFlexFreeEval.isFreeShipping;
     const zone = getSoyDeliveryZoneForLocation(department, cityOrBarrio);
     const cost = isFree
       ? 0
       : zone
-      ? calculateShipping(cityOrBarrio, department, subtotal, freeShippingThreshold, prices)
+      ? calculateShipping(cityOrBarrio, department, subtotal, 0, prices)
       : prices.near;
     return { available: true, provider: 'logibot', mode: 'platform', cost };
   }
@@ -409,7 +431,7 @@ export function evaluateFlexAvailabilityForPackage(params: {
     { globalEnabled: true, enabledZones }
   );
   const cost = cov.available
-    ? calculateShipping(cityOrBarrio, department, subtotal, freeShippingThreshold, {
+    ? calculateShipping(cityOrBarrio, department, subtotal, thresholdForCalc, {
         near: settings['shipping_soydelivery_price_near'] ? Number(settings['shipping_soydelivery_price_near']) : undefined,
         medium: settings['shipping_soydelivery_price_medium'] ? Number(settings['shipping_soydelivery_price_medium']) : undefined,
         far: settings['shipping_soydelivery_price_far'] ? Number(settings['shipping_soydelivery_price_far']) : undefined,

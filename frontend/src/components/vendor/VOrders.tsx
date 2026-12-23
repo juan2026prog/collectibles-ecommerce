@@ -44,6 +44,7 @@ export default function VOrders() {
 
   // Quick Filter State
   const [quickFilter, setQuickFilter] = useState<'all' | 'pending' | 'prepared' | 'dispatched'>('all');
+  const [shippingFilter, setShippingFilter] = useState<'all' | 'buyer_paid' | 'vendor_free' | 'collectibles_subsidized' | 'pickup'>('all');
   
   // Preparation Bottom Sheet State
   const [showPrepareModal, setShowPrepareModal] = useState(false);
@@ -403,15 +404,37 @@ Referencias: ${addressObj.reference || 'N/A'}
         >
           Despachados ({suborders.filter(s => s.status === 'despachado').length})
         </button>
+        <select
+          aria-label="Filtrar por modalidad de envío"
+          value={shippingFilter}
+          onChange={(e) => setShippingFilter(e.target.value as any)}
+          className="px-3 py-1.5 rounded-full text-xs font-bold bg-white text-gray-700 border border-gray-200 min-h-[36px]"
+        >
+          <option value="all">Envío: Todos</option>
+          <option value="buyer_paid">Envío pagado por el cliente</option>
+          <option value="vendor_free">Envío gratis asumido por la tienda</option>
+          <option value="collectibles_subsidized">Envío subsidiado por Collectibles</option>
+          <option value="pickup">Retiro en local</option>
+        </select>
       </div>
 
       {/* Orders Responsive List */}
       <ResponsiveDataList
         items={suborders.filter(sub => {
           const isApproved = sub.parentOrder?.payment_status === 'approved' || sub.parentOrder?.status === 'paid';
-          if (quickFilter === 'pending') return isApproved && (!sub.status || sub.status === 'pendiente' || sub.status === 'preparando');
-          if (quickFilter === 'prepared') return sub.status === 'preparado';
-          if (quickFilter === 'dispatched') return sub.status === 'despachado';
+          if (quickFilter === 'pending' && !(isApproved && (!sub.status || sub.status === 'pendiente' || sub.status === 'preparando'))) return false;
+          if (quickFilter === 'prepared' && sub.status !== 'preparado') return false;
+          if (quickFilter === 'dispatched' && sub.status !== 'despachado') return false;
+
+          if (shippingFilter !== 'all') {
+            const isPickup = sub.shipping_method === 'pickup';
+            const isFree = Boolean(sub.free_shipping_applied) && !isPickup;
+            const isSubsidized = isFree && sub.shipping_subsidy_payer === 'collectibles';
+            if (shippingFilter === 'pickup' && !isPickup) return false;
+            if (shippingFilter === 'collectibles_subsidized' && !isSubsidized) return false;
+            if (shippingFilter === 'vendor_free' && !(isFree && !isSubsidized)) return false;
+            if (shippingFilter === 'buyer_paid' && (isPickup || isFree)) return false;
+          }
           return true;
         })}
         keyExtractor={(sub) => sub.id}
@@ -951,37 +974,114 @@ Referencias: ${addressObj.reference || 'N/A'}
                     </form>
                   </div>
 
-                  {/* SECTION 5: RESUMEN FINANCIERO DEL VENDOR */}
-                  <div className="bg-white p-5 rounded-2xl border border-gray-200 shadow-sm space-y-3">
-                    <h4 className="text-xs font-black text-gray-500 uppercase tracking-wider flex items-center gap-2 border-b border-gray-100 pb-2">
-                      <DollarSign className="w-4 h-4 text-emerald-600" /> Resumen Financiero de la Suborden
-                    </h4>
+                  {/* SECTION 5: RESUMEN COMERCIAL Y LOGÍSTICO DEL VENDOR */}
+                  {(() => {
+                    const sub = detailData.suborder;
+                    const isPickup = sub?.shipping_method === 'pickup';
+                    const isFree = Boolean(sub?.free_shipping_applied) && !isPickup;
+                    const isSubsidized = isFree && sub?.shipping_subsidy_payer === 'collectibles';
+                    const chargedToCustomer = Number(sub?.shipping_charged_to_customer ?? sub?.shipping_cost ?? 0);
+                    const estCost = sub?.shipping_provider_cost_estimated !== null && sub?.shipping_provider_cost_estimated !== undefined
+                      ? Number(sub.shipping_provider_cost_estimated)
+                      : null;
+                    const realCost = sub?.shipping_provider_cost_real !== null && sub?.shipping_provider_cost_real !== undefined && Number(sub.shipping_provider_cost_real) > 0
+                      ? Number(sub.shipping_provider_cost_real)
+                      : null;
+                    const indicatorLabel = isPickup
+                      ? 'Retiro en local'
+                      : isSubsidized
+                      ? 'Envío subsidiado por Collectibles'
+                      : isFree
+                      ? 'Envío gratis asumido por la tienda'
+                      : 'Envío pagado por el cliente';
+                    const indicatorClass = isPickup
+                      ? 'bg-slate-100 text-slate-700 border-slate-200'
+                      : isSubsidized
+                      ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                      : isFree
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : 'bg-sky-50 text-sky-800 border-sky-200';
 
-                    <div className="space-y-1.5 text-xs text-gray-700">
-                      <div className="flex justify-between">
-                        <span>Total de tus productos:</span>
-                        <span className="font-bold">${detailData.suborder?.product_subtotal} UYU</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span>Costo de Envío Paquete:</span>
-                        <span className="font-bold">${detailData.suborder?.shipping_cost || 0} UYU</span>
-                      </div>
-                      <div className="flex justify-between text-rose-700">
-                        <span>Comisión Marketplace Collectibles (5%):</span>
-                        <span className="font-bold">-${detailData.suborder?.marketplace_fee || 0} UYU</span>
-                      </div>
-                      {Number(detailData.suborder?.payment_fee_share || 0) > 0 && (
-                        <div className="flex justify-between text-rose-700">
-                          <span>Comisión Pasarela Compartida:</span>
-                          <span className="font-bold">-${detailData.suborder?.payment_fee_share} UYU</span>
+                    return (
+                      <div className="bg-white p-5 rounded-2xl border border-gray-200 shadow-sm space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-2">
+                          <h4 className="text-xs font-black text-gray-500 uppercase tracking-wider flex items-center gap-2">
+                            <DollarSign className="w-4 h-4 text-emerald-600" /> Resumen Comercial y Logístico
+                          </h4>
+                          <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${indicatorClass}`}>
+                            {indicatorLabel}
+                          </span>
                         </div>
-                      )}
-                      <div className="border-t border-gray-200 pt-2 flex justify-between text-sm font-black text-emerald-800">
-                        <span>Neto Estimado a Cobrar:</span>
-                        <span>${detailData.suborder?.vendor_net_amount} UYU</span>
+
+                        <div className="space-y-1.5 text-xs text-gray-700">
+                          <div className="flex justify-between">
+                            <span>Importe de productos:</span>
+                            <span className="font-bold">${sub?.product_subtotal} UYU</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span>Envío cobrado al cliente:</span>
+                            <span className="font-bold">${chargedToCustomer} UYU</span>
+                          </div>
+                          <div className="flex justify-between text-rose-700">
+                            <span>Comisión Marketplace Collectibles ({sub?.marketplace_commission_rate ?? 5}%):</span>
+                            <span className="font-bold">-${sub?.marketplace_fee || 0} UYU</span>
+                          </div>
+                          {Number(sub?.payment_fee_share || 0) > 0 && (
+                            <div className="flex justify-between text-rose-700">
+                              <span>Comisión Pasarela Compartida:</span>
+                              <span className="font-bold">-${sub?.payment_fee_share} UYU</span>
+                            </div>
+                          )}
+                          <div className="border-t border-gray-200 pt-2 flex justify-between text-sm font-black text-emerald-800">
+                            <span>Neto a recibir:</span>
+                            <span>${sub?.vendor_net_amount} UYU</span>
+                          </div>
+                        </div>
+
+                        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5 text-[11px] text-slate-700">
+                          <div className="font-bold text-slate-900 uppercase text-[10px] tracking-wider mb-1">
+                            Desglose Logístico
+                          </div>
+                          <div className="flex justify-between">
+                            <span>Operador / Modalidad:</span>
+                            <span className="font-semibold">
+                              {(sub?.shipping_provider || 'N/A').toUpperCase()} ({sub?.shipping_method || 'N/A'})
+                            </span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span>Costo de transporte ({realCost !== null ? 'real' : 'estimado'}):</span>
+                            <span className="font-semibold">
+                              {realCost !== null
+                                ? `$${realCost} UYU`
+                                : estCost !== null
+                                ? `$${estCost} UYU`
+                                : sub?.shipping_provider_invoice_status === 'not_informed_byoc'
+                                ? 'Pendiente / Cuenta propia'
+                                : 'No informado'}
+                            </span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span>Responsable económico del envío:</span>
+                            <span className="font-semibold">
+                              {isPickup
+                                ? 'Sin costo (Retiro en local)'
+                                : isSubsidized
+                                ? 'Collectibles (Campaña autorizada)'
+                                : isFree
+                                ? 'Tu tienda (Envío gratis)'
+                                : 'Cliente (transferido a tu tienda)'}
+                            </span>
+                          </div>
+                          {sub?.free_shipping_reason && isFree && (
+                            <div className="flex justify-between">
+                              <span>Motivo de gratuidad:</span>
+                              <span className="font-mono text-[10px]">{sub.free_shipping_reason}</span>
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  </div>
+                    );
+                  })()}
 
                   {/* SECTION 6: HISTORIAL OPERATIVO */}
                   <div className="bg-white p-5 rounded-2xl border border-gray-200 shadow-sm space-y-3">

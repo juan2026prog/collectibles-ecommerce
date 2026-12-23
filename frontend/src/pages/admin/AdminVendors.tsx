@@ -4,6 +4,7 @@ import { Store, CheckCircle, XCircle, Clock, AlertTriangle, Search, ChevronLeft,
 import { useToast } from '../../components/admin/Toast';
 import { useConfirmModal } from '../../components/admin/ConfirmModal';
 import ResponsiveDataList from '../../components/admin/ResponsiveDataList';
+import AdminVendorShippingPolicyPanel from '../../components/admin/AdminVendorShippingPolicyPanel';
 
 export default function AdminVendors() {
   const [vendors, setVendors] = useState<any[]>([]);
@@ -1002,6 +1003,18 @@ export default function AdminVendors() {
                   </table>
                 </div>
               </div>
+
+              {/* Política de Envío y Envío Gratuito */}
+              <AdminVendorShippingPolicyPanel
+                vendor={selectedVendor}
+                onUpdated={(nextSettings) => {
+                  setSelectedVendor((prev: any) => (prev ? { ...prev, shipping_settings: nextSettings } : prev));
+                  setVendors((prev) =>
+                    prev.map((v) => (v.id === selectedVendor.id ? { ...v, shipping_settings: nextSettings } : v))
+                  );
+                }}
+                onNotify={(type, msg) => (type === 'success' ? toast.success(msg) : toast.error(msg))}
+              />
             </div>
             
             <div className="px-6 py-4 border-t border-gray-100 bg-gray-50 flex justify-end">

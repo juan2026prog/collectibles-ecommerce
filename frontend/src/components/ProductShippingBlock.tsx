@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Truck, Store, Clock } from 'lucide-react';
 import { getNextDispatchDate } from '../lib/dispatchCalculator';
 import { computeFlexScheduleFromSettings, resolveFlexGlobalStatusFromSettings } from '../lib/flexSchedule';
+import { normalizeFreeShippingPolicy } from '../lib/freeShippingPolicy';
 import { supabase } from '../lib/supabase';
 
 interface ShippingSettings {
@@ -66,6 +67,7 @@ export default function ProductShippingBlock({
         'shipping_logibot_operating_weekdays',
         'shipping_logibot_holidays',
         'shipping_holidays',
+        'free_shipping_enabled',
         'free_shipping_threshold',
       ])
       .then(({ data }) => {
@@ -130,7 +132,25 @@ export default function ProductShippingBlock({
     });
   }, [settings, isPreorder, isInternational, primaryCourierName, vendorName]);
 
-  const freeShippingThreshold = settings.free_shipping_from || settings.free_shipping?.min_amount;
+  const isPlatformProduct = isCollectibles || !vendorId || vendorId === 'platform';
+  const rawPlatformThreshold = Number(globalSettings['free_shipping_threshold'] || 0);
+  const platformFreeShippingActive =
+    globalSettings['free_shipping_enabled'] !== 'false' &&
+    Number.isFinite(rawPlatformThreshold) &&
+    rawPlatformThreshold > 0;
+  const vendorNormalizedPolicy = !isPlatformProduct
+    ? normalizeFreeShippingPolicy(vendorShippingSettings)
+    : null;
+
+  const freeShippingBannerText = isPlatformProduct
+    ? platformFreeShippingActive
+      ? `✓ Envío gratis en compras mayores a $${rawPlatformThreshold.toLocaleString('es-UY')} en Collectibles`
+      : null
+    : vendorNormalizedPolicy?.mode === 'all_orders'
+    ? '✓ Envío gratis en todas tus compras en esta tienda'
+    : vendorNormalizedPolicy?.mode === 'min_amount' && vendorNormalizedPolicy.min_amount > 0
+    ? `✓ Envío gratis en compras desde $${vendorNormalizedPolicy.min_amount.toLocaleString('es-UY')} en esta tienda`
+    : null;
 
   if (isInternational) {
     const weightKg = Number(product?.weight_kg || product?.metadata?.weight_kg || 0.5);
@@ -185,9 +205,9 @@ export default function ProductShippingBlock({
 
         <div className="text-[11px] text-slate-400 pl-6">
           Costo calculado durante el checkout según dirección.
-          {freeShippingThreshold && (
+          {freeShippingBannerText && (
             <span className="text-emerald-400 font-bold block mt-0.5">
-              ✓ Envío gratis en compras mayores a ${freeShippingThreshold}
+              {freeShippingBannerText}
             </span>
           )}
         </div>

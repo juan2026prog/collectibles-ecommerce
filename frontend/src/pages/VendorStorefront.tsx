@@ -11,6 +11,7 @@ import { useCartContext } from '../contexts/CartContext';
 import { getProductImage } from '../lib/imageUtils';
 import { Helmet } from 'react-helmet-async';
 import { resolveCartItemPrice } from '../lib/priceResolver';
+import { resolveEffectiveVendorPolicy, type FreeShippingPolicyConfig } from '../lib/freeShippingPolicy';
 import { 
   useStoreCollections, 
   useStoreFollowers, 
@@ -35,6 +36,7 @@ export default function VendorStorefront() {
   const [kycStatus, setKycStatus] = useState<string | null>(null);
   const [promotionsOptIn, setPromotionsOptIn] = useState<boolean>(false);
   const [pickupAddress, setPickupAddress] = useState<string>('');
+  const [storeFreeShippingPolicy, setStoreFreeShippingPolicy] = useState<FreeShippingPolicyConfig | null>(null);
   const [loading, setLoading] = useState(true);
 
   // Filter States from URL search params
@@ -92,11 +94,11 @@ export default function VendorStorefront() {
       setStore(storeData);
       setLoading(false);
 
-      // Fetch KYC asynchronously without blocking store load
+      // Fetch KYC & shipping policy asynchronously without blocking store load
       Promise.resolve(
         supabase
           .from('vendors')
-          .select('kyc_status, promotions_opt_in')
+          .select('kyc_status, promotions_opt_in, shipping_settings')
           .eq('id', storeData.vendor_id)
           .maybeSingle()
       )
@@ -104,6 +106,11 @@ export default function VendorStorefront() {
           if (vendorKyc) {
             setKycStatus(vendorKyc.kyc_status);
             setPromotionsOptIn(vendorKyc.promotions_opt_in || false);
+            const resolved = resolveEffectiveVendorPolicy(vendorKyc.shipping_settings, storeData.shipping_settings);
+            setStoreFreeShippingPolicy(resolved.policy);
+          } else {
+            const resolved = resolveEffectiveVendorPolicy(null, storeData.shipping_settings);
+            setStoreFreeShippingPolicy(resolved.policy);
           }
         })
         .catch(err => console.error('Error fetching vendor KYC:', err));
@@ -815,6 +822,17 @@ export default function VendorStorefront() {
                             {b.name}
                           </span>
                         ))}
+
+                        {storeFreeShippingPolicy?.mode === 'all_orders' && (
+                          <span className="text-[9px] bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 px-2.5 py-1 rounded-full uppercase tracking-wider font-black">
+                            Envío gratis en todas tus compras
+                          </span>
+                        )}
+                        {storeFreeShippingPolicy?.mode === 'min_amount' && storeFreeShippingPolicy.min_amount > 0 && (
+                          <span className="text-[9px] bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 px-2.5 py-1 rounded-full uppercase tracking-wider font-black">
+                            Envío gratis desde ${storeFreeShippingPolicy.min_amount.toLocaleString('es-UY')}
+                          </span>
+                        )}
                       </div>
 
                       {store.description && (
