@@ -3,6 +3,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.7";
 import { getCorsHeaders, handleOptions } from "../_shared/cors.ts";
 import { triggerZincVerificationIfNeeded } from "../_shared/order-payments.ts";
 import { getValidMlToken, MlAccountReauthError } from "../_shared/mlAuth.ts";
+import { resolveCategoryForMlItem } from "../_shared/mlCategoryMapper.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") || "";
 const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
@@ -398,6 +399,13 @@ async function processEvent(supabase: any, eventId: string, fetchFn: typeof fetc
           .eq('seller_id', sellerId)
           .maybeSingle();
         if (accCfg && accCfg.import_mode !== 'manual') {
+          const catRes = await resolveCategoryForMlItem(supabase, {
+            mlCategoryId: mlItem.category_id,
+            title: mlItem.title || '',
+            brand,
+            condition: mlItem.condition,
+            vendorId,
+          });
           await supabase.from('ml_raw_items').insert({
             seller_id: sellerId,
             ml_item_id: mlItemId,
@@ -409,12 +417,14 @@ async function processEvent(supabase: any, eventId: string, fetchFn: typeof fetc
             permalink: mlItem.permalink || null,
             thumbnail: (mlItem.pictures?.[0]?.secure_url || mlItem.thumbnail || '').replace('http://', 'https://'),
             status: 'pending',
-            import_state: 'new',
+            import_state: catRes.categoryId ? 'ready' : 'new',
             ml_status: mlItem.status || 'active',
             sku: sellerSku,
             gtin,
             brand,
             ml_category_id: mlItem.category_id || null,
+            suggested_category_id: catRes.categoryId,
+            suggested_subcategory_id: catRes.subcategoryId,
             ml_last_updated_at: mlItem.last_updated || new Date().toISOString(),
             raw_payload: mlItem,
           });
@@ -446,7 +456,8 @@ async function processEvent(supabase: any, eventId: string, fetchFn: typeof fetc
 
         // Out-of-order event guard
         const lastEventMs = link.last_ml_event_at ? new Date(link.last_ml_event_at).getTime() : 0;
-        if (lastEventMs > eventSentAtMs) {
+        const lastLocalSyncMs = link.last_local_stock_sync_at ? new Date(link.last_local_stock_sync_at).getTime() : 0;
+        if (lastEventMs > eventSentAtMs || lastLocalSyncMs > eventSentAtMs) {
           continue;
         }
 

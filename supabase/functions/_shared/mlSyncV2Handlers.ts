@@ -451,22 +451,36 @@ export async function handleMlSyncV2Action(params: {
     };
   }
 
-  // ── 4. INCREMENTAL SYNC RECENT (Fetches latest N items from ML without full scan) ──
+  // ── 4. INCREMENTAL SYNC RECENT (Supports offset & sync_all pagination beyond 50/100) ──
   if (action === "incremental_sync_recent") {
     const token = await getValidMlToken(supabase, ctx.sellerId, fetchFn);
     const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
-    const limit = Math.min(100, Math.max(10, Number(body.limit || 50)));
+    const syncAll = Boolean(body.sync_all);
+    const pageLimit = Math.min(100, Math.max(10, Number(body.limit || 50)));
+    const maxItems = syncAll ? Math.min(2000, Number(body.max_items || 1000)) : pageLimit;
     const statusFilter = body.ml_status && body.ml_status !== "all" ? `&status=${encodeURIComponent(body.ml_status)}` : "";
     const orderBy = body.order_by || "last_updated_desc";
 
-    const searchUrl = `https://api.mercadolibre.com/users/${ctx.sellerId}/items/search?orders=${orderBy}&limit=${limit}&offset=0${statusFilter}`;
-    const searchRes = await fetchFn(searchUrl, { headers });
-    const searchData = await searchRes.json();
-    if (!searchRes.ok) {
-      throw new Error(searchData.message || `Error consultando publicaciones en ML (HTTP ${searchRes.status})`);
+    const ids: string[] = [];
+    let offset = Math.max(0, Number(body.offset || 0));
+    let totalOnMl = 0;
+
+    while (ids.length < maxItems) {
+      const batchLim = Math.min(50, maxItems - ids.length);
+      const searchUrl = `https://api.mercadolibre.com/users/${ctx.sellerId}/items/search?orders=${orderBy}&limit=${batchLim}&offset=${offset}${statusFilter}`;
+      const searchRes = await fetchFn(searchUrl, { headers });
+      const searchData = await searchRes.json();
+      if (!searchRes.ok) {
+        throw new Error(searchData.message || `Error consultando publicaciones en ML (HTTP ${searchRes.status})`);
+      }
+      totalOnMl = Number(searchData.paging?.total || 0);
+      const pageIds: string[] = searchData.results || [];
+      if (!pageIds.length) break;
+      ids.push(...pageIds);
+      offset += pageIds.length;
+      if (offset >= totalOnMl || !syncAll) break;
     }
 
-    const ids: string[] = searchData.results || [];
     const staged: any[] = [];
 
     // Fetch existing rows so we NEVER overwrite draft_overrides or import_state='linked'
@@ -549,7 +563,8 @@ export async function handleMlSyncV2Action(params: {
     return {
       success: true,
       synced_count: staged.length,
-      total_on_ml: searchData.paging?.total || ids.length,
+      total_on_ml: totalOnMl || ids.length,
+      next_offset: offset,
     };
   }
 
@@ -686,6 +701,7 @@ export async function handleMlSyncV2Action(params: {
     const batchId = crypto.randomUUID();
 
     for (const raw of rawRows || []) {
+      let createdProductId: string | null = null;
       try {
         // Idempotency: check if already linked
         const { data: existingLink } = await supabase
@@ -711,128 +727,240 @@ export async function handleMlSyncV2Action(params: {
           ? calculateTargetPrice(mlPrice, d.price_rule)
           : mlPrice;
         const categoryId = d.category_id || raw.suggested_category_id || null;
-        const brand = d.brand || raw.brand || "Genérica";
+        const brandName = d.brand || raw.brand || null;
         const condition = d.condition || raw.raw_payload?.condition || "new";
         const syncStock = d.sync_stock !== undefined ? Boolean(d.sync_stock) : ctx.stockSyncEnabled;
         const syncPrice = Boolean(d.sync_price);
+        const linkExistingProductId: string | null = d.link_existing_product_id || body.link_existing_product_id || null;
+
+        // Resolve brand_id from real brands table
+        let resolvedBrandId: string | null = d.brand_id || null;
+        if (!resolvedBrandId && brandName) {
+          const { data: bRow } = await supabase
+            .from("brands")
+            .select("id")
+            .ilike("name", brandName.trim())
+            .limit(1)
+            .maybeSingle();
+          resolvedBrandId = bRow?.id || null;
+        }
 
         const pictures: string[] = Array.isArray(raw.raw_payload?.pictures)
           ? raw.raw_payload.pictures.map((p: any) => (p.secure_url || p.url || "").replace("http://", "https://")).filter(Boolean)
           : raw.thumbnail
-          ? [raw.thumbnail]
+          ? [raw.thumbnail.replace("http://", "https://")]
           : [];
 
-        const uniqueSlug = `${slugifyTitle(title)}-${raw.ml_item_id.toLowerCase()}`;
         const stockQty = d.channel_stock_limit !== undefined && d.channel_stock_limit !== null
           ? Math.min(Number(raw.available_quantity || 0), Number(d.channel_stock_limit))
           : Number(raw.available_quantity || 0);
 
-        const { data: prod, error: pErr } = await supabase
-          .from("products")
-          .insert({
-            title,
-            slug: uniqueSlug,
-            description,
-            base_price: webPrice,
-            category_id: categoryId,
-            brand,
-            condition,
-            is_active: publishMode === "active",
-            is_international: false,
-            vendor_id: ctx.vendorId,
-            vendor_store_id: ctx.defaultStoreId,
-            ml_item_id: raw.ml_item_id,
-            images: pictures,
-            thumbnail_url: pictures[0] || raw.thumbnail || null,
-          })
-          .select("id")
-          .single();
-        if (pErr) throw pErr;
+        let targetProductId: string;
+        if (linkExistingProductId) {
+          // Verify ownership or shared catalog access
+          const { data: existingProd, error: epErr } = await supabase
+            .from("products")
+            .select("id, vendor_id")
+            .eq("id", linkExistingProductId)
+            .single();
+          if (epErr || !existingProd) throw new Error("El producto existente seleccionado no fue encontrado.");
+          if (ctx.vendorId && existingProd.vendor_id && existingProd.vendor_id !== ctx.vendorId) {
+            throw new Error("Acceso denegado: no podés vincular publicaciones a productos privados de otro vendedor.");
+          }
+          targetProductId = existingProd.id;
+        } else {
+          const uniqueSlug = `${slugifyTitle(title)}-${raw.ml_item_id.toLowerCase()}`;
+          const { data: prod, error: pErr } = await supabase
+            .from("products")
+            .insert({
+              title,
+              slug: uniqueSlug,
+              description,
+              base_price: webPrice,
+              category_id: categoryId,
+              brand_id: resolvedBrandId,
+              condition,
+              status: publishMode === "active" ? "published" : "draft",
+              is_active: publishMode === "active",
+              vendor_id: ctx.vendorId,
+              vendor_store_id: ctx.defaultStoreId,
+              ml_item_id: raw.ml_item_id,
+              ml_category_id: raw.ml_category_id || null,
+              ml_status: raw.ml_status || "active",
+              ml_permalink: raw.permalink || null,
+              ml_last_sync: new Date().toISOString(),
+            })
+            .select("id")
+            .single();
+          if (pErr || !prod) throw new Error(pErr?.message || "No se pudo crear el producto.");
+          createdProductId = prod.id;
+          targetProductId = prod.id;
+
+          if (pictures.length > 0) {
+            const imgRows = pictures.slice(0, 10).map((url, idx) => ({
+              product_id: targetProductId,
+              url,
+              alt_text: title,
+              is_primary: idx === 0,
+              sort_order: idx,
+            }));
+            const { error: imgErr } = await supabase.from("product_images").insert(imgRows);
+            if (imgErr) throw new Error(`Error guardando imágenes: ${imgErr.message}`);
+          }
+
+          if (categoryId) {
+            const { error: catErr } = await supabase
+              .from("product_categories")
+              .insert({ product_id: targetProductId, category_id: categoryId });
+            if (catErr) throw new Error(`Error asignando categoría: ${catErr.message}`);
+          }
+        }
+
+        // For vendors, create or reuse vendor_products offer so vendor pricing/stock stays isolated
+        let vendorProductId: string | null = null;
+        if (ctx.vendorId) {
+          const { data: existingVp } = await supabase
+            .from("vendor_products")
+            .select("id")
+            .eq("vendor_id", ctx.vendorId)
+            .eq("product_id", targetProductId)
+            .maybeSingle();
+
+          if (existingVp) {
+            vendorProductId = existingVp.id;
+          } else {
+            const { data: newVp, error: vpErr } = await supabase
+              .from("vendor_products")
+              .insert({
+                vendor_id: ctx.vendorId,
+                product_id: targetProductId,
+                price: webPrice,
+                status: publishMode === "active" ? "active" : "paused",
+              })
+              .select("id")
+              .single();
+            if (vpErr || !newVp) throw new Error(`Error creando oferta de vendor: ${vpErr?.message}`);
+            vendorProductId = newVp.id;
+          }
+        }
 
         // Handle real ML variations if present
         const mlVars = Array.isArray(raw.raw_payload?.variations) ? raw.raw_payload.variations : [];
-        if (mlVars.length > 0) {
-          for (const mv of mlVars) {
-            const varLabel = (mv.attribute_combinations || [])
-              .map((a: any) => `${a.name || a.id}: ${a.value_name}`)
-              .join(" / ") || "Variante";
-            const varSku = mv.seller_custom_field || raw.sku || `${raw.ml_item_id}-${mv.id}`;
-            const varQty = Number(mv.available_quantity ?? stockQty);
-            const varPriceAdj = mv.price ? Number(mv.price) - mlPrice : 0;
+        const varsToCreate = mlVars.length > 0
+          ? mlVars.map((mv: any) => ({
+              mlVariationId: String(mv.id),
+              varLabel: (mv.attribute_combinations || [])
+                .map((a: any) => `${a.name || a.id}: ${a.value_name}`)
+                .join(" / ") || "Variante",
+              varSku: mv.seller_custom_field || raw.sku || `${raw.ml_item_id}-${mv.id}`,
+              varQty: Number(mv.available_quantity ?? stockQty),
+              varPriceAdj: mv.price ? Number(mv.price) - mlPrice : 0,
+              varMlPrice: Number(mv.price || mlPrice),
+            }))
+          : [{
+              mlVariationId: null as string | null,
+              varLabel: "Estándar",
+              varSku: d.sku || raw.sku || raw.ml_item_id,
+              varQty: stockQty,
+              varPriceAdj: 0,
+              varMlPrice: mlPrice,
+            }];
 
-            const { data: pv, error: pvErr } = await supabase
+        for (const v of varsToCreate) {
+          let variantId: string;
+          if (linkExistingProductId) {
+            const { data: existingPv } = await supabase
+              .from("product_variants")
+              .select("id")
+              .eq("product_id", targetProductId)
+              .limit(1)
+              .maybeSingle();
+            if (existingPv) {
+              variantId = existingPv.id;
+            } else {
+              const { data: newPv, error: pvErr } = await supabase
+                .from("product_variants")
+                .insert({
+                  product_id: targetProductId,
+                  name: v.varLabel,
+                  sku: v.varSku,
+                  inventory_count: v.varQty,
+                  price_adjustment: v.varPriceAdj,
+                  skip_ml_sync: true,
+                })
+                .select("id")
+                .single();
+              if (pvErr || !newPv) throw new Error(`Error creando variante: ${pvErr?.message}`);
+              variantId = newPv.id;
+            }
+          } else {
+            const { data: newPv, error: pvErr } = await supabase
               .from("product_variants")
               .insert({
-                product_id: prod.id,
-                name: varLabel,
-                sku: varSku,
-                inventory_count: varQty,
-                price_adjustment: varPriceAdj,
+                product_id: targetProductId,
+                name: v.varLabel,
+                sku: v.varSku,
+                inventory_count: v.varQty,
+                price_adjustment: v.varPriceAdj,
                 skip_ml_sync: true,
               })
               .select("id")
               .single();
-            if (pvErr) throw pvErr;
-
-            await supabase.from("ml_catalog_links").insert({
-              product_id: prod.id,
-              variant_id: pv.id,
-              ml_item_id: raw.ml_item_id,
-              ml_variation_id: String(mv.id),
-              ml_sku: varSku,
-              seller_id: ctx.sellerId,
-              sync_stock: syncStock,
-              sync_price: syncPrice,
-              ml_price: Number(mv.price || mlPrice),
-              ml_status: raw.ml_status || "active",
-              price_rule_mode: d.price_rule?.mode || "independent",
-              price_rule_value: Number(d.price_rule?.value || 0),
-              price_rule_direction: d.price_rule?.direction || "ml_to_web",
-              last_sync_status: "synced",
-              last_synced_at: new Date().toISOString(),
-            });
+            if (pvErr || !newPv) throw new Error(`Error creando variante: ${pvErr?.message}`);
+            variantId = newPv.id;
           }
-        } else {
-          const { data: pv, error: pvErr } = await supabase
-            .from("product_variants")
-            .insert({
-              product_id: prod.id,
-              name: "Estándar",
-              sku: d.sku || raw.sku || raw.ml_item_id,
-              inventory_count: stockQty,
-              price_adjustment: 0,
-              skip_ml_sync: true,
-            })
-            .select("id")
-            .single();
-          if (pvErr) throw pvErr;
 
-          await supabase.from("ml_catalog_links").insert({
-            product_id: prod.id,
-            variant_id: pv.id,
+          let vendorVariantId: string | null = null;
+          if (vendorProductId) {
+            const { data: newVv, error: vvErr } = await supabase
+              .from("vendor_product_variants")
+              .insert({
+                vendor_product_id: vendorProductId,
+                variant_id: variantId,
+                inventory_count: v.varQty,
+                price_adjustment: v.varPriceAdj,
+                sku_vendedor: v.varSku,
+                skip_ml_sync: true,
+              })
+              .select("id")
+              .single();
+            if (vvErr || !newVv) throw new Error(`Error creando variante de vendor: ${vvErr?.message}`);
+            vendorVariantId = newVv.id;
+          }
+
+          const { error: linkErr } = await supabase.from("ml_catalog_links").insert({
+            product_id: targetProductId,
+            variant_id: variantId,
+            vendor_product_id: vendorProductId,
+            vendor_product_variant_id: vendorVariantId,
             ml_item_id: raw.ml_item_id,
-            ml_sku: d.sku || raw.sku || null,
+            ml_variation_id: v.mlVariationId,
+            ml_sku: v.varSku,
             seller_id: ctx.sellerId,
             sync_stock: syncStock,
             sync_price: syncPrice,
-            ml_price: mlPrice,
+            ml_price: v.varMlPrice,
             ml_status: raw.ml_status || "active",
             price_rule_mode: d.price_rule?.mode || "independent",
             price_rule_value: Number(d.price_rule?.value || 0),
             price_rule_direction: d.price_rule?.direction || "ml_to_web",
+            price_rounding: d.price_rule?.rounding || "none",
             last_sync_status: "synced",
             last_synced_at: new Date().toISOString(),
           });
+          if (linkErr) throw new Error(`Error creando vínculo ML: ${linkErr.message}`);
         }
 
-        await supabase
+        const { error: rawUpdErr } = await supabase
           .from("ml_raw_items")
           .update({ status: "approved", import_state: "linked", updated_at: new Date().toISOString() })
           .eq("id", raw.id);
+        if (rawUpdErr) throw new Error(`Error actualizando staging: ${rawUpdErr.message}`);
 
         await supabase.from("ml_price_audit_log").insert({
           batch_id: batchId,
-          product_id: prod.id,
+          product_id: targetProductId,
+          vendor_product_id: vendorProductId,
           seller_id: ctx.sellerId,
           vendor_id: ctx.vendorId,
           channel: "collectibles",
@@ -845,8 +973,12 @@ export async function handleMlSyncV2Action(params: {
           changed_by: user.id,
         });
 
-        results.push({ ml_item_id: raw.ml_item_id, status: "imported", product_id: prod.id });
+        results.push({ ml_item_id: raw.ml_item_id, status: "imported", product_id: targetProductId, vendor_product_id: vendorProductId });
       } catch (err: any) {
+        // Transactional cleanup if we created a new product in this iteration
+        if (createdProductId) {
+          await supabase.from("products").delete().eq("id", createdProductId);
+        }
         results.push({ ml_item_id: raw.ml_item_id, status: "error", error: err.message });
       }
     }
@@ -874,11 +1006,14 @@ export async function handleMlSyncV2Action(params: {
       .select(
         `
         id, ml_item_id, ml_variation_id, ml_sku, ml_price, ml_status,
+        vendor_product_id, vendor_product_variant_id,
         sync_stock, sync_price, price_rule_mode, price_rule_value, price_rule_direction,
         price_rounding, manual_price_locked, manual_category_locked,
         last_sync_status, last_sync_error, last_synced_at,
-        product:products(id, title, slug, base_price, is_active, category_id, brand, thumbnail_url, vendor_id, vendor_store_id),
-        variant:product_variants(id, name, sku, inventory_count, price_adjustment)
+        product:products(id, title, slug, base_price, status, is_active, category_id, brand_id, vendor_id, vendor_store_id),
+        variant:product_variants(id, name, sku, inventory_count, price_adjustment),
+        vendor_product:vendor_products(id, price, status),
+        vendor_variant:vendor_product_variants(id, inventory_count, sku_vendedor)
         `,
         { count: "exact" }
       )
@@ -911,7 +1046,7 @@ export async function handleMlSyncV2Action(params: {
 
     const { data: links, error } = await supabase
       .from("ml_catalog_links")
-      .select("id, product_id, variant_id, ml_item_id, ml_price, manual_price_locked, product:products(id, base_price, vendor_id)")
+      .select("id, product_id, variant_id, vendor_product_id, ml_item_id, ml_price, manual_price_locked, product:products(id, base_price, vendor_id), vendor_product:vendor_products(id, price, vendor_id)")
       .eq("seller_id", ctx.sellerId)
       .in("id", linkIds);
     if (error) throw error;
@@ -932,28 +1067,49 @@ export async function handleMlSyncV2Action(params: {
       }
 
       if (Object.keys(linkPatch).length > 0) {
-        await supabase.from("ml_catalog_links").update(linkPatch).eq("id", l.id);
+        const { error: lpErr } = await supabase.from("ml_catalog_links").update(linkPatch).eq("id", l.id);
+        if (lpErr) throw lpErr;
       }
 
+      const isVendorOffer = Boolean(l.vendor_product_id);
+      const canEditMasterProduct = !isVendorOffer && (isAdmin || !l.product?.vendor_id || l.product.vendor_id === ctx.vendorId);
+
+      const vpPatch: any = {};
       const prodPatch: any = {};
-      if (typeof updates.is_active === "boolean") prodPatch.is_active = updates.is_active;
-      if (updates.category_id) {
+
+      if (typeof updates.is_active === "boolean") {
+        if (isVendorOffer) {
+          vpPatch.status = updates.is_active ? "active" : "paused";
+        } else if (canEditMasterProduct) {
+          prodPatch.is_active = updates.is_active;
+          prodPatch.status = updates.is_active ? "published" : "draft";
+        }
+      }
+
+      if (updates.category_id && canEditMasterProduct) {
         prodPatch.category_id = updates.category_id;
         await supabase.from("ml_catalog_links").update({ manual_category_locked: true }).eq("id", l.id);
       }
-      if (updates.brand) prodPatch.brand = updates.brand;
+      if (updates.brand_id && canEditMasterProduct) prodPatch.brand_id = updates.brand_id;
 
       if (updates.web_price !== undefined || (updates.price_rule && (!l.manual_price_locked || updates.force_override_manual))) {
-        const oldPrice = Number(l.product?.base_price || 0);
+        const oldPrice = isVendorOffer
+          ? Number(l.vendor_product?.price || 0)
+          : Number(l.product?.base_price || 0);
         const newPrice =
           updates.web_price !== undefined
             ? Number(updates.web_price)
             : calculateTargetPrice(Number(l.ml_price || oldPrice), updates.price_rule);
         if (newPrice > 0 && newPrice !== oldPrice) {
-          prodPatch.base_price = newPrice;
+          if (isVendorOffer) {
+            vpPatch.price = newPrice;
+          } else if (canEditMasterProduct) {
+            prodPatch.base_price = newPrice;
+          }
           await supabase.from("ml_price_audit_log").insert({
             batch_id: batchId,
             product_id: l.product_id,
+            vendor_product_id: l.vendor_product_id || null,
             variant_id: l.variant_id,
             seller_id: ctx.sellerId,
             vendor_id: ctx.vendorId,
@@ -969,16 +1125,23 @@ export async function handleMlSyncV2Action(params: {
         }
       }
 
-      if (Object.keys(prodPatch).length > 0 && l.product_id) {
-        await supabase.from("products").update(prodPatch).eq("id", l.product_id);
+      if (Object.keys(vpPatch).length > 0 && l.vendor_product_id) {
+        vpPatch.updated_at = new Date().toISOString();
+        const { error: vpErr } = await supabase.from("vendor_products").update(vpPatch).eq("id", l.vendor_product_id);
+        if (vpErr) throw vpErr;
       }
-      results.push({ link_id: l.id, product_id: l.product_id, status: "updated" });
+
+      if (Object.keys(prodPatch).length > 0 && l.product_id && canEditMasterProduct) {
+        const { error: prErr } = await supabase.from("products").update(prodPatch).eq("id", l.product_id);
+        if (prErr) throw prErr;
+      }
+      results.push({ link_id: l.id, product_id: l.product_id, vendor_product_id: l.vendor_product_id, status: "updated" });
     }
 
     return { success: true, batch_id: batchId, updated_count: results.length, results };
   }
 
-  // ── 10. REVERT PRICE BATCH ──
+  // ── 10. REVERT PRICE BATCH (Never overwrites subsequent edits) ──
   if (action === "revert_price_batch") {
     const batchId = body.batch_id;
     if (!batchId) throw new Error("batch_id requerido.");
@@ -995,17 +1158,36 @@ export async function handleMlSyncV2Action(params: {
     if (error) throw error;
 
     let reverted = 0;
+    let skippedModified = 0;
+
     for (const log of logs || []) {
-      if (log.product_id && log.old_price !== null) {
-        await supabase.from("products").update({ base_price: log.old_price }).eq("id", log.product_id);
-        await supabase
-          .from("ml_price_audit_log")
-          .update({ reverted_at: new Date().toISOString() })
-          .eq("id", log.id);
-        reverted++;
+      if (log.old_price === null) continue;
+      if (log.vendor_product_id) {
+        const { data: vp } = await supabase.from("vendor_products").select("price").eq("id", log.vendor_product_id).maybeSingle();
+        if (!vp || Number(vp.price) !== Number(log.new_price)) {
+          skippedModified++;
+          continue;
+        }
+        const { error: uErr } = await supabase.from("vendor_products").update({ price: log.old_price }).eq("id", log.vendor_product_id);
+        if (uErr) throw uErr;
+      } else if (log.product_id) {
+        const { data: p } = await supabase.from("products").select("base_price").eq("id", log.product_id).maybeSingle();
+        if (!p || Number(p.base_price) !== Number(log.new_price)) {
+          skippedModified++;
+          continue;
+        }
+        const { error: uErr } = await supabase.from("products").update({ base_price: log.old_price }).eq("id", log.product_id);
+        if (uErr) throw uErr;
+      } else {
+        continue;
       }
+      await supabase
+        .from("ml_price_audit_log")
+        .update({ reverted_at: new Date().toISOString() })
+        .eq("id", log.id);
+      reverted++;
     }
-    return { success: true, reverted_count: reverted };
+    return { success: true, reverted_count: reverted, skipped_modified: skippedModified };
   }
 
   // ── 11. PER-LINK SYNC ACTION (Explicit stock, price, pull, unlink) ──

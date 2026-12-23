@@ -270,7 +270,7 @@ export default function MLSyncWorkspace({
     }
   }
 
-  async function handleIncrementalSync() {
+  async function handleIncrementalSync(syncAll = false) {
     if (!selectedSellerId) return;
     setSyncingRecent(true);
     try {
@@ -279,12 +279,14 @@ export default function MLSyncWorkspace({
         seller_id: selectedSellerId,
         store_id: selectedStoreId || undefined,
         limit: 50,
+        sync_all: syncAll,
+        max_items: 1000,
       });
-      toast(`Detectadas y actualizadas ${res.synced_count} publicaciones recientes (Total en ML: ${res.total_on_ml}).`, 'success');
+      toast.success(`Detectadas y actualizadas ${res.synced_count} publicaciones (Total en ML: ${res.total_on_ml}).`);
       setPubPage(1);
       await loadPublications();
     } catch (err: any) {
-      toast(err.message, 'error');
+      toast.error(err.message);
     } finally {
       setSyncingRecent(false);
     }
@@ -728,12 +730,20 @@ export default function MLSyncWorkspace({
                 </button>
               </div>
               <button
-                onClick={handleIncrementalSync}
+                onClick={() => handleIncrementalSync(false)}
                 disabled={syncingRecent}
                 className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${syncingRecent ? 'animate-spin' : ''}`} />
                 Detectar recientes
+              </button>
+              <button
+                onClick={() => handleIncrementalSync(true)}
+                disabled={syncingRecent}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-blue-300 text-blue-700 hover:bg-blue-50 text-xs font-semibold disabled:opacity-50"
+                title="Sincronizar todo el catálogo paginado"
+              >
+                Sincronizar todo
               </button>
             </div>
           </div>
@@ -741,8 +751,18 @@ export default function MLSyncWorkspace({
           {/* Bulk Action Bar (Pre-import) */}
           {selectedPubIds.size > 0 && (
             <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
-              <div className="text-xs font-bold text-blue-900">
-                {selectedPubIds.size} seleccionadas
+              <div className="flex items-center gap-2 text-xs font-bold text-blue-900">
+                <span>{selectedPubIds.size} seleccionadas</span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedPubIds(new Set())}
+                  className="text-[11px] font-medium underline text-blue-700 hover:text-blue-900"
+                >
+                  Limpiar
+                </button>
+                <span className="text-[11px] font-normal text-blue-700">
+                  (Ej: $1.500 → ${calculateTargetPrice(1500, { mode: bulkPriceMode, value: Number(bulkPriceVal || 0), rounding: bulkRounding }).toLocaleString('es-UY')})
+                </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <select
@@ -1084,6 +1104,18 @@ export default function MLSyncWorkspace({
                 >
                   Sync Stock OFF
                 </button>
+                <button
+                  onClick={() => handleBulkUpdateLinked({ manual_price_locked: true })}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-gray-300 text-gray-700 text-xs font-semibold"
+                >
+                  🔒 Bloquear precio
+                </button>
+                <button
+                  onClick={() => handleBulkUpdateLinked({ manual_price_locked: false })}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-gray-300 text-gray-700 text-xs font-semibold"
+                >
+                  🔓 Desbloquear
+                </button>
                 <select
                   value={bulkLinkCategoryId}
                   onChange={(e) => setBulkLinkCategoryId(e.target.value)}
@@ -1142,7 +1174,10 @@ export default function MLSyncWorkspace({
                       </td>
                     </tr>
                   ) : (
-                    linkedItems.map((l) => (
+                    linkedItems.map((l) => {
+                      const webPrice = l.vendor_product?.price ?? l.product?.base_price ?? 0;
+                      const stockCount = l.vendor_variant?.inventory_count ?? l.variant?.inventory_count ?? '—';
+                      return (
                       <tr key={l.id} className="hover:bg-gray-50/60">
                         <td className="p-3">
                           <input
@@ -1161,17 +1196,20 @@ export default function MLSyncWorkspace({
                             {l.product?.title || l.ml_item_id}
                           </div>
                           <div className="text-[11px] text-gray-400">
-                            {l.ml_item_id} {l.ml_variation_id ? `(Var ${l.ml_variation_id})` : ''} · SKU: {l.variant?.sku || l.ml_sku || '—'}
+                            {l.ml_item_id} {l.ml_variation_id ? `(Var ${l.ml_variation_id})` : ''} · SKU: {l.vendor_variant?.sku_vendedor || l.variant?.sku || l.ml_sku || '—'}
                           </div>
                         </td>
                         <td className="p-3 font-semibold text-gray-900">
-                          ${Number(l.product?.base_price || 0).toLocaleString('es-UY')}
+                          <div className="flex items-center gap-1">
+                            <span>${Number(webPrice).toLocaleString('es-UY')}</span>
+                            {l.manual_price_locked && <span title="Precio bloqueado manualmente">🔒</span>}
+                          </div>
                         </td>
                         <td className="p-3 text-gray-600">
                           ${Number(l.ml_price || 0).toLocaleString('es-UY')}
                         </td>
                         <td className="p-3 font-medium">
-                          {l.variant?.inventory_count ?? '—'}
+                          {stockCount}
                         </td>
                         <td className="p-3">
                           <div className="flex flex-col gap-1">
@@ -1211,7 +1249,8 @@ export default function MLSyncWorkspace({
                           </button>
                         </td>
                       </tr>
-                    ))
+                      );
+                    })
                   )}
                 </tbody>
               </table>

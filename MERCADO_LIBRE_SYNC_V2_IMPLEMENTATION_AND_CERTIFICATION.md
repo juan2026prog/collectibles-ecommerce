@@ -131,12 +131,29 @@
 
 ---
 
-## 10. Resultados de Pruebas y Gates
+## 10. Resultados de Pruebas y Veredicto Final
 
-- **TypeScript (`tsc --noEmit`) & Vite Build (`npm run build`):** Exitoso (0 errores, 2.188 módulos, 13.08s).
-- **Vitest (`ml_sync_v2_engines.test.ts`, `ml_deduplication_engine.test.ts`, `ml_backend_dedup_and_webhook_sync.test.ts`, `ml_import_attempt_accounting.test.ts`):** 4 archivos, **28/28 tests aprobados**.
-- **Verificación SQL en Producción:** `ml_catalog_links = 379`, `public_true_policies_remaining = 0`, `JorgiToys = suspended` con `0` productos activos.
+- **TypeScript (`tsc --noEmit`) & Vite Build (`npm run build`):** Exitoso (0 errores, 2.192 módulos, 9.76s).
+- **Vitest (5 archivos, 35/35 tests aprobados):**
+  - `ml_sync_v2_engines.test.ts` (5/5)
+  - `ml_deduplication_engine.test.ts` (16/16)
+  - `ml_backend_dedup_and_webhook_sync.test.ts` (4/4)
+  - `ml_import_attempt_accounting.test.ts` (4/4)
+  - `ml_sync_queue_load_controls.test.ts` (6/6)
+- **Playwright (`ml_sync_v2_ui.spec.ts`):** 1/1 aprobado (smoke desktop `1280x800` y móvil `390x844` sin errores de runtime; sin credenciales reales de login QA en entorno local).
+- **Verificación SQL en Producción (`cobtsgkwcftvexaarwmo`):**
+  - Migraciones aplicadas: `20261224000000_ml_sync_v2_core_schema.sql` y `20261224010000_ml_sync_v2_constraints_and_rls.sql` (índice único compuesto `(seller_id, ml_item_id, COALESCE(ml_variation_id, ''))` para multi-variación y RLS de `ml_price_audit_log` para vendors).
+  - `ml_catalog_links = 379`, `public_true_policies_remaining = 0`, `JorgiToys = suspended` con `0` productos activos.
 - **Dominio de Producción (`https://collectibles.com.uy`):** HTTP 200 verificado.
+
+### Excepciones para Decisión del Administrador
+
+1. **74 productos propios sin variantes (`ambiguous_no_variants`):** Requieren creación de variante estándar o revisión manual antes de vincular en `ml_catalog_links`.
+2. **2 cuentas vendor con token OAuth vencido (`780300463` y `741226696`):** Marcadas como `needs_reauth`; `JorgiToys` (`741226696`) permanece suspendida intencionalmente.
+3. **Cron `ml-import-queue-process`:** Permanece desactivado hasta autorizar carga periódica de importación masiva; las importaciones actuales operan vía `MLSyncWorkspace` y `ml-import-worker`.
+
+### Veredicto Final: **GO (Condicionado a reconexión OAuth de vendors que operen en producción)**
+La arquitectura unificada, persistencia real en `products`/`product_images`/`product_categories`/`vendor_products`/`ml_catalog_links`, RLS endurecida, reglas de precios multicanal y UI de 4 pestañas están operativas y verificadas en producción.
 
 ---
 
