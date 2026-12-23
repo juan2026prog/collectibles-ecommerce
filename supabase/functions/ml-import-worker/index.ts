@@ -3,69 +3,26 @@ import { guardWorker, workerErrorResponse, workerFetch } from "../_shared/worker
 import { fetchWithWorkerReadBackoff } from "../_shared/workerReadBackoff.ts";
 import { runWorkerBatch } from "../_shared/workerBatch.ts";
 import { releaseUnstartedMlItems } from "../_shared/mlImportClaims.ts";
+import { getValidMlToken } from "../_shared/mlAuth.ts";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.7";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") || "";
 const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
-const ML_CLIENT_ID = Deno.env.get("MERCADOLIBRE_CLIENT_ID") || "";
-const ML_CLIENT_SECRET = Deno.env.get("MERCADOLIBRE_CLIENT_SECRET") || "";
-
-// ══════════════════════════════════════════════════════════════
-// Helpers copied from mercadolibre-sync/index.ts for compatibility
-// ══════════════════════════════════════════════════════════════
 
 async function getValidMercadoLibreToken(supabase: any, sellerId?: string) {
-  let query = supabase.from('ml_seller_accounts').select('*');
-  if (sellerId) {
-    query = query.eq('seller_id', sellerId);
-  } else {
-    query = query.is('vendor_id', null);
+  let targetSeller = sellerId;
+  if (!targetSeller) {
+    const { data: platformAcc } = await supabase
+      .from('ml_seller_accounts')
+      .select('seller_id')
+      .is('vendor_id', null)
+      .limit(1)
+      .maybeSingle();
+    targetSeller = platformAcc?.seller_id;
   }
-  let { data } = await query.maybeSingle();
-  
-  if (!data && !sellerId) {
-     const { data: fallbackData } = await supabase.from('ml_seller_accounts').select('*').limit(1).maybeSingle();
-     data = fallbackData;
-  }
-  
-  if (!data) return null;
-  
-  let currentAccessToken = data.access_token;
-  let currentRefreshToken = data.refresh_token;
-  let currentExpiresAt = data.expires_at;
-  
-  if (currentExpiresAt && new Date(currentExpiresAt) <= new Date()) {
-    const params = new URLSearchParams({
-      grant_type: "refresh_token",
-      client_id: ML_CLIENT_ID,
-      client_secret: ML_CLIENT_SECRET,
-      refresh_token: currentRefreshToken
-    });
-    const res = await workerFetch("https://api.mercadolibre.com/oauth/token", {
-       method: "POST",
-       headers: { "Content-Type": "application/x-www-form-urlencoded" },
-       body: params.toString()
-    });
-    if (res.ok) {
-       const mlData = await res.json();
-       const expiresAt = new Date(Date.now() + (mlData.expires_in * 1000)).toISOString();
-       currentAccessToken = mlData.access_token;
-       currentRefreshToken = mlData.refresh_token || currentRefreshToken;
-       currentExpiresAt = expiresAt;
-       
-       await supabase.from('ml_seller_accounts').update({
-           access_token: currentAccessToken,
-           refresh_token: currentRefreshToken,
-           expires_at: currentExpiresAt,
-           updated_at: new Date().toISOString()
-       }).eq('id', data.id);
-    } else {
-       throw new Error("Mercado Libre token refresh failed.");
-    }
-  }
-  
-  return currentAccessToken;
+  if (!targetSeller) return null;
+  return await getValidMlToken(supabase, targetSeller, workerFetch);
 }
 
 function cleanTitle(title: string): string {

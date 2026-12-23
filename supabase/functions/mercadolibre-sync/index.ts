@@ -7,6 +7,8 @@ import { verifyAuth } from "./auth-v113.ts";
 import { workerFetch } from "../_shared/workerGuard.ts";
 import { fetchWithWorkerReadBackoff } from "../_shared/workerReadBackoff.ts";
 import { verifySubmittedGroup } from "../_shared/mlDeduplication.ts";
+import { getValidMlToken } from "../_shared/mlAuth.ts";
+import { ML_SYNC_V2_ACTIONS, handleMlSyncV2Action } from "../_shared/mlSyncV2Handlers.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") || "";
 const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
@@ -14,94 +16,18 @@ const ML_CLIENT_ID = Deno.env.get("MERCADOLIBRE_CLIENT_ID") || "";
 const ML_CLIENT_SECRET = Deno.env.get("MERCADOLIBRE_CLIENT_SECRET") || "";
 
 async function getValidMercadoLibreToken(supabase: any, sellerId?: string, fetchFn: typeof fetch = fetch) {
-  let query = supabase.from('ml_seller_accounts').select('*');
-  if (sellerId) {
-    query = query.eq('seller_id', sellerId);
-  } else {
-    query = query.is('vendor_id', null);
+  let targetSeller = sellerId;
+  if (!targetSeller) {
+    const { data: platformAcc } = await supabase
+      .from('ml_seller_accounts')
+      .select('seller_id')
+      .is('vendor_id', null)
+      .limit(1)
+      .maybeSingle();
+    targetSeller = platformAcc?.seller_id;
   }
-  let { data } = await query.maybeSingle();
-  
-  if (!data && !sellerId) {
-     // If not found, check if there is any account at all (fallback for safety)
-     const { data: fallbackData } = await supabase.from('ml_seller_accounts').select('*').limit(1).maybeSingle();
-     data = fallbackData;
-  }
-  
-  if (!data) return null;
-  
-  let currentAccessToken = data.access_token;
-  let currentRefreshToken = data.refresh_token;
-  let currentExpiresAt = data.expires_at;
-  
-  // 1. Check if token expired and refresh if necessary
-  if (currentExpiresAt && new Date(currentExpiresAt) <= new Date()) {
-    // Token expired, refresh
-    if (!currentRefreshToken) {
-      console.warn(`[ML Auth] No refresh token available for account ${data.seller_id || data.id}. Reconnection required.`);
-      throw new Error("Mercado Libre token expired and no refresh token available. Por favor reconecta la cuenta.");
-    }
-
-    const params = new URLSearchParams({
-      grant_type: "refresh_token",
-      client_id: ML_CLIENT_ID,
-      client_secret: ML_CLIENT_SECRET,
-      refresh_token: currentRefreshToken
-    });
-    const res = await fetchFn("https://api.mercadolibre.com/oauth/token", {
-       method: "POST",
-       headers: { "Content-Type": "application/x-www-form-urlencoded" },
-       body: params.toString()
-    });
-    if (res.ok) {
-       const mlData = await res.json();
-       const expiresAt = new Date(Date.now() + (mlData.expires_in * 1000)).toISOString();
-       currentAccessToken = mlData.access_token;
-       currentRefreshToken = mlData.refresh_token || currentRefreshToken;
-       currentExpiresAt = expiresAt;
-       
-       await supabase.from('ml_seller_accounts').update({
-           access_token: currentAccessToken,
-           refresh_token: currentRefreshToken,
-           expires_at: currentExpiresAt,
-           updated_at: new Date().toISOString()
-       }).eq('id', data.id);
-    } else {
-       const errData = await res.json().catch(() => ({}));
-       console.error(`[ML Auth] Token refresh failed for seller ${data.seller_id}:`, errData.message || errData.error || res.status);
-       throw new Error("Mercado Libre token refresh failed. Por favor reconecta la cuenta.");
-    }
-  }
-  
-  // 2. SELF-HEALING: If seller_id starts with 'PLATFORM_MIGRATED_'
-  if (data.seller_id && data.seller_id.startsWith('PLATFORM_MIGRATED_')) {
-    console.log(`[Self-Healing] Migrated account detected with ID ${data.seller_id}. Fetching profile from ML...`);
-    const meRes = await fetchFn("https://api.mercadolibre.com/users/me", {
-      headers: { "Authorization": `Bearer ${currentAccessToken}` }
-    });
-    if (meRes.ok) {
-      const meData = await meRes.json();
-      const realSellerId = meData.id.toString();
-      const realNickname = meData.nickname;
-      
-      console.log(`[Self-Healing] Found real seller_id: ${realSellerId}, nickname: ${realNickname}. Updating...`);
-      
-      // Update with real seller_id and nickname
-      const { error: updateErr } = await supabase.from('ml_seller_accounts').update({
-          seller_id: realSellerId,
-          nickname: realNickname,
-          updated_at: new Date().toISOString()
-      }).eq('id', data.id);
-      
-      if (updateErr) {
-        console.error("[Self-Healing] Error updating seller_id:", updateErr.message);
-      }
-    } else {
-      console.error("[Self-Healing] Failed to query /users/me from MeLi:", meRes.status);
-    }
-  }
-  
-  return currentAccessToken;
+  if (!targetSeller) return null;
+  return await getValidMlToken(supabase, targetSeller, fetchFn);
 }
 
 async function resolveCollectiblesCategoryFromML(supabase: any, title: string, brand: string | null) {
@@ -532,6 +458,22 @@ Deno.serve(async (req) => {
 
     const body = await req.json();
     const action = body.action;
+
+    if (ML_SYNC_V2_ACTIONS.has(action)) {
+      const v2Result = await handleMlSyncV2Action({
+        action,
+        body,
+        supabase,
+        user: { id: user.id },
+        profile: { is_admin: Boolean(profile?.is_admin), is_vendor: Boolean(profile?.is_vendor) },
+        fetchFn: fetch,
+      });
+      return new Response(JSON.stringify(v2Result), {
+        headers: { ...getCorsHeaders(req), "Content-Type": "application/json" },
+        status: 200,
+      });
+    }
+
     const incomingIds = body.product_ids || [];
     const product_ids = incomingIds.length > 0 ? incomingIds : (body.ml_item_ids || []);
     const status = body.status || 'active';
@@ -1807,10 +1749,12 @@ Deno.serve(async (req) => {
              // 3. Determine sync settings from ml_catalog_links (if exists)
              let syncStock = true;
              let syncPrice = false;
+             let priceDirection = 'ml_to_web';
+             let manualPriceLocked = false;
 
              const { data: link } = await supabase
                .from('ml_catalog_links')
-               .select('sync_stock, sync_price')
+               .select('sync_stock, sync_price, price_rule_direction, manual_price_locked')
                .eq('variant_id', item.variant_id)
                .eq('ml_item_id', item.ml_item_id)
                .maybeSingle();
@@ -1818,6 +1762,8 @@ Deno.serve(async (req) => {
              if (link) {
                syncStock = link.sync_stock;
                syncPrice = link.sync_price;
+               priceDirection = link.price_rule_direction || 'ml_to_web';
+               manualPriceLocked = Boolean(link.manual_price_locked);
              }
 
              // 4. Construct payload for ML API
@@ -1833,7 +1779,8 @@ Deno.serve(async (req) => {
                payload.status = currentInvCount <= 0 ? 'paused' : 'active';
              }
 
-             if (syncPrice) {
+             // Only push price to ML if explicitly configured as web_to_ml and not manually locked
+             if (syncPrice && priceDirection === 'web_to_ml' && !manualPriceLocked) {
                const { data: product } = await supabase
                  .from('products')
                  .select('base_price')
@@ -1841,22 +1788,7 @@ Deno.serve(async (req) => {
                  .maybeSingle();
 
                if (product) {
-                 let price = product.base_price;
-                 const { data: settingsData } = await supabase
-                   .from('site_settings')
-                   .select('*')
-                   .in('key', ['ml_price_rules_enabled', 'ml_price_markup_type', 'ml_price_markup_value']);
-
-                 const rulesEnabled = settingsData?.find((d: any) => d.key === 'ml_price_rules_enabled')?.value !== 'false';
-                 const markupType = settingsData?.find((d: any) => d.key === 'ml_price_markup_type')?.value || 'percentage';
-                 const markupValue = Number(settingsData?.find((d: any) => d.key === 'ml_price_markup_value')?.value || '10');
-
-                 if (rulesEnabled && price > 0) {
-                     if (markupType === 'percentage') price = price * (1 + markupValue / 100);
-                     else if (markupType === 'discount_percentage') price = price * (1 - markupValue / 100);
-                     else if (markupType === 'fixed') price += markupValue;
-                 }
-                 price += Number(variant.price_adjustment || 0);
+                 let price = Number(product.base_price || 0) + Number(variant.price_adjustment || 0);
                  if (price > 0) {
                    payload.price = Math.max(1, Math.round(price));
                  }

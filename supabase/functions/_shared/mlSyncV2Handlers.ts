@@ -1,0 +1,1091 @@
+/**
+ * Mercado Libre Sync 2.0 — Unified Backend Handlers
+ * Handles:
+ * - Paginated local index & incremental sync
+ * - URL/ID direct import
+ * - Pre-import draft overrides (individual & bulk)
+ * - Publish selected (single, multi-variation, platform & vendor)
+ * - Post-import bulk updates & price batch revert
+ * - Per-link sync actions (stock, price, pull, unlink)
+ * - Category Mapping CRUD & unmapped summary
+ * - Historical link recovery (dry-run, batch apply, rollback)
+ */
+
+import { getValidMlToken, resolveAuthorizedSellerContext } from "./mlAuth.ts";
+import { resolveCategoryForMlItem } from "./mlCategoryMapper.ts";
+import { calculateTargetPrice, PriceRuleMode, PriceRounding } from "./mlPricing.ts";
+
+export const ML_SYNC_V2_ACTIONS = new Set([
+  "list_publications_index",
+  "incremental_sync_recent",
+  "import_by_url_or_id",
+  "save_draft_overrides",
+  "publish_selected_v2",
+  "list_linked_v2",
+  "bulk_update_linked",
+  "revert_price_batch",
+  "sync_link_action",
+  "manage_category_mappings",
+  "historical_link_recovery",
+]);
+
+function extractMlIdFromUrlOrText(input: string): string | null {
+  const raw = String(input || "").trim().toUpperCase();
+  const match = raw.match(/ML[A-Z]-?\d{6,14}/);
+  if (!match) return null;
+  return match[0].replace("-", "");
+}
+
+function slugifyTitle(text: string): string {
+  return String(text || "producto")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 72);
+}
+
+function extractItemAttrs(item: any) {
+  const attrs = Array.isArray(item?.attributes) ? item.attributes : [];
+  const getAttr = (ids: string[]) => {
+    for (const id of ids) {
+      const f = attrs.find((a: any) => a.id === id);
+      if (f?.value_name) return String(f.value_name).trim();
+    }
+    return null;
+  };
+  const sku =
+    item?.seller_custom_field ||
+    item?.variations?.[0]?.seller_custom_field ||
+    getAttr(["SELLER_SKU", "SKU"]);
+  const gtin =
+    getAttr(["GTIN", "EAN", "UPC", "JAN"]) ||
+    item?.variations?.[0]?.attributes?.find((a: any) => ["GTIN", "EAN", "UPC"].includes(a.id))?.value_name ||
+    null;
+  const brand = getAttr(["BRAND", "MANUFACTURER"]);
+  return { sku: sku || null, gtin: gtin || null, brand: brand || null };
+}
+
+export async function handleMlSyncV2Action(params: {
+  action: string;
+  body: any;
+  supabase: any;
+  user: { id: string };
+  profile: { is_admin: boolean; is_vendor: boolean };
+  fetchFn?: typeof fetch;
+}): Promise<any> {
+  const { action, body, supabase, user, profile, fetchFn = fetch } = params;
+  const isAdmin = Boolean(profile.is_admin);
+
+  // ── 1. MANAGE CATEGORY MAPPINGS (Admin global, Vendor read/exception) ──
+  if (action === "manage_category_mappings") {
+    const op = body.operation || "list";
+    if (op === "list") {
+      const { data: mappings, error } = await supabase
+        .from("ml_category_mapping")
+        .select("*")
+        .order("priority", { ascending: false })
+        .order("created_at", { ascending: false });
+      if (error) throw error;
+
+      // Also summarize unmapped ml_category_id from ml_raw_items
+      const { data: rawCats } = await supabase
+        .from("ml_raw_items")
+        .select("ml_category_id, ml_category_path")
+        .not("ml_category_id", "is", null)
+        .limit(1000);
+
+      const mappedSet = new Set((mappings || []).map((m: any) => m.ml_category_id));
+      const unmappedMap = new Map<string, { ml_category_id: string; ml_category_path: string | null; count: number }>();
+      for (const r of rawCats || []) {
+        if (!r.ml_category_id || mappedSet.has(r.ml_category_id)) continue;
+        const curr = unmappedMap.get(r.ml_category_id) || {
+          ml_category_id: r.ml_category_id,
+          ml_category_path: r.ml_category_path || null,
+          count: 0,
+        };
+        curr.count += 1;
+        unmappedMap.set(r.ml_category_id, curr);
+      }
+
+      return {
+        success: true,
+        mappings: mappings || [],
+        unmapped_categories: Array.from(unmappedMap.values()).sort((a, b) => b.count - a.count),
+      };
+    }
+
+    if (!isAdmin && !body.is_exception) {
+      throw new Error("Solo los administradores pueden crear o modificar equivalencias globales de categorías.");
+    }
+
+    if (op === "create" || op === "update") {
+      const payload: any = {
+        ml_category_id: body.ml_category_id,
+        ml_category_name: body.ml_category_name || body.ml_category_id,
+        ml_category_path: body.ml_category_path || null,
+        internal_category_id: body.internal_category_id,
+        internal_subcategory_id: body.internal_subcategory_id || null,
+        brand_filter: body.brand_filter || null,
+        product_type_filter: body.product_type_filter || null,
+        condition_filter: body.condition_filter || null,
+        priority: Number(body.priority ?? 100),
+        is_active: body.is_active !== false,
+        is_exception: Boolean(body.is_exception),
+        product_id: body.product_id || null,
+        vendor_id: isAdmin ? (body.vendor_id || null) : user.id,
+        updated_at: new Date().toISOString(),
+      };
+      if (op === "update" && body.id) {
+        const { data, error } = await supabase
+          .from("ml_category_mapping")
+          .update(payload)
+          .eq("id", body.id)
+          .select()
+          .single();
+        if (error) throw error;
+        return { success: true, mapping: data };
+      } else {
+        const { data, error } = await supabase
+          .from("ml_category_mapping")
+          .insert(payload)
+          .select()
+          .single();
+        if (error) throw error;
+        return { success: true, mapping: data };
+      }
+    }
+
+    if (op === "delete") {
+      if (!isAdmin) throw new Error("Solo administradores pueden eliminar reglas.");
+      const { error } = await supabase.from("ml_category_mapping").delete().eq("id", body.id);
+      if (error) throw error;
+      return { success: true };
+    }
+  }
+
+  // ── 2. HISTORICAL LINK RECOVERY (Phase 2 — Admin only) ──
+  if (action === "historical_link_recovery") {
+    if (!isAdmin) throw new Error("Solo administradores pueden ejecutar recuperación histórica.");
+    const mode = body.mode || "dry_run"; // 'dry_run' | 'apply' | 'rollback'
+    const batchSize = Math.min(Number(body.batch_size || 200), 500);
+
+    if (mode === "rollback" && body.run_id) {
+      const { data: run } = await supabase
+        .from("ml_historical_migration_runs")
+        .select("*")
+        .eq("id", body.run_id)
+        .single();
+      const createdLinkIds: string[] = run?.summary?.created_link_ids || [];
+      if (createdLinkIds.length > 0) {
+        await supabase.from("ml_catalog_links").delete().in("id", createdLinkIds);
+      }
+      await supabase.from("ml_historical_migration_runs").insert({
+        mode: "rollback",
+        batch_size: createdLinkIds.length,
+        total_scanned: createdLinkIds.length,
+        migrated_count: createdLinkIds.length,
+        summary: { rolled_back_run_id: body.run_id, deleted_links: createdLinkIds.length },
+        created_by: user.id,
+      });
+      return { success: true, mode: "rollback", deleted_links: createdLinkIds.length };
+    }
+
+    // Fetch all products with ml_item_id
+    const { data: legacyProducts, error: lpErr } = await supabase
+      .from("products")
+      .select("id, title, slug, ml_item_id, vendor_id, is_active, base_price, product_variants(id, sku, inventory_count)")
+      .not("ml_item_id", "is", null)
+      .limit(2000);
+    if (lpErr) throw lpErr;
+
+    const { data: existingLinks } = await supabase
+      .from("ml_catalog_links")
+      .select("id, product_id, ml_item_id, seller_id");
+    const { data: rawItems } = await supabase
+      .from("ml_raw_items")
+      .select("ml_item_id, seller_id, price, status, ml_status");
+    const { data: accounts } = await supabase
+      .from("ml_seller_accounts")
+      .select("seller_id, vendor_id, nickname");
+    const { data: stores } = await supabase
+      .from("vendor_stores")
+      .select("vendor_id, status, store_name");
+
+    const linkByProductId = new Set((existingLinks || []).map((l: any) => l.product_id));
+    const linkByMlId = new Map<string, any[]>();
+    for (const l of existingLinks || []) {
+      const arr = linkByMlId.get(l.ml_item_id) || [];
+      arr.push(l);
+      linkByMlId.set(l.ml_item_id, arr);
+    }
+    const rawByMlId = new Map<string, any>();
+    for (const r of rawItems || []) rawByMlId.set(r.ml_item_id, r);
+    const accByVendor = new Map<string, string>();
+    let platformSellerId: string | null = null;
+    for (const a of accounts || []) {
+      if (a.vendor_id === null) platformSellerId = a.seller_id;
+      else accByVendor.set(a.vendor_id, a.seller_id);
+    }
+    const storeStatusByVendor = new Map<string, string>();
+    for (const s of stores || []) storeStatusByVendor.set(s.vendor_id, s.status);
+
+    const exactMatches: any[] = [];
+    const ambiguousMatches: any[] = [];
+    const conflicts: any[] = [];
+    let alreadyLinked = 0;
+
+    for (const p of legacyProducts || []) {
+      if (linkByProductId.has(p.id)) {
+        alreadyLinked++;
+        continue;
+      }
+      const mlId = String(p.ml_item_id).trim();
+      const existingForMl = linkByMlId.get(mlId) || [];
+      if (existingForMl.length > 0) {
+        conflicts.push({
+          product_id: p.id,
+          ml_item_id: mlId,
+          title: p.title,
+          reason: `ml_item_id ya vinculado a otro producto (${existingForMl[0].product_id})`,
+        });
+        continue;
+      }
+
+      const raw = rawByMlId.get(mlId);
+      const expectedSellerId = p.vendor_id ? accByVendor.get(p.vendor_id) : platformSellerId;
+      if (raw && expectedSellerId && raw.seller_id !== expectedSellerId) {
+        conflicts.push({
+          product_id: p.id,
+          ml_item_id: mlId,
+          title: p.title,
+          reason: `Owner mismatch: producto vendor_id=${p.vendor_id} vs raw seller_id=${raw.seller_id}`,
+        });
+        continue;
+      }
+
+      const resolvedSellerId = raw?.seller_id || expectedSellerId;
+      if (!resolvedSellerId) {
+        ambiguousMatches.push({
+          product_id: p.id,
+          ml_item_id: mlId,
+          title: p.title,
+          reason: "No se pudo determinar seller_id conectado",
+        });
+        continue;
+      }
+
+      const variants = Array.isArray(p.product_variants) ? p.product_variants : [];
+      if (variants.length > 1) {
+        ambiguousMatches.push({
+          product_id: p.id,
+          ml_item_id: mlId,
+          title: p.title,
+          reason: `Producto tiene ${variants.length} variantes locales; requiere revisión de mapeo por variante`,
+        });
+        continue;
+      }
+
+      const storeStatus = p.vendor_id ? storeStatusByVendor.get(p.vendor_id) : "active";
+      exactMatches.push({
+        product_id: p.id,
+        variant_id: variants[0]?.id || null,
+        ml_item_id: mlId,
+        seller_id: resolvedSellerId,
+        vendor_id: p.vendor_id,
+        is_active: p.is_active,
+        store_status: storeStatus || "active",
+        ml_price: raw?.price || p.base_price || null,
+        title: p.title,
+      });
+    }
+
+    const createdLinkIds: string[] = [];
+    if (mode === "apply") {
+      const toMigrate = exactMatches.slice(0, batchSize);
+      for (const m of toMigrate) {
+        // Ensure ml_raw_items row exists to satisfy ml_catalog_links_ml_item_id_fkey
+        await supabase.from("ml_raw_items").upsert(
+          {
+            seller_id: m.seller_id,
+            ml_item_id: m.ml_item_id,
+            title: m.title,
+            price: m.ml_price || 0,
+            currency_id: "UYU",
+            available_quantity: 0,
+            status: "approved",
+            import_state: "linked",
+            ml_status: "active",
+            raw_payload: { id: m.ml_item_id, title: m.title, source: "historical_recovery" },
+          },
+          { onConflict: "ml_item_id", ignoreDuplicates: true }
+        );
+        // Safe migration: create link with sync_stock=false, sync_price=false until verified; never change product status/slug/price!
+        const { data: inserted, error: insErr } = await supabase
+          .from("ml_catalog_links")
+          .insert({
+            product_id: m.product_id,
+            variant_id: m.variant_id,
+            ml_item_id: m.ml_item_id,
+            seller_id: m.seller_id,
+            sync_stock: false,
+            sync_price: false,
+            price_rule_mode: "independent",
+            ml_price: m.ml_price,
+            last_sync_status: null,
+          })
+          .select("id")
+          .single();
+        if (!insErr && inserted?.id) {
+          createdLinkIds.push(inserted.id);
+        }
+      }
+    }
+
+    const { data: runRecord } = await supabase
+      .from("ml_historical_migration_runs")
+      .insert({
+        mode,
+        batch_size: batchSize,
+        total_scanned: (legacyProducts || []).length,
+        exact_matches: exactMatches.length,
+        ambiguous_matches: ambiguousMatches.length,
+        conflicts: conflicts.length,
+        migrated_count: createdLinkIds.length,
+        summary: {
+          already_linked: alreadyLinked,
+          created_link_ids: createdLinkIds,
+          sample_ambiguous: ambiguousMatches.slice(0, 20),
+          sample_conflicts: conflicts.slice(0, 20),
+        },
+        created_by: user.id,
+      })
+      .select()
+      .single();
+
+    return {
+      success: true,
+      mode,
+      run_id: runRecord?.id,
+      total_scanned: (legacyProducts || []).length,
+      already_linked: alreadyLinked,
+      exact_matches: exactMatches.length,
+      ambiguous_matches: ambiguousMatches.length,
+      conflicts: conflicts.length,
+      migrated_count: createdLinkIds.length,
+      ambiguous_items: ambiguousMatches.slice(0, 50),
+      conflict_items: conflicts.slice(0, 50),
+    };
+  }
+
+  // ── Resolve Authorized Seller Context for all account-scoped actions ──
+  const ctx = await resolveAuthorizedSellerContext(supabase, {
+    userId: user.id,
+    isAdmin,
+    requestedSellerId: body.seller_id || null,
+    requestedVendorId: body.vendor_id || null,
+    requestedStoreId: body.store_id || null,
+  });
+
+  // ── 3. LIST PUBLICATIONS INDEX (Paginated, server-side search/filters) ──
+  if (action === "list_publications_index") {
+    const page = Math.max(1, Number(body.page || 1));
+    const pageSize = Math.min(100, Math.max(10, Number(body.page_size || 25)));
+    const search = String(body.search || "").trim();
+    const mlStatus = body.ml_status || "all";
+    const importState = body.import_state || "all";
+
+    let query = supabase
+      .from("ml_raw_items")
+      .select("*", { count: "exact" })
+      .eq("seller_id", ctx.sellerId);
+
+    if (mlStatus !== "all") {
+      query = query.eq("ml_status", mlStatus);
+    }
+    if (importState !== "all") {
+      if (importState === "unimported") {
+        query = query.in("import_state", ["new", "ready", "review_needed"]);
+      } else {
+        query = query.eq("import_state", importState);
+      }
+    }
+    if (search) {
+      query = query.or(
+        `title.ilike.%${search}%,ml_item_id.ilike.%${search}%,sku.ilike.%${search}%,gtin.ilike.%${search}%,brand.ilike.%${search}%`
+      );
+    }
+
+    const from = (page - 1) * pageSize;
+    const to = from + pageSize - 1;
+    const { data: items, count, error } = await query
+      .order("detected_at", { ascending: false })
+      .range(from, to);
+
+    if (error) throw error;
+
+    const mlIds = (items || []).map((i: any) => i.ml_item_id);
+    let linksByMlId = new Map<string, any>();
+    if (mlIds.length > 0) {
+      const { data: links } = await supabase
+        .from("ml_catalog_links")
+        .select("ml_item_id, product_id, variant_id, vendor_product_id, sync_stock, sync_price, ml_status")
+        .eq("seller_id", ctx.sellerId)
+        .in("ml_item_id", mlIds);
+      for (const l of links || []) {
+        linksByMlId.set(l.ml_item_id, l);
+      }
+    }
+
+    return {
+      success: true,
+      seller_id: ctx.sellerId,
+      page,
+      page_size: pageSize,
+      total: count || 0,
+      items: (items || []).map((it: any) => ({
+        ...it,
+        link: linksByMlId.get(it.ml_item_id) || null,
+      })),
+    };
+  }
+
+  // ── 4. INCREMENTAL SYNC RECENT (Fetches latest N items from ML without full scan) ──
+  if (action === "incremental_sync_recent") {
+    const token = await getValidMlToken(supabase, ctx.sellerId, fetchFn);
+    const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+    const limit = Math.min(100, Math.max(10, Number(body.limit || 50)));
+    const statusFilter = body.ml_status && body.ml_status !== "all" ? `&status=${encodeURIComponent(body.ml_status)}` : "";
+    const orderBy = body.order_by || "last_updated_desc";
+
+    const searchUrl = `https://api.mercadolibre.com/users/${ctx.sellerId}/items/search?orders=${orderBy}&limit=${limit}&offset=0${statusFilter}`;
+    const searchRes = await fetchFn(searchUrl, { headers });
+    const searchData = await searchRes.json();
+    if (!searchRes.ok) {
+      throw new Error(searchData.message || `Error consultando publicaciones en ML (HTTP ${searchRes.status})`);
+    }
+
+    const ids: string[] = searchData.results || [];
+    const staged: any[] = [];
+
+    // Fetch existing rows so we NEVER overwrite draft_overrides or import_state='linked'
+    const { data: existingRows } = ids.length
+      ? await supabase
+          .from("ml_raw_items")
+          .select("ml_item_id, import_state, draft_overrides")
+          .eq("seller_id", ctx.sellerId)
+          .in("ml_item_id", ids)
+      : { data: [] };
+    const existingMap = new Map<string, any>();
+    for (const r of existingRows || []) existingMap.set(r.ml_item_id, r);
+
+    const { data: existingLinks } = ids.length
+      ? await supabase
+          .from("ml_catalog_links")
+          .select("ml_item_id")
+          .eq("seller_id", ctx.sellerId)
+          .in("ml_item_id", ids)
+      : { data: [] };
+    const linkedSet = new Set((existingLinks || []).map((l: any) => l.ml_item_id));
+
+    for (let i = 0; i < ids.length; i += 20) {
+      const chunk = ids.slice(i, i + 20);
+      const detRes = await fetchFn(`https://api.mercadolibre.com/items?ids=${chunk.join(",")}`, { headers });
+      if (!detRes.ok) continue;
+      const entries = await detRes.json();
+      for (const entry of Array.isArray(entries) ? entries : []) {
+        if (Number(entry.code) !== 200 || !entry.body?.id) continue;
+        const item = entry.body;
+        if (String(item.seller_id) !== ctx.sellerId) continue;
+
+        const { sku, gtin, brand } = extractItemAttrs(item);
+        const catRes = await resolveCategoryForMlItem(supabase, {
+          mlCategoryId: item.category_id,
+          title: item.title || "",
+          brand,
+          condition: item.condition,
+          vendorId: ctx.vendorId,
+        });
+
+        const prev = existingMap.get(item.id);
+        const isLinked = linkedSet.has(item.id);
+        const importState = isLinked ? "linked" : prev?.import_state || (catRes.categoryId ? "ready" : "new");
+
+        const row = {
+          seller_id: ctx.sellerId,
+          ml_item_id: item.id,
+          catalog_product_id: item.catalog_product_id || null,
+          title: item.title,
+          price: Number(item.price || 0),
+          currency_id: item.currency_id || "UYU",
+          available_quantity: Number(item.available_quantity || 0),
+          permalink: item.permalink || null,
+          thumbnail: (item.pictures?.[0]?.secure_url || item.thumbnail || "").replace("http://", "https://"),
+          status: isLinked ? "approved" : "pending",
+          import_state: importState,
+          ml_status: item.status || "active",
+          sku,
+          gtin,
+          brand,
+          ml_category_id: item.category_id || null,
+          suggested_category_id: catRes.categoryId,
+          suggested_subcategory_id: catRes.subcategoryId,
+          ml_last_updated_at: item.last_updated || new Date().toISOString(),
+          raw_payload: item,
+          updated_at: new Date().toISOString(),
+        };
+
+        await supabase.from("ml_raw_items").upsert(row, { onConflict: "ml_item_id" });
+        staged.push(row);
+      }
+    }
+
+    await supabase
+      .from("ml_seller_accounts")
+      .update({ last_incremental_sync_at: new Date().toISOString() })
+      .eq("id", ctx.accountId);
+
+    return {
+      success: true,
+      synced_count: staged.length,
+      total_on_ml: searchData.paging?.total || ids.length,
+    };
+  }
+
+  // ── 5. IMPORT BY URL OR ML ID ──
+  if (action === "import_by_url_or_id") {
+    const mlId = extractMlIdFromUrlOrText(body.url_or_id || body.ml_item_id || "");
+    if (!mlId) {
+      throw new Error("No se encontró un identificador válido de Mercado Libre (ej: MLU123456789).");
+    }
+
+    const token = await getValidMlToken(supabase, ctx.sellerId, fetchFn);
+    const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+
+    const itemRes = await fetchFn(`https://api.mercadolibre.com/items/${mlId}`, { headers });
+    const item = await itemRes.json();
+    if (!itemRes.ok) {
+      throw new Error(item.message || `No se pudo obtener ${mlId} desde Mercado Libre.`);
+    }
+
+    if (String(item.seller_id) !== ctx.sellerId) {
+      throw new Error(`La publicación ${mlId} pertenece a otro vendedor (${item.seller_id}) y no puede importarse en esta cuenta.`);
+    }
+
+    let description = item.title;
+    try {
+      const descRes = await fetchFn(`https://api.mercadolibre.com/items/${mlId}/description`, { headers });
+      if (descRes.ok) {
+        const d = await descRes.json();
+        if (d?.plain_text) description = d.plain_text;
+      }
+    } catch { /* optional */ }
+
+    const { sku, gtin, brand } = extractItemAttrs(item);
+    const catRes = await resolveCategoryForMlItem(supabase, {
+      mlCategoryId: item.category_id,
+      title: item.title || "",
+      brand,
+      condition: item.condition,
+      vendorId: ctx.vendorId,
+    });
+
+    const { data: existingLink } = await supabase
+      .from("ml_catalog_links")
+      .select("id, product_id")
+      .eq("seller_id", ctx.sellerId)
+      .eq("ml_item_id", mlId)
+      .limit(1)
+      .maybeSingle();
+
+    const row = {
+      seller_id: ctx.sellerId,
+      ml_item_id: mlId,
+      catalog_product_id: item.catalog_product_id || null,
+      title: item.title,
+      price: Number(item.price || 0),
+      currency_id: item.currency_id || "UYU",
+      available_quantity: Number(item.available_quantity || 0),
+      permalink: item.permalink || null,
+      thumbnail: (item.pictures?.[0]?.secure_url || item.thumbnail || "").replace("http://", "https://"),
+      status: existingLink ? "approved" : "pending",
+      import_state: existingLink ? "linked" : (catRes.categoryId ? "ready" : "new"),
+      ml_status: item.status || "active",
+      sku,
+      gtin,
+      brand,
+      ml_category_id: item.category_id || null,
+      suggested_category_id: catRes.categoryId,
+      suggested_subcategory_id: catRes.subcategoryId,
+      ml_last_updated_at: item.last_updated || new Date().toISOString(),
+      raw_payload: { ...item, description },
+      updated_at: new Date().toISOString(),
+    };
+
+    const { data: upserted, error } = await supabase
+      .from("ml_raw_items")
+      .upsert(row, { onConflict: "ml_item_id" })
+      .select()
+      .single();
+    if (error) throw error;
+
+    return { success: true, item: upserted, already_linked: Boolean(existingLink) };
+  }
+
+  // ── 6. SAVE DRAFT OVERRIDES (Pre-import individual & bulk edits) ──
+  if (action === "save_draft_overrides") {
+    const mlItemIds: string[] = Array.isArray(body.ml_item_ids)
+      ? body.ml_item_ids
+      : body.ml_item_id
+      ? [body.ml_item_id]
+      : [];
+    const overrides = body.overrides || {};
+    if (!mlItemIds.length) throw new Error("Debe seleccionar al menos una publicación.");
+
+    const { data: rows, error } = await supabase
+      .from("ml_raw_items")
+      .select("id, ml_item_id, draft_overrides, price")
+      .eq("seller_id", ctx.sellerId)
+      .in("ml_item_id", mlItemIds);
+    if (error) throw error;
+
+    let updatedCount = 0;
+    for (const r of rows || []) {
+      const merged = { ...(r.draft_overrides || {}), ...overrides };
+      // Support relative bulk price adjustments if requested
+      if (overrides.price_rule) {
+        merged.web_price = calculateTargetPrice(Number(r.price || 0), overrides.price_rule);
+        delete merged.price_rule;
+      }
+      await supabase
+        .from("ml_raw_items")
+        .update({ draft_overrides: merged, updated_at: new Date().toISOString() })
+        .eq("id", r.id);
+      updatedCount++;
+    }
+
+    return { success: true, updated_count: updatedCount };
+  }
+
+  // ── 7. PUBLISH SELECTED V2 (Direct publish or draft, with real variations & pricing) ──
+  if (action === "publish_selected_v2") {
+    const mlItemIds: string[] = Array.isArray(body.ml_item_ids) ? body.ml_item_ids : [];
+    const publishMode: "active" | "draft" = body.publish_mode === "draft" ? "draft" : "active";
+    const bulkOverrides = body.bulk_overrides || {};
+    if (!mlItemIds.length) throw new Error("No hay publicaciones seleccionadas.");
+
+    const { data: rawRows, error } = await supabase
+      .from("ml_raw_items")
+      .select("*")
+      .eq("seller_id", ctx.sellerId)
+      .in("ml_item_id", mlItemIds);
+    if (error) throw error;
+
+    const results: any[] = [];
+    const batchId = crypto.randomUUID();
+
+    for (const raw of rawRows || []) {
+      try {
+        // Idempotency: check if already linked
+        const { data: existingLink } = await supabase
+          .from("ml_catalog_links")
+          .select("id, product_id")
+          .eq("seller_id", ctx.sellerId)
+          .eq("ml_item_id", raw.ml_item_id)
+          .limit(1)
+          .maybeSingle();
+
+        if (existingLink) {
+          results.push({ ml_item_id: raw.ml_item_id, status: "skipped", reason: "already_linked", product_id: existingLink.product_id });
+          continue;
+        }
+
+        const d = { ...(raw.draft_overrides || {}), ...bulkOverrides };
+        const title = String(d.title || raw.title || "Producto ML").trim();
+        const description = String(d.description || raw.raw_payload?.description || title).trim();
+        const mlPrice = Number(raw.price || 0);
+        const webPrice = d.web_price
+          ? Number(d.web_price)
+          : d.price_rule
+          ? calculateTargetPrice(mlPrice, d.price_rule)
+          : mlPrice;
+        const categoryId = d.category_id || raw.suggested_category_id || null;
+        const brand = d.brand || raw.brand || "Genérica";
+        const condition = d.condition || raw.raw_payload?.condition || "new";
+        const syncStock = d.sync_stock !== undefined ? Boolean(d.sync_stock) : ctx.stockSyncEnabled;
+        const syncPrice = Boolean(d.sync_price);
+
+        const pictures: string[] = Array.isArray(raw.raw_payload?.pictures)
+          ? raw.raw_payload.pictures.map((p: any) => (p.secure_url || p.url || "").replace("http://", "https://")).filter(Boolean)
+          : raw.thumbnail
+          ? [raw.thumbnail]
+          : [];
+
+        const uniqueSlug = `${slugifyTitle(title)}-${raw.ml_item_id.toLowerCase()}`;
+        const stockQty = d.channel_stock_limit !== undefined && d.channel_stock_limit !== null
+          ? Math.min(Number(raw.available_quantity || 0), Number(d.channel_stock_limit))
+          : Number(raw.available_quantity || 0);
+
+        const { data: prod, error: pErr } = await supabase
+          .from("products")
+          .insert({
+            title,
+            slug: uniqueSlug,
+            description,
+            base_price: webPrice,
+            category_id: categoryId,
+            brand,
+            condition,
+            is_active: publishMode === "active",
+            is_international: false,
+            vendor_id: ctx.vendorId,
+            vendor_store_id: ctx.defaultStoreId,
+            ml_item_id: raw.ml_item_id,
+            images: pictures,
+            thumbnail_url: pictures[0] || raw.thumbnail || null,
+          })
+          .select("id")
+          .single();
+        if (pErr) throw pErr;
+
+        // Handle real ML variations if present
+        const mlVars = Array.isArray(raw.raw_payload?.variations) ? raw.raw_payload.variations : [];
+        if (mlVars.length > 0) {
+          for (const mv of mlVars) {
+            const varLabel = (mv.attribute_combinations || [])
+              .map((a: any) => `${a.name || a.id}: ${a.value_name}`)
+              .join(" / ") || "Variante";
+            const varSku = mv.seller_custom_field || raw.sku || `${raw.ml_item_id}-${mv.id}`;
+            const varQty = Number(mv.available_quantity ?? stockQty);
+            const varPriceAdj = mv.price ? Number(mv.price) - mlPrice : 0;
+
+            const { data: pv, error: pvErr } = await supabase
+              .from("product_variants")
+              .insert({
+                product_id: prod.id,
+                name: varLabel,
+                sku: varSku,
+                inventory_count: varQty,
+                price_adjustment: varPriceAdj,
+                skip_ml_sync: true,
+              })
+              .select("id")
+              .single();
+            if (pvErr) throw pvErr;
+
+            await supabase.from("ml_catalog_links").insert({
+              product_id: prod.id,
+              variant_id: pv.id,
+              ml_item_id: raw.ml_item_id,
+              ml_variation_id: String(mv.id),
+              ml_sku: varSku,
+              seller_id: ctx.sellerId,
+              sync_stock: syncStock,
+              sync_price: syncPrice,
+              ml_price: Number(mv.price || mlPrice),
+              ml_status: raw.ml_status || "active",
+              price_rule_mode: d.price_rule?.mode || "independent",
+              price_rule_value: Number(d.price_rule?.value || 0),
+              price_rule_direction: d.price_rule?.direction || "ml_to_web",
+              last_sync_status: "synced",
+              last_synced_at: new Date().toISOString(),
+            });
+          }
+        } else {
+          const { data: pv, error: pvErr } = await supabase
+            .from("product_variants")
+            .insert({
+              product_id: prod.id,
+              name: "Estándar",
+              sku: d.sku || raw.sku || raw.ml_item_id,
+              inventory_count: stockQty,
+              price_adjustment: 0,
+              skip_ml_sync: true,
+            })
+            .select("id")
+            .single();
+          if (pvErr) throw pvErr;
+
+          await supabase.from("ml_catalog_links").insert({
+            product_id: prod.id,
+            variant_id: pv.id,
+            ml_item_id: raw.ml_item_id,
+            ml_sku: d.sku || raw.sku || null,
+            seller_id: ctx.sellerId,
+            sync_stock: syncStock,
+            sync_price: syncPrice,
+            ml_price: mlPrice,
+            ml_status: raw.ml_status || "active",
+            price_rule_mode: d.price_rule?.mode || "independent",
+            price_rule_value: Number(d.price_rule?.value || 0),
+            price_rule_direction: d.price_rule?.direction || "ml_to_web",
+            last_sync_status: "synced",
+            last_synced_at: new Date().toISOString(),
+          });
+        }
+
+        await supabase
+          .from("ml_raw_items")
+          .update({ status: "approved", import_state: "linked", updated_at: new Date().toISOString() })
+          .eq("id", raw.id);
+
+        await supabase.from("ml_price_audit_log").insert({
+          batch_id: batchId,
+          product_id: prod.id,
+          seller_id: ctx.sellerId,
+          vendor_id: ctx.vendorId,
+          channel: "collectibles",
+          old_price: mlPrice,
+          new_price: webPrice,
+          diff_amount: webPrice - mlPrice,
+          diff_pct: mlPrice > 0 ? Math.round(((webPrice - mlPrice) / mlPrice) * 10000) / 100 : 0,
+          rule_applied: d.price_rule || { mode: "independent" },
+          change_source: "import",
+          changed_by: user.id,
+        });
+
+        results.push({ ml_item_id: raw.ml_item_id, status: "imported", product_id: prod.id });
+      } catch (err: any) {
+        results.push({ ml_item_id: raw.ml_item_id, status: "error", error: err.message });
+      }
+    }
+
+    return {
+      success: true,
+      batch_id: batchId,
+      imported: results.filter((r) => r.status === "imported").length,
+      skipped: results.filter((r) => r.status === "skipped").length,
+      errors: results.filter((r) => r.status === "error").length,
+      results,
+    };
+  }
+
+  // ── 8. LIST LINKED V2 (Paginated linked products for Sincronizados tab) ──
+  if (action === "list_linked_v2") {
+    const page = Math.max(1, Number(body.page || 1));
+    const pageSize = Math.min(100, Math.max(10, Number(body.page_size || 25)));
+    const search = String(body.search || "").trim();
+    const from = (page - 1) * pageSize;
+    const to = from + pageSize - 1;
+
+    let query = supabase
+      .from("ml_catalog_links")
+      .select(
+        `
+        id, ml_item_id, ml_variation_id, ml_sku, ml_price, ml_status,
+        sync_stock, sync_price, price_rule_mode, price_rule_value, price_rule_direction,
+        price_rounding, manual_price_locked, manual_category_locked,
+        last_sync_status, last_sync_error, last_synced_at,
+        product:products(id, title, slug, base_price, is_active, category_id, brand, thumbnail_url, vendor_id, vendor_store_id),
+        variant:product_variants(id, name, sku, inventory_count, price_adjustment)
+        `,
+        { count: "exact" }
+      )
+      .eq("seller_id", ctx.sellerId);
+
+    if (search) {
+      query = query.or(`ml_item_id.ilike.%${search}%,ml_sku.ilike.%${search}%`);
+    }
+
+    const { data, count, error } = await query
+      .order("created_at", { ascending: false })
+      .range(from, to);
+    if (error) throw error;
+
+    return {
+      success: true,
+      seller_id: ctx.sellerId,
+      page,
+      page_size: pageSize,
+      total: count || 0,
+      items: data || [],
+    };
+  }
+
+  // ── 9. BULK UPDATE LINKED (Post-import bulk prices, rules, sync flags, status) ──
+  if (action === "bulk_update_linked") {
+    const linkIds: string[] = Array.isArray(body.link_ids) ? body.link_ids : [];
+    const updates = body.updates || {};
+    if (!linkIds.length) throw new Error("Debe seleccionar al menos un producto vinculado.");
+
+    const { data: links, error } = await supabase
+      .from("ml_catalog_links")
+      .select("id, product_id, variant_id, ml_item_id, ml_price, manual_price_locked, product:products(id, base_price, vendor_id)")
+      .eq("seller_id", ctx.sellerId)
+      .in("id", linkIds);
+    if (error) throw error;
+
+    const batchId = crypto.randomUUID();
+    const results: any[] = [];
+
+    for (const l of links || []) {
+      const linkPatch: any = {};
+      if (typeof updates.sync_stock === "boolean") linkPatch.sync_stock = updates.sync_stock;
+      if (typeof updates.sync_price === "boolean") linkPatch.sync_price = updates.sync_price;
+      if (typeof updates.manual_price_locked === "boolean") linkPatch.manual_price_locked = updates.manual_price_locked;
+      if (updates.price_rule) {
+        linkPatch.price_rule_mode = updates.price_rule.mode || "independent";
+        linkPatch.price_rule_value = Number(updates.price_rule.value || 0);
+        linkPatch.price_rule_direction = updates.price_rule.direction || "ml_to_web";
+        linkPatch.price_rounding = updates.price_rule.rounding || "none";
+      }
+
+      if (Object.keys(linkPatch).length > 0) {
+        await supabase.from("ml_catalog_links").update(linkPatch).eq("id", l.id);
+      }
+
+      const prodPatch: any = {};
+      if (typeof updates.is_active === "boolean") prodPatch.is_active = updates.is_active;
+      if (updates.category_id) {
+        prodPatch.category_id = updates.category_id;
+        await supabase.from("ml_catalog_links").update({ manual_category_locked: true }).eq("id", l.id);
+      }
+      if (updates.brand) prodPatch.brand = updates.brand;
+
+      if (updates.web_price !== undefined || (updates.price_rule && (!l.manual_price_locked || updates.force_override_manual))) {
+        const oldPrice = Number(l.product?.base_price || 0);
+        const newPrice =
+          updates.web_price !== undefined
+            ? Number(updates.web_price)
+            : calculateTargetPrice(Number(l.ml_price || oldPrice), updates.price_rule);
+        if (newPrice > 0 && newPrice !== oldPrice) {
+          prodPatch.base_price = newPrice;
+          await supabase.from("ml_price_audit_log").insert({
+            batch_id: batchId,
+            product_id: l.product_id,
+            variant_id: l.variant_id,
+            seller_id: ctx.sellerId,
+            vendor_id: ctx.vendorId,
+            channel: "collectibles",
+            old_price: oldPrice,
+            new_price: newPrice,
+            diff_amount: newPrice - oldPrice,
+            diff_pct: oldPrice > 0 ? Math.round(((newPrice - oldPrice) / oldPrice) * 10000) / 100 : 0,
+            rule_applied: updates.price_rule || { mode: "custom", value: newPrice },
+            change_source: "bulk_edit",
+            changed_by: user.id,
+          });
+        }
+      }
+
+      if (Object.keys(prodPatch).length > 0 && l.product_id) {
+        await supabase.from("products").update(prodPatch).eq("id", l.product_id);
+      }
+      results.push({ link_id: l.id, product_id: l.product_id, status: "updated" });
+    }
+
+    return { success: true, batch_id: batchId, updated_count: results.length, results };
+  }
+
+  // ── 10. REVERT PRICE BATCH ──
+  if (action === "revert_price_batch") {
+    const batchId = body.batch_id;
+    if (!batchId) throw new Error("batch_id requerido.");
+
+    let query = supabase
+      .from("ml_price_audit_log")
+      .select("*")
+      .eq("batch_id", batchId)
+      .is("reverted_at", null);
+    if (!isAdmin) {
+      query = query.eq("vendor_id", user.id);
+    }
+    const { data: logs, error } = await query;
+    if (error) throw error;
+
+    let reverted = 0;
+    for (const log of logs || []) {
+      if (log.product_id && log.old_price !== null) {
+        await supabase.from("products").update({ base_price: log.old_price }).eq("id", log.product_id);
+        await supabase
+          .from("ml_price_audit_log")
+          .update({ reverted_at: new Date().toISOString() })
+          .eq("id", log.id);
+        reverted++;
+      }
+    }
+    return { success: true, reverted_count: reverted };
+  }
+
+  // ── 11. PER-LINK SYNC ACTION (Explicit stock, price, pull, unlink) ──
+  if (action === "sync_link_action") {
+    const linkId = body.link_id;
+    const op = body.operation; // 'pull_ml_data' | 'push_stock_to_ml' | 'pull_stock_from_ml' | 'unlink'
+    if (!linkId || !op) throw new Error("link_id y operation son obligatorios.");
+
+    const { data: link, error } = await supabase
+      .from("ml_catalog_links")
+      .select("*, variant:product_variants(id, inventory_count)")
+      .eq("id", linkId)
+      .eq("seller_id", ctx.sellerId)
+      .single();
+    if (error || !link) throw new Error("Vínculo no encontrado o no autorizado.");
+
+    if (op === "unlink") {
+      await supabase.from("ml_catalog_links").delete().eq("id", link.id);
+      await supabase
+        .from("ml_raw_items")
+        .update({ import_state: "new", status: "pending" })
+        .eq("seller_id", ctx.sellerId)
+        .eq("ml_item_id", link.ml_item_id);
+      return { success: true, unlinked: true };
+    }
+
+    const token = await getValidMlToken(supabase, ctx.sellerId, fetchFn);
+    const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+
+    if (op === "pull_ml_data" || op === "pull_stock_from_ml") {
+      const mlRes = await fetchFn(`https://api.mercadolibre.com/items/${link.ml_item_id}`, { headers });
+      const mlItem = await mlRes.json();
+      if (!mlRes.ok) throw new Error(mlItem.message || "Error consultando ML");
+
+      const qty = Number(mlItem.available_quantity || 0);
+      await supabase
+        .from("ml_catalog_links")
+        .update({
+          ml_price: Number(mlItem.price || 0),
+          ml_status: mlItem.status || "active",
+          last_synced_at: new Date().toISOString(),
+          last_sync_status: "synced",
+          last_sync_error: null,
+        })
+        .eq("id", link.id);
+
+      if (op === "pull_stock_from_ml" && link.variant_id) {
+        await supabase
+          .from("product_variants")
+          .update({ inventory_count: qty, skip_ml_sync: true })
+          .eq("id", link.variant_id);
+      }
+      return { success: true, ml_price: mlItem.price, available_quantity: qty, ml_status: mlItem.status };
+    }
+
+    if (op === "push_stock_to_ml") {
+      const qty = Number(link.variant?.inventory_count ?? 0);
+      const putRes = await fetchFn(`https://api.mercadolibre.com/items/${link.ml_item_id}`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({
+          available_quantity: Math.max(0, qty),
+          status: qty <= 0 ? "paused" : "active",
+        }),
+      });
+      const putData = await putRes.json().catch(() => ({}));
+      if (!putRes.ok) {
+        await supabase
+          .from("ml_catalog_links")
+          .update({ last_sync_status: "failed", last_sync_error: putData.message || `HTTP ${putRes.status}` })
+          .eq("id", link.id);
+        throw new Error(putData.message || `Error actualizando stock en ML (HTTP ${putRes.status})`);
+      }
+      await supabase
+        .from("ml_catalog_links")
+        .update({ last_sync_status: "synced", last_sync_error: null, last_synced_at: new Date().toISOString() })
+        .eq("id", link.id);
+      return { success: true, pushed_quantity: qty };
+    }
+  }
+
+  throw new Error(`Operación no soportada: ${action}`);
+}

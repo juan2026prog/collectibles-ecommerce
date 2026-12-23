@@ -9,6 +9,7 @@ import {
 import { MediaPickerModal } from '../../components/MediaPickerModal';
 import ImportModal from '../../components/admin/ImportModal';
 import ExportModal from '../../components/admin/ExportModal';
+import BulkPriceBar from '../shared/BulkPriceBar';
 import type { ParsedProduct } from '../../lib/bulkImportUtils';
 import { getProductImage } from '../../lib/imageUtils';
 import { useToast } from '../../components/admin/Toast';
@@ -1367,7 +1368,8 @@ export default function VProducts() {
          {selectedProducts.length > 0 && (
             <div className="bg-blue-50 border-b border-blue-100 px-6 py-2.5 flex gap-4 items-center animate-fade-in">
                <span className="text-sm font-bold text-blue-800 tracking-tight">{selectedProducts.length} seleccionados</span>
-               <div className="flex gap-2">
+               <div className="flex flex-wrap gap-2 items-center">
+                 <BulkPriceBar selectedProductIds={selectedProducts} vendorId={user?.id} onComplete={fetchProducts} />
                  <select className="border-blue-200 border rounded text-xs p-1 text-blue-700 bg-white" onChange={(e) => { handleBulkUpdate('category_id', e.target.value); e.target.value = ''; }}>
                    <option value="">Cambiar Categoría</option>
                    {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}

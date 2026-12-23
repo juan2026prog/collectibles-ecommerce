@@ -2,68 +2,13 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.7";
 import { getCorsHeaders, handleOptions } from "../_shared/cors.ts";
 import { triggerZincVerificationIfNeeded } from "../_shared/order-payments.ts";
+import { getValidMlToken, MlAccountReauthError } from "../_shared/mlAuth.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") || "";
 const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
-const ML_CLIENT_ID = Deno.env.get("MERCADOLIBRE_CLIENT_ID") || "";
-const ML_CLIENT_SECRET = Deno.env.get("MERCADOLIBRE_CLIENT_SECRET") || "";
 
-// Custom fetch for test intercepting
 async function getValidTokenForSeller(supabase: any, sellerId: string, fetchFn: typeof fetch = fetch) {
-  const { data, error } = await supabase
-    .from('ml_seller_accounts')
-    .select('*')
-    .eq('seller_id', sellerId)
-    .maybeSingle();
-
-  if (error || !data) return null;
-
-  let currentAccessToken = data.access_token;
-  let currentRefreshToken = data.refresh_token;
-  let currentExpiresAt = data.expires_at;
-
-  if (currentExpiresAt && new Date(currentExpiresAt) <= new Date()) {
-    const params = new URLSearchParams({
-      grant_type: "refresh_token",
-      client_id: ML_CLIENT_ID,
-      client_secret: ML_CLIENT_SECRET,
-      refresh_token: currentRefreshToken
-    });
-    const res = await fetchFn("https://api.mercadolibre.com/oauth/token", {
-       method: "POST",
-       headers: { "Content-Type": "application/x-www-form-urlencoded" },
-       body: params.toString()
-    });
-    if (res.ok) {
-       const mlData = await res.json();
-       const expiresAt = new Date(Date.now() + (mlData.expires_in * 1000)).toISOString();
-       currentAccessToken = mlData.access_token;
-       currentRefreshToken = mlData.refresh_token || currentRefreshToken;
-       currentExpiresAt = expiresAt;
-       
-       await supabase.from('ml_seller_accounts').update({
-           access_token: currentAccessToken,
-           refresh_token: currentRefreshToken,
-           expires_at: currentExpiresAt,
-           updated_at: new Date().toISOString()
-        }).eq('id', data.id);
-     } else {
-        try {
-          const { sendAlert } = await import("../_shared/alerts.ts");
-          await sendAlert(supabase, {
-            alertType: "oauth_expired",
-            severity: "critical",
-            message: `OAuth token refresh failed for seller account ${sellerId}. Account disconnected.`,
-            details: { seller_id: sellerId, error: "OAuth token refresh failed" },
-            sellerId: sellerId
-          });
-        } catch (e: any) {
-           console.error("Alert trigger failed in token refresh:", e.message);
-        }
-        throw new Error("Mercado Libre token refresh failed during webhook processing.");
-     }
-  }
-  return currentAccessToken;
+  return await getValidMlToken(supabase, sellerId, fetchFn);
 }
 
 async function enqueueSiblingMlStockSync(
@@ -241,12 +186,27 @@ async function processEvent(supabase: any, eventId: string, fetchFn: typeof fetc
           const qty = Number(item.quantity || 1);
           const price = Number(item.unit_price || 0);
 
-          // Find local catalog mapping
-          const { data: link } = await supabase
-            .from('ml_catalog_links')
-            .select('product_id, variant_id, vendor_product_id, vendor_product_variant_id')
-            .eq('ml_item_id', mlItemId)
-            .maybeSingle();
+          // Find local catalog mapping (variation-aware)
+          const mlVariationId = item.item?.variation_id ? String(item.item.variation_id) : null;
+          let link: any = null;
+          if (mlVariationId) {
+            const { data: varLink } = await supabase
+              .from('ml_catalog_links')
+              .select('product_id, variant_id, vendor_product_id, vendor_product_variant_id, sync_stock')
+              .eq('ml_item_id', mlItemId)
+              .eq('ml_variation_id', mlVariationId)
+              .maybeSingle();
+            link = varLink;
+          }
+          if (!link) {
+            const { data: baseLink } = await supabase
+              .from('ml_catalog_links')
+              .select('product_id, variant_id, vendor_product_id, vendor_product_variant_id, sync_stock')
+              .eq('ml_item_id', mlItemId)
+              .limit(1)
+              .maybeSingle();
+            link = baseLink;
+          }
 
           if (link) {
             // Insert order item
@@ -355,20 +315,8 @@ async function processEvent(supabase: any, eventId: string, fetchFn: typeof fetc
             })
             .eq('id', existingOrder.id);
 
-          // Deduct stock if it was not deducted (assumes it was pending payment)
-          const { data: localItems } = await supabase
-            .from('order_items')
-            .select('*')
-            .eq('order_id', existingOrder.id);
-
-          for (const item of (localItems || [])) {
-            if (item.variant_id) {
-              await supabase.rpc("decrement_inventory", {
-                p_variant_id: item.variant_id,
-                p_quantity: item.quantity
-              });
-            }
-          }
+          // Order already existed; stock was already decremented when created by webhook.
+          // Do not double-decrement on pending -> paid transition.
 
           // Log success audit
           await supabase.from('ml_import_logs').insert({
@@ -408,10 +356,17 @@ async function processEvent(supabase: any, eventId: string, fetchFn: typeof fetc
         .eq('ml_item_id', mlItemId)
         .maybeSingle();
 
+      const sellerSku =
+        mlItem.seller_custom_field ||
+        mlItem.attributes?.find((a: any) => a.id === 'SELLER_SKU' || a.id === 'SKU')?.value_name ||
+        null;
+      const gtin = mlItem.attributes?.find((a: any) => a.id === 'GTIN' || a.id === 'EAN' || a.id === 'UPC')?.value_name || null;
+      const brand = mlItem.attributes?.find((a: any) => a.id === 'BRAND')?.value_name || null;
+
       if (rawRecord) {
-        // Update raw staging values
+        // Update raw staging values without overwriting user's draft_overrides
         const meta = rawRecord.raw_payload?.normalized_metadata || {};
-        meta.extracted_seller_sku = mlItem.attributes?.find((a: any) => a.id === 'SELLER_SKU')?.value_name || meta.extracted_seller_sku;
+        meta.extracted_seller_sku = sellerSku || meta.extracted_seller_sku;
         
         const newPayload = {
           ...mlItem,
@@ -425,30 +380,82 @@ async function processEvent(supabase: any, eventId: string, fetchFn: typeof fetc
             title: mlItem.title,
             price: Number(mlItem.price || 0),
             available_quantity: Number(mlItem.available_quantity || 0),
+            ml_status: mlItem.status || 'active',
+            sku: sellerSku || rawRecord.sku,
+            gtin: gtin || rawRecord.gtin,
+            brand: brand || rawRecord.brand,
+            ml_category_id: mlItem.category_id || rawRecord.ml_category_id,
+            ml_last_updated_at: mlItem.last_updated || new Date().toISOString(),
             raw_payload: newPayload,
             updated_at: new Date().toISOString()
           })
           .eq('id', rawRecord.id);
+      } else {
+        // Auto-detect new ML publication if account has auto_detect or auto_publish enabled
+        const { data: accCfg } = await supabase
+          .from('ml_seller_accounts')
+          .select('import_mode')
+          .eq('seller_id', sellerId)
+          .maybeSingle();
+        if (accCfg && accCfg.import_mode !== 'manual') {
+          await supabase.from('ml_raw_items').insert({
+            seller_id: sellerId,
+            ml_item_id: mlItemId,
+            catalog_product_id: mlItem.catalog_product_id || null,
+            title: mlItem.title,
+            price: Number(mlItem.price || 0),
+            currency_id: mlItem.currency_id || 'UYU',
+            available_quantity: Number(mlItem.available_quantity || 0),
+            permalink: mlItem.permalink || null,
+            thumbnail: (mlItem.pictures?.[0]?.secure_url || mlItem.thumbnail || '').replace('http://', 'https://'),
+            status: 'pending',
+            import_state: 'new',
+            ml_status: mlItem.status || 'active',
+            sku: sellerSku,
+            gtin,
+            brand,
+            ml_category_id: mlItem.category_id || null,
+            ml_last_updated_at: mlItem.last_updated || new Date().toISOString(),
+            raw_payload: mlItem,
+          });
+        }
       }
 
-      // Handle listing state changes (pause or delete)
-      const isPaused = mlItem.status === 'paused' || mlItem.status === 'closed' || mlItem.status === 'under_review';
-      
-      // Sync stock and status back to vendor/platform variants
+      // Sync stock and channel metadata back to linked variants (respecting sync_stock & out-of-order timestamps)
       const { data: links } = await supabase
         .from('ml_catalog_links')
-        .select('variant_id, vendor_product_id, vendor_product_variant_id')
+        .select('id, variant_id, vendor_product_id, vendor_product_variant_id, ml_variation_id, sync_stock, last_ml_event_at, last_local_stock_sync_at')
         .eq('ml_item_id', mlItemId);
 
-      const newMlStock = Number(mlItem.available_quantity || 0);
+      const eventSentAtMs = event.sent_at ? new Date(event.sent_at).getTime() : Date.now();
 
       for (const link of (links || [])) {
-        if (isPaused && link.vendor_product_id) {
-          // Pause vendor product offer
-          await supabase
-            .from('vendor_products')
-            .update({ status: 'paused', updated_at: new Date().toISOString() })
-            .eq('id', link.vendor_product_id);
+        // Update channel metadata on ml_catalog_links (never auto-pause Collectibles product!)
+        await supabase
+          .from('ml_catalog_links')
+          .update({
+            ml_status: mlItem.status || 'active',
+            ml_price: Number(mlItem.price || 0),
+            last_ml_event_at: new Date(eventSentAtMs).toISOString(),
+          })
+          .eq('id', link.id);
+
+        if (link.sync_stock === false) {
+          continue; // Respect selective stock sync switch
+        }
+
+        // Out-of-order event guard
+        const lastEventMs = link.last_ml_event_at ? new Date(link.last_ml_event_at).getTime() : 0;
+        if (lastEventMs > eventSentAtMs) {
+          continue;
+        }
+
+        let newMlStock = Number(mlItem.available_quantity || 0);
+        if (link.ml_variation_id && Array.isArray(mlItem.variations)) {
+          const matchedVar = mlItem.variations.find((v: any) => String(v.id) === String(link.ml_variation_id));
+          if (matchedVar && typeof matchedVar.available_quantity === 'number') {
+            newMlStock = matchedVar.available_quantity;
+          }
         }
         
         // Sync bidirectional stock from ML (only enqueue siblings if stock actually changed)
@@ -471,7 +478,7 @@ async function processEvent(supabase: any, eventId: string, fetchFn: typeof fetc
            if (vvErr) {
              console.error(`[Webhook Process] Error updating vendor product variant ${link.vendor_product_variant_id}:`, vvErr.message);
            } else {
-             console.log(`[Webhook Process] Successfully updated vendor product variant ${link.vendor_product_variant_id} stock to ${mlItem.available_quantity}`);
+             console.log(`[Webhook Process] Successfully updated vendor product variant ${link.vendor_product_variant_id} stock to ${newMlStock}`);
            }
         } else if (link.variant_id) {
            const { data: currPV } = await supabase
@@ -526,6 +533,19 @@ async function processEvent(supabase: any, eventId: string, fetchFn: typeof fetc
 
   } catch (err: any) {
     console.error(`[Webhook Process] Error processing event ${eventId}:`, err.message);
+
+    // If account requires reauth or is suspended, suspend processing cleanly without endless retries
+    if (err instanceof MlAccountReauthError || err?.name === 'MlAccountReauthError') {
+      await supabase
+        .from('ml_incoming_events')
+        .update({
+          status: 'ignored_reauth_required',
+          last_error: err.message,
+          processed_at: new Date().toISOString()
+        })
+        .eq('id', eventId);
+      return;
+    }
 
     const isDeadLetter = event.attempts + 1 >= 3;
     const finalStatus = isDeadLetter ? 'dead_letter' : 'failed';

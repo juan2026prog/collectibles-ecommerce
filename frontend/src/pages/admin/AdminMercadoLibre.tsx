@@ -10,6 +10,7 @@ import { useToast } from '../../components/admin/Toast';
 import { useConfirmModal } from '../../components/admin/ConfirmModal';
 import { updateCachedSettings } from '../../hooks/useSiteSettings';
 import MLImportModal, { SelectedImportGroup } from '../../components/shared/MLImportModal';
+import MLSyncWorkspace from '../../components/shared/MLSyncWorkspace';
 
 // Edge Function helpers
 async function callSyncEdge(body: any) {
@@ -51,6 +52,7 @@ async function callWebhookEdge(body: any) {
 }
 
 export default function AdminMercadoLibre() {
+  const [showLegacyDiagnostics, setShowLegacyDiagnostics] = useState(false);
   const [activeTab, setActiveTab] = useState<'summary' | 'products' | 'sync' | 'diagnostic' | 'jobs'>('summary');
   const [activeDiagTab, setActiveDiagTab] = useState<'metrics' | 'queue' | 'webhooks' | 'dlq' | 'oauth' | 'stock' | 'alerts'>('metrics');
   
@@ -951,8 +953,29 @@ export default function AdminMercadoLibre() {
             ? { label: 'Pausada temporalmente', dotClass: 'bg-amber-500' }
             : { label: 'Activo', dotClass: 'bg-green-500 animate-pulse' };
 
+  if (!showLegacyDiagnostics) {
+    return (
+      <MLSyncWorkspace
+        mode="admin"
+        onConnectOAuth={handleConnectAccount}
+        onOpenLegacyDiagnostics={() => {
+          setActiveTab('diagnostic');
+          setShowLegacyDiagnostics(true);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="space-y-6">
+      <div className="flex justify-end">
+        <button
+          onClick={() => setShowLegacyDiagnostics(false)}
+          className="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700"
+        >
+          ← Volver a Mercado Libre Sync 2.0
+        </button>
+      </div>
       {/* Top Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>

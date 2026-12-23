@@ -5,6 +5,7 @@ import { Plus, Pencil, Trash2, Search, Eye, X, Upload, Download, Save, AlertCirc
 import { MediaPickerModal } from '../../components/MediaPickerModal';
 import ImportModal from '../../components/admin/ImportModal';
 import ExportModal from '../../components/admin/ExportModal';
+import BulkPriceBar from '../../components/shared/BulkPriceBar';
 import type { ParsedProduct } from '../../lib/bulkImportUtils';
 import type { ProductFilterState } from '../../lib/productFilterTypes';
 import { getProductImage } from '../../lib/imageUtils';
@@ -1664,7 +1665,8 @@ export default function AdminProducts() {
          {selectedProducts.length > 0 && (
             <div className="bg-blue-50 border-b border-blue-100 p-3 px-6 flex items-center justify-between animate-fade-in">
                <span className="text-xs font-bold text-blue-900">{selectedProducts.length} productos seleccionados</span>
-               <div className="flex gap-2 items-center">
+               <div className="flex flex-wrap gap-2 items-center">
+                  <BulkPriceBar selectedProductIds={selectedProducts} onComplete={fetchProducts} />
                   <select onChange={(e) => { if (e.target.value) { handleBulkUpdate('status', e.target.value); e.target.value = ''; } }} className="bg-white border border-blue-200 text-xs rounded px-2 py-1 font-bold text-gray-700 outline-none">
                      <option value="">Cambiar Estado...</option>
                      <option value="published">Visible (Publicado)</option>
