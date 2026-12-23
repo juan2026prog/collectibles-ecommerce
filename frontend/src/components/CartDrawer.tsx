@@ -117,6 +117,19 @@ export default function CartDrawer() {
   const itemDiscounts = items.map(item => evaluateItemDiscount(item as any, promotions));
   const autoDiscountAmount = itemDiscounts.reduce((sum, discount) => sum + discount, 0);
   const cartNative = getCartDrawerNativeTotals(items, itemDiscounts, freeShippingThreshold);
+
+  const platformDomesticItems = items.filter(
+    (it: any) => !it.is_international && (!it.vendor_id || it.vendor_id === 'platform' || it.vendor_id === 'null')
+  );
+  const platformDiscounts = items.map((it: any, idx: number) =>
+    !it.is_international && (!it.vendor_id || it.vendor_id === 'platform' || it.vendor_id === 'null')
+      ? itemDiscounts[idx]
+      : 0
+  );
+  const platformNative = getCartDrawerNativeTotals(platformDomesticItems, platformDiscounts.filter((_, idx) =>
+    !items[idx]?.is_international && (!items[idx]?.vendor_id || items[idx]?.vendor_id === 'platform' || items[idx]?.vendor_id === 'null')
+  ), freeShippingThreshold);
+  const hasPlatformDomesticItems = platformDomesticItems.length > 0;
   // Local shipping is an UYU estimate. International shipping is calculated at checkout.
   const shipping = cartNative.shippingUYU;
   const freeShippingProgress = cartNative.freeShippingProgress;
@@ -259,18 +272,18 @@ export default function CartDrawer() {
                 </span>
               </div>
 
-              {/* Free Shipping Promo Banner */}
-              {!cartNative.hasUSD && freeShippingThreshold > 0 && (() => {
+              {/* Free Shipping Promo Banner (only for Collectibles own domestic products) */}
+              {!cartNative.hasUSD && hasPlatformDomesticItems && freeShippingThreshold > 0 && (() => {
                 return (
                   <div className="border border-dashed border-blue-500/50 bg-blue-950/10 rounded-2xl p-4 space-y-3">
                     <div className="flex items-start gap-2.5">
                       <span className="text-amber-400 text-lg mt-0.5">⚡</span>
                       <div>
                         <div className="text-xs font-bold text-white uppercase tracking-wider">
-                          Envíos GRATIS en compras mayores a {formatDrawerPrice(freeShippingThreshold, 'UYU')}
+                          Envíos GRATIS en productos Collectibles desde {formatDrawerPrice(freeShippingThreshold, 'UYU')}
                         </div>
                         <div className="text-[10px] text-blue-400 mt-0.5">
-                          Aprovechá esta promoción de verano
+                          Aplica exclusivamente a productos propios de Collectibles.uy
                         </div>
                       </div>
                     </div>
@@ -280,25 +293,25 @@ export default function CartDrawer() {
                       <div className="w-full h-1.5 bg-white/5 rounded-full overflow-hidden">
                         <div 
                           className="h-full bg-gradient-to-r from-blue-500 to-[#f00856] transition-all duration-500"
-                          style={{ width: `${freeShippingProgress}%` }}
+                          style={{ width: `${platformNative.freeShippingProgress}%` }}
                         />
                       </div>
                       <div className="text-[10px] flex justify-between">
-                    {cartNative.freeShippingRemainingUYU === 0 ? (
+                    {platformNative.freeShippingRemainingUYU === 0 ? (
                       <span className="text-emerald-400 font-bold flex items-center gap-1">
-                        <Sparkles className="w-3 h-3" /> ¡Tenés envío GRATIS!
+                        <Sparkles className="w-3 h-3" /> ¡Tenés envío GRATIS en Collectibles!
                       </span>
                     ) : (
                       <span className="text-slate-400">
                         Te faltan{' '}
                         <span className="text-blue-400 font-bold">
-                          {formatDrawerPrice(cartNative.freeShippingRemainingUYU, 'UYU')}
+                          {formatDrawerPrice(platformNative.freeShippingRemainingUYU, 'UYU')}
                         </span>{' '}
-                        para el envío gratis.
+                        en Collectibles para envío gratis.
                       </span>
                     )}
                     <span className="text-slate-500 font-mono">
-                      {Math.round(freeShippingProgress)}%
+                      {Math.round(platformNative.freeShippingProgress)}%
                     </span>
                   </div>
                 </div>

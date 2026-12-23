@@ -286,14 +286,17 @@ Deno.serve(async (req: any) => {
           raw_snapshot: quoteResult
         });
     } else {
-      // Domestic Uruguay shipping calculation
-      const { data: thresholdSetting } = await supabase
-        .from('site_settings')
-        .select('value')
-        .eq('key', 'free_shipping_threshold')
-        .maybeSingle();
-
-      const freeShippingThreshold = thresholdSetting?.value ? Number(thresholdSetting.value) : 4000;
+      // Domestic Uruguay shipping calculation (platform items only; external vendors use their own shipping policy)
+      const hasExternalVendorItems = verifiedItems.some((it: any) => Boolean(it.vendor_id));
+      let freeShippingThreshold = 0;
+      if (!hasExternalVendorItems) {
+        const { data: thresholdSetting } = await supabase
+          .from('site_settings')
+          .select('value')
+          .eq('key', 'free_shipping_threshold')
+          .maybeSingle();
+        freeShippingThreshold = thresholdSetting?.value ? Number(thresholdSetting.value) : 4000;
+      }
       const shippingCity = payload.shipping_address.department === 'Montevideo'
         ? (payload.shipping_address.barrio || '')
         : (payload.shipping_address.city || '');

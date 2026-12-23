@@ -28,6 +28,12 @@ import {
   ChevronUp,
   CheckCircle2,
 } from 'lucide-react';
+import VendorFreeShippingPolicySection from './VendorFreeShippingPolicySection';
+import {
+  DEFAULT_FREE_SHIPPING_POLICY,
+  normalizeFreeShippingPolicy,
+  type FreeShippingPolicyConfig,
+} from '../../lib/freeShippingPolicy';
 import VendorLabelPreviewModal from './VendorLabelPreviewModal';
 import VDistrilogicIntegration from './VDistrilogicIntegration';
 import VDacIntegrationModal from './VDacIntegrationModal';
@@ -105,7 +111,7 @@ export default function VShipping() {
       instructions: '',
       estimated_time: '',
     },
-    free_shipping: { active: false, min_amount: '' },
+    free_shipping: { ...DEFAULT_FREE_SHIPPING_POLICY } as FreeShippingPolicyConfig,
     cutoff_time: '14:00',
     dispatch_days: ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'],
     preparation_days: 0,
@@ -306,13 +312,7 @@ export default function VShipping() {
             instructions: s.manual?.instructions || '',
             estimated_time: s.manual?.estimated_time || '',
           },
-          free_shipping: {
-            active: Boolean(s.free_shipping?.active),
-            min_amount:
-              s.free_shipping?.min_amount !== undefined && s.free_shipping?.min_amount !== null
-                ? String(s.free_shipping.min_amount)
-                : '',
-          },
+          free_shipping: normalizeFreeShippingPolicy(s),
           cutoff_time: s.cutoff_time || '14:00',
           dispatch_days: Array.isArray(s.dispatch_days)
             ? s.dispatch_days
@@ -350,6 +350,16 @@ export default function VShipping() {
 
   const saveShippingSettings = async () => {
     if (!user) return;
+    const fsPolicy = shippingData.free_shipping;
+    if (fsPolicy.mode === 'min_amount' && (!Number.isFinite(fsPolicy.min_amount) || fsPolicy.min_amount <= 0)) {
+      toast.error('Ingresá un monto mínimo mayor a $0 UYU para la modalidad de envío gratuito desde determinado monto.');
+      return;
+    }
+    if (fsPolicy.mode === 'all_orders' && !fsPolicy.all_orders_confirmed) {
+      toast.error('Debés confirmar explícitamente que tu tienda asume el envío en todas las compras.');
+      return;
+    }
+
     setSaving(true);
     try {
       const dacEffectiveActive = Boolean(shippingData.dac.allow_home_delivery || shippingData.dac.allow_pickup_agency);
@@ -358,6 +368,18 @@ export default function VShipping() {
       const resolvedDacOriginCity = defaultAddress?.city || shippingData.dac.city || '';
       const resolvedDacOriginDept = defaultAddress?.department || shippingData.dac.department || 'Montevideo';
       const resolvedDacOriginPhone = defaultAddress?.phone || shippingData.dac.phone || '';
+
+      const normalizedFs: FreeShippingPolicyConfig = {
+        ...fsPolicy,
+        active: fsPolicy.mode !== 'buyer_pays',
+        min_amount: fsPolicy.mode === 'min_amount' ? Number(fsPolicy.min_amount) : 0,
+        all_orders_confirmed: fsPolicy.mode === 'all_orders' ? true : false,
+        updated_at: new Date().toISOString(),
+        updated_by: user.id,
+        updated_by_role: 'vendor',
+      };
+
+      const prevPolicy = (vendorObj?.shipping_settings as any)?.free_shipping || {};
 
       const finalShippingData = {
         ...shippingData,
@@ -371,11 +393,7 @@ export default function VShipping() {
         },
         soydelivery: { active: isSoyDeliveryAvailable ? shippingData.soydelivery.active : false },
         collectibles_pickup: { active: Boolean(shippingData.collectibles_pickup.active) },
-        free_shipping: {
-          active: shippingData.free_shipping.active,
-          min_amount:
-            shippingData.free_shipping.min_amount !== '' ? Number(shippingData.free_shipping.min_amount) : 0,
-        },
+        free_shipping: normalizedFs,
         ships_to_argentina: false,
       };
 
@@ -387,6 +405,17 @@ export default function VShipping() {
         .eq('id', user.id);
 
       if (error) throw error;
+
+      await supabase.from('shipping_policy_audit_logs').insert({
+        vendor_id: user.id,
+        actor_id: user.id,
+        actor_role: 'vendor',
+        previous_policy: prevPolicy,
+        new_policy: normalizedFs,
+        reason: 'Actualización desde panel de envíos del vendor',
+      });
+
+      setVendorObj((prev: any) => (prev ? { ...prev, shipping_settings: finalShippingData } : prev));
       toast.success('Configuración logística guardada correctamente');
     } catch (err: any) {
       toast.error('Error al guardar configuración: ' + err.message);
@@ -1387,58 +1416,17 @@ export default function VShipping() {
         </div>
       </section>
 
-      {/* SECCIÓN 4: ENVÍO GRATUITO */}
-      <section className="border border-emerald-200 rounded-xl p-6 bg-emerald-50/20 shadow-sm space-y-4">
-        <div className="flex justify-between items-center pb-3 border-b border-emerald-100">
-          <div className="flex items-center gap-2.5">
-            <Sparkles className="w-5 h-5 text-emerald-600 shrink-0" />
-            <div>
-              <h3 className="text-base font-bold text-gray-900">4. Envío gratuito</h3>
-              <p className="text-xs text-gray-500 mt-0.5">
-                Ofrecé envío gratis por subpedido cuando la compra de tus productos alcance un monto mínimo.
-              </p>
-            </div>
-          </div>
-          <label className="relative inline-flex items-center cursor-pointer shrink-0">
-            <input
-              type="checkbox"
-              aria-label="Activar envío gratuito"
-              checked={shippingData.free_shipping.active}
-              onChange={(e) => updateSection('free_shipping', 'active', e.target.checked)}
-              className="sr-only peer"
-            />
-            <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-600" />
-            <span className="ml-3 text-xs font-bold text-gray-700">
-              {shippingData.free_shipping.active ? 'Activado' : 'Desactivado'}
-            </span>
-          </label>
-        </div>
-
-        {shippingData.free_shipping.active && (
-          <div className="pt-2 grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-bold text-gray-700 mb-1">
-                Monto mínimo de compra para Envío Gratis ($ UYU)
-              </label>
-              <div className="relative">
-                <span className="absolute left-3 top-2 text-xs text-gray-400 font-semibold">$</span>
-                <input
-                  type="number"
-                  min="0"
-                  step="100"
-                  value={shippingData.free_shipping.min_amount}
-                  onChange={(e) => updateSection('free_shipping', 'min_amount', e.target.value)}
-                  className="w-full pl-7 pr-3 py-2 text-xs border border-gray-300 rounded-lg focus:ring-1 focus:ring-emerald-500 bg-white"
-                  placeholder="Ej: 2500"
-                />
-              </div>
-              <p className="text-[11px] text-gray-500 mt-1.5">
-                Se calcula sobre el subtotal de tus productos dentro del carrito.
-              </p>
-            </div>
-          </div>
-        )}
-      </section>
+      {/* SECCIÓN 4: POLÍTICA DE COSTOS DE ENVÍO Y ENVÍO GRATUITO */}
+      {user?.id && (
+        <VendorFreeShippingPolicySection
+          vendorId={user.id}
+          vendorShippingSettings={shippingData}
+          onChangeVendorPolicy={(nextPolicy) =>
+            setShippingData((prev) => ({ ...prev, free_shipping: nextPolicy }))
+          }
+          onNotify={(type, msg) => (type === 'success' ? toast.success(msg) : toast.error(msg))}
+        />
+      )}
 
       {/* SECCIÓN 5: INTEGRACIONES LOGÍSTICAS PROPIAS (AVANZADA) */}
       <section className="border border-gray-200 rounded-xl bg-white shadow-sm overflow-hidden">

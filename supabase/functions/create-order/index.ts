@@ -22,6 +22,10 @@ import {
   checkFlexCoverage,
   calculateFlexRate,
 } from "../_shared/flex-core.ts";
+import {
+  evaluateFreeShippingPolicy,
+  type MarketplaceShippingCampaign,
+} from "../_shared/free-shipping-policy.ts";
 
 const itemSchema = z.object({
   product_id: z.string().uuid().optional(),
@@ -1137,6 +1141,23 @@ function sanitizePayloadForLogging(data: any) {
     // Load centralized Flex multi-provider configuration (SoyDelivery + Logibot)
     const flexGlobalConfig = await loadFlexGlobalConfig(supabase);
 
+    // Load active marketplace-funded shipping campaigns (never auto-enrolled)
+    let activeMarketplaceCampaigns: MarketplaceShippingCampaign[] = [];
+    try {
+      const nowIso = new Date().toISOString();
+      const { data: campaignsData } = await supabase
+        .from('marketplace_shipping_campaigns')
+        .select('*')
+        .eq('is_active', true);
+      activeMarketplaceCampaigns = (campaignsData || []).filter((c: any) => {
+        if (c.starts_at && c.starts_at > nowIso) return false;
+        if (c.ends_at && c.ends_at < nowIso) return false;
+        return true;
+      });
+    } catch {
+      activeMarketplaceCampaigns = [];
+    }
+
     // Map variants for easy lookup of SKU and name
     const variantMap = new Map<string, any>();
     if (variantIds.length > 0) {
@@ -1185,6 +1206,7 @@ function sanitizePayloadForLogging(data: any) {
       let vendorStoreId: string | null = null;
       let vendorName = "Vendor";
       let vendorPolicySnapshot: any = {};
+      let storeShippingSettings: any = null;
 
       if (groupKey === null) {
         vendorName = "Collectibles";
@@ -1204,7 +1226,7 @@ function sanitizePayloadForLogging(data: any) {
       } else {
         const { data: storeData } = await supabase
           .from('vendor_stores')
-          .select('id, vendor_id, store_name')
+          .select('id, vendor_id, store_name, shipping_settings')
           .eq('id', groupKey)
           .maybeSingle();
 
@@ -1212,6 +1234,7 @@ function sanitizePayloadForLogging(data: any) {
           vendorStoreId = storeData.id;
           vendorId = storeData.vendor_id;
           vendorName = storeData.store_name;
+          storeShippingSettings = storeData.shipping_settings || null;
         } else {
           vendorId = groupKey;
         }
@@ -1502,17 +1525,36 @@ function sanitizePayloadForLogging(data: any) {
 
       let shippingProvider = "DAC";
       let groupShippingCost = 0;
+      let estimatedProviderCost: number | null = 0;
+      let isByocUninformedCost = false;
       let dacClassificationSnapshot: Record<string, any> | null = null;
 
-      const vendorFreeShippingActive = shippingSettings?.free_shipping?.active === true;
-      const vendorMinAmount = Number(shippingSettings?.free_shipping?.min_amount || 0);
-      const isVendorFreeShipping = vendorFreeShippingActive && vendorMinAmount > 0 && groupSubtotal >= vendorMinAmount;
-      const isGlobalFreeShipping = freeShippingThreshold > 0 && groupSubtotal >= freeShippingThreshold;
-      const isGroupFreeShipping = isGlobalFreeShipping || isVendorFreeShipping;
+      const storeRefId = vendorStoreId || vendorId;
+      const matchedCampaign = activeMarketplaceCampaigns.find((c) =>
+        Boolean(storeRefId && Array.isArray(c.participating_store_ids) && c.participating_store_ids.includes(storeRefId))
+      ) || null;
+
+      const fsEval = evaluateFreeShippingPolicy({
+        isPlatformOrder: vendorId === null,
+        isInternationalOrder: isSuborderIntl,
+        platformConfig: {
+          enabled: isGlobalFreeShippingEnabled,
+          threshold: freeShippingThreshold,
+        },
+        vendorShippingSettings: shippingSettings,
+        storeShippingSettings,
+        eligibleSubtotal: groupSubtotal,
+        shippingMethod: selectedMethod,
+        destinationDepartment: payload.shipping_address.department || "Montevideo",
+        activeCampaign: matchedCampaign,
+        storeId: storeRefId,
+      });
+      const isGroupFreeShipping = fsEval.isFreeShipping;
 
       if (selectedMethod === "pickup") {
         shippingProvider = "pickup";
         groupShippingCost = 0;
+        estimatedProviderCost = 0;
       } else if (selectedMethod === "collectibles_pickup") {
         const canCpFlex =
           isSoyDeliveryEnabledGlobally &&
@@ -1538,17 +1580,16 @@ function sanitizePayloadForLogging(data: any) {
         }
 
         shippingProvider = resolvedCarrier;
-        if (isGroupFreeShipping) {
-          groupShippingCost = 0;
-        } else if (resolvedCarrier === "soydelivery") {
+        if (resolvedCarrier === "soydelivery") {
           const sdRate = calculateSoyDeliveryRate(
             cpPoint.barrio || cpPoint.city,
             cpPoint.department,
             groupSubtotal,
-            freeShippingThreshold,
+            0, // Base carrier cost without global threshold
             sdZonePrices
           );
-          groupShippingCost = sdRate.cost;
+          estimatedProviderCost = sdRate.cost;
+          groupShippingCost = isGroupFreeShipping ? 0 : sdRate.cost;
         } else {
           const dacCostResponse = await fetch(`${supabaseUrl}/functions/v1/dac-get-cost`, {
             method: 'POST',
@@ -1569,21 +1610,26 @@ function sanitizePayloadForLogging(data: any) {
           });
           const dacCostResult = await dacCostResponse.json();
           if (!dacCostResult || !dacCostResult.success || typeof dacCostResult.cost !== 'number' || !Number.isFinite(dacCostResult.cost) || dacCostResult.cost < 0) {
-            throw new Error(dacCostResult?.error || `No pudimos cotizar el traslado DAC a Collectibles para ${vendorName}.`);
+            if (!isGroupFreeShipping) {
+              throw new Error(dacCostResult?.error || `No pudimos cotizar el traslado DAC a Collectibles para ${vendorName}.`);
+            }
+            estimatedProviderCost = null;
+          } else {
+            estimatedProviderCost = dacCostResult.cost;
+            dacClassificationSnapshot = {
+              effective_package_type: dacCostResult.effective_package_type ?? 1,
+              classification_source: dacCostResult.classification_source ?? 'global_default',
+              paquetes_ampara: dacCostResult.paquetes_ampara ?? 1,
+              detalle_paquetes: dacCostResult.detalle_paquetes ?? [],
+              total_weight_kg: dacCostResult.total_weight_kg ?? 1,
+              is_estimated_quote: Boolean(dacCostResult.is_estimated_quote),
+              used_default_fallback: Boolean(dacCostResult.used_default_fallback),
+              item_resolutions: dacCostResult.item_resolutions ?? [],
+              quoted_cost_uyu: dacCostResult.cost,
+              mode: 'home',
+            };
           }
-          groupShippingCost = dacCostResult.cost;
-          dacClassificationSnapshot = {
-            effective_package_type: dacCostResult.effective_package_type ?? 1,
-            classification_source: dacCostResult.classification_source ?? 'global_default',
-            paquetes_ampara: dacCostResult.paquetes_ampara ?? 1,
-            detalle_paquetes: dacCostResult.detalle_paquetes ?? [],
-            total_weight_kg: dacCostResult.total_weight_kg ?? 1,
-            is_estimated_quote: Boolean(dacCostResult.is_estimated_quote),
-            used_default_fallback: Boolean(dacCostResult.used_default_fallback),
-            item_resolutions: dacCostResult.item_resolutions ?? [],
-            quoted_cost_uyu: dacCostResult.cost,
-            mode: 'home',
-          };
+          groupShippingCost = isGroupFreeShipping ? 0 : Number(estimatedProviderCost || 0);
         }
       } else if (
         selectedMethod === "soydelivery" ||
@@ -1600,8 +1646,15 @@ function sanitizePayloadForLogging(data: any) {
           flexGlobalConfig,
           shippingCity,
           payload.shipping_address.department || "Montevideo",
-          groupSubtotal
+          groupSubtotal,
+          0 // Base carrier cost without global threshold
         );
+        if (flexResolution.mode === "byoc") {
+          isByocUninformedCost = true;
+          estimatedProviderCost = null;
+        } else {
+          estimatedProviderCost = flexRate.cost;
+        }
         groupShippingCost = isGroupFreeShipping ? 0 : flexRate.cost;
       } else {
         const isDacActive = shippingSettings.dac?.active && globalProvidersMap['dac'] === true;
@@ -1614,37 +1667,41 @@ function sanitizePayloadForLogging(data: any) {
             throw new Error(`DAC no está disponible para el vendedor ${vendorName}.`);
           }
           shippingProvider = "dac";
-          if (isGroupFreeShipping) {
-            groupShippingCost = 0;
-          } else {
-            const dacMode = (selectedMethod === "dac_agency") ? "agency" : "home";
-            const dacCostResponse = await fetch(`${supabaseUrl}/functions/v1/dac-get-cost`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${supabaseServiceKey}`
-              },
-              body: JSON.stringify({
-                vendor_id: vendorId,
-                mode: dacMode,
-                department: payload.shipping_address.department,
-                city: payload.shipping_address.department === "Montevideo" ? "Montevideo" : payload.shipping_address.city,
-                address: payload.shipping_address.street || '',
-                dac_office_id: suborderDacOfficeId,
-                k_oficina_destino: suborderDacKOficinaDestino,
-                cart_total: groupSubtotal,
-                items: groupItems
-              })
-            });
-            const dacCostResult = await dacCostResponse.json();
-            
-            if (!dacCostResult || !dacCostResult.success || typeof dacCostResult.cost !== 'number' || !Number.isFinite(dacCostResult.cost) || dacCostResult.cost < 0) {
+          const dacMode = (selectedMethod === "dac_agency") ? "agency" : "home";
+          const dacCostResponse = await fetch(`${supabaseUrl}/functions/v1/dac-get-cost`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${supabaseServiceKey}`
+            },
+            body: JSON.stringify({
+              vendor_id: vendorId,
+              mode: dacMode,
+              department: payload.shipping_address.department,
+              city: payload.shipping_address.department === "Montevideo" ? "Montevideo" : payload.shipping_address.city,
+              address: payload.shipping_address.street || '',
+              dac_office_id: suborderDacOfficeId,
+              k_oficina_destino: suborderDacKOficinaDestino,
+              cart_total: groupSubtotal,
+              items: groupItems
+            })
+          });
+          const dacCostResult = await dacCostResponse.json();
+
+          if (!dacCostResult || !dacCostResult.success || typeof dacCostResult.cost !== 'number' || !Number.isFinite(dacCostResult.cost) || dacCostResult.cost < 0) {
+            if (!isGroupFreeShipping) {
               const dacError = dacCostResult?.error || `No pudimos calcular el costo de envío DAC para el vendedor ${vendorName}.`;
               console.error(`[Create Order] DAC cost failed for ${vendorName}:`, dacError);
               throw new Error(dacError);
             }
-            
-            groupShippingCost = dacCostResult.cost;
+            estimatedProviderCost = null;
+          } else {
+            if (dacCostResult.pricing_source === 'vendor_account') {
+              isByocUninformedCost = true;
+              estimatedProviderCost = dacCostResult.cost > 0 ? dacCostResult.cost : null;
+            } else {
+              estimatedProviderCost = dacCostResult.cost;
+            }
             dacClassificationSnapshot = {
               effective_package_type: dacCostResult.effective_package_type ?? 1,
               classification_source: dacCostResult.classification_source ?? 'global_default',
@@ -1658,17 +1715,20 @@ function sanitizePayloadForLogging(data: any) {
               mode: dacMode,
             };
           }
+          groupShippingCost = isGroupFreeShipping ? 0 : Number(dacCostResult?.cost || 0);
         } else if (selectedMethod === "ues") {
           if (vendorId !== null && !isUesActive) {
             throw new Error(`UES no está disponible para el vendedor ${vendorName}.`);
           }
           shippingProvider = "ues";
+          estimatedProviderCost = 220;
           groupShippingCost = isGroupFreeShipping ? 0 : 220;
         } else if (selectedMethod === "correo_uruguayo") {
           if (vendorId !== null && !isCorreoActive) {
             throw new Error(`Correo Uruguayo no está disponible para el vendedor ${vendorName}.`);
           }
           shippingProvider = "correo_uruguayo";
+          estimatedProviderCost = 180;
           groupShippingCost = isGroupFreeShipping ? 0 : 180;
         } else if (selectedMethod === "manual") {
           if (vendorId !== null && !isManualActive) {
@@ -1678,9 +1738,11 @@ function sanitizePayloadForLogging(data: any) {
           const manualFixedCost = shippingSettings.manual?.fixed_cost !== undefined && shippingSettings.manual?.fixed_cost !== null && shippingSettings.manual?.fixed_cost !== ''
             ? Number(shippingSettings.manual.fixed_cost)
             : (shippingSettings.manual?.fixed_price !== undefined && shippingSettings.manual?.fixed_price !== null && shippingSettings.manual?.fixed_price !== '' ? Number(shippingSettings.manual.fixed_price) : 0);
+          estimatedProviderCost = manualFixedCost;
           groupShippingCost = isGroupFreeShipping ? 0 : manualFixedCost;
         } else if (selectedMethod === "international_courier_direct") {
           shippingProvider = "international_courier_direct";
+          estimatedProviderCost = 0;
           groupShippingCost = 0;
         } else {
           throw new Error(`El método de envío seleccionado '${selectedMethod}' no está disponible para el vendedor ${vendorName}.`);
@@ -1731,14 +1793,27 @@ function sanitizePayloadForLogging(data: any) {
         marketplaceFee = groupSubtotal * (commissionRate / 100);
       }
 
-      // Policy (Sections 2 & 10): External vendors prepare, dispatch and pay their own transport;
+      // Policy (Sections 2, 9 & 10): External vendors prepare, dispatch and pay their own transport;
       // buyer-paid shipping is credited 100% to the responsible vendor with 0% marketplace commission.
+      // When subsidized by a Collectibles campaign, Collectibles assumes the cost.
       const isVendorResponsible = vendorId !== null;
+      const isCampaignSubsidized = fsEval.policySource === 'campaign' && isGroupFreeShipping;
       const billingMode = isVendorResponsible ? 'vendor_direct_transport' : 'collectibles_envios';
-      const paidBy = isVendorResponsible ? 'vendor' : 'collectibles';
+      const paidBy = selectedMethod === 'pickup'
+        ? 'none'
+        : isCampaignSubsidized
+        ? 'collectibles'
+        : isVendorResponsible
+        ? 'vendor'
+        : 'collectibles';
 
       const suborderGross = isVendorResponsible ? (groupSubtotal + groupShippingCost) : groupSubtotal;
       const suborderNet = isVendorResponsible ? (groupSubtotal + groupShippingCost - marketplaceFee) : (groupSubtotal - marketplaceFee);
+      const subsidyAmount = isCampaignSubsidized && estimatedProviderCost ? estimatedProviderCost : 0;
+      const subsidyPayer = isCampaignSubsidized ? 'collectibles' : null;
+      const invoiceStatus = isByocUninformedCost && estimatedProviderCost === null
+        ? 'not_informed_byoc'
+        : 'pending';
 
       const sellerType = vendorId === null ? 'platform' : 'vendor';
       const shippingMode =
@@ -1784,10 +1859,16 @@ function sanitizePayloadForLogging(data: any) {
         // Collectibles Envíos financial tracking fields
         shipping_charged_to_customer: groupShippingCost,
         shipping_provider_cost: 0.00, // To be updated by worker or adapter upon guide creation
+        shipping_provider_cost_estimated: estimatedProviderCost,
         shipping_paid_by: paidBy,
         shipping_billing_mode: billingMode,
         shipping_margin: 0.00,
-        shipping_provider_invoice_status: 'pending',
+        shipping_provider_invoice_status: invoiceStatus,
+        free_shipping_applied: isGroupFreeShipping,
+        free_shipping_reason: fsEval.reason,
+        shipping_subsidy_amount: subsidyAmount,
+        shipping_subsidy_payer: subsidyPayer,
+        shipping_policy_snapshot: fsEval.policySnapshot,
         // Logistical package-level fields
         seller_type: sellerType,
         shipping_mode: shippingMode,
@@ -2377,6 +2458,36 @@ function sanitizePayloadForLogging(data: any) {
             throw new Error(retryRpc.error.message || "No se pudo crear la orden.");
           }
           orderResult = retryRpc.data;
+        }
+      }
+    }
+
+    // Persist free-shipping traceability, estimated carrier cost & policy snapshot on newly created suborders
+    if (orderResult?.order_id && !orderResult?.idempotent_replay) {
+      for (const sub of subordersList) {
+        try {
+          let subQuery = supabase
+            .from("order_suborders")
+            .update({
+              shipping_provider_cost_estimated: sub.shipping_provider_cost_estimated,
+              free_shipping_applied: sub.free_shipping_applied,
+              free_shipping_reason: sub.free_shipping_reason,
+              shipping_subsidy_amount: sub.shipping_subsidy_amount,
+              shipping_subsidy_payer: sub.shipping_subsidy_payer,
+              shipping_policy_snapshot: sub.shipping_policy_snapshot,
+            })
+            .eq("parent_order_id", orderResult.order_id);
+
+          if (sub.vendor_store_id) {
+            subQuery = subQuery.eq("vendor_store_id", sub.vendor_store_id);
+          } else if (sub.vendor_id) {
+            subQuery = subQuery.eq("vendor_id", sub.vendor_id).is("vendor_store_id", null);
+          } else {
+            subQuery = subQuery.is("vendor_id", null);
+          }
+          await subQuery;
+        } catch (snapshotErr) {
+          console.warn("[create-order] Non-fatal error persisting suborder shipping policy snapshot:", snapshotErr);
         }
       }
     }

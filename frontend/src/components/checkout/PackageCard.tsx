@@ -2,6 +2,7 @@ import React from 'react';
 import { Package, Store, Info, MapPin } from 'lucide-react';
 import ShippingMethodCard from './ShippingMethodCard';
 import { useImageProtection } from '../../hooks/useImageProtection';
+import { evaluateFreeShippingPolicy } from '../../lib/freeShippingPolicy';
 
 export interface PackageCardProps {
   packageIndex: number;
@@ -21,6 +22,10 @@ export interface PackageCardProps {
   freeShippingThreshold: number;
   vendorFreeShippingMin?: number;
   vendorFreeShippingActive?: boolean;
+  vendorShippingSettings?: any;
+  storeShippingSettings?: any;
+  destinationDepartment?: string;
+  storeId?: string | null;
   shippingOptions: Array<{
     id: string;
     name: string;
@@ -64,6 +69,10 @@ export const PackageCard: React.FC<PackageCardProps> = ({
   freeShippingThreshold,
   vendorFreeShippingMin = 0,
   vendorFreeShippingActive = false,
+  vendorShippingSettings,
+  storeShippingSettings,
+  destinationDepartment,
+  storeId,
   shippingOptions,
   emptyDeliveryNotice,
   selectedMethodId,
@@ -76,14 +85,25 @@ export const PackageCard: React.FC<PackageCardProps> = ({
   const isPlatform = storeKey === 'collectibles' || storeKey === 'platform';
   const isInternational = storeKey === 'international';
 
-  // Calculate free shipping qualification for this vendor (used to badge shipping options)
-  const thresholdToUse = vendorFreeShippingActive && vendorFreeShippingMin > 0 
-    ? vendorFreeShippingMin 
-    : isPlatform 
-    ? freeShippingThreshold 
-    : 0;
-
-  const isFreeShippingQualified = thresholdToUse > 0 && groupTotal >= thresholdToUse;
+  // Evaluate free shipping per method using canonical policy engine
+  const resolveOptionFree = (optionId: string, optionCost?: number) => {
+    if (optionCost === 0) return true;
+    const effectiveVendorSettings = vendorShippingSettings || (vendorFreeShippingActive ? {
+      free_shipping: { active: true, min_amount: vendorFreeShippingMin }
+    } : undefined);
+    const evalRes = evaluateFreeShippingPolicy({
+      isPlatformOrder: isPlatform,
+      isInternationalOrder: isInternational,
+      platformConfig: { enabled: freeShippingThreshold > 0, threshold: freeShippingThreshold },
+      vendorShippingSettings: effectiveVendorSettings,
+      storeShippingSettings,
+      eligibleSubtotal: groupTotal,
+      shippingMethod: optionId,
+      destinationDepartment,
+      storeId,
+    });
+    return evalRes.isFreeShipping;
+  };
 
   return (
     <div className={`rounded-2xl p-5 md:p-6 shadow-xl mb-6 transition-all duration-300 ${
@@ -142,7 +162,7 @@ export const PackageCard: React.FC<PackageCardProps> = ({
         {shippingOptions
           .filter(option => option.show)
           .map((option) => {
-            const isFree = option.cost === 0 || (isFreeShippingQualified && option.id !== 'pickup');
+            const isFree = resolveOptionFree(option.id, option.cost);
             
             // Map iconType
             let iconType: 'pickup' | 'truck' | 'express' | 'dac' | 'package' | 'manual' = 'truck';

@@ -29,6 +29,7 @@ import { classifyCheckoutHandoff, readCheckoutHandoff, saveCheckoutHandoff, clea
 import { clearRecoveredCheckout, checkoutFingerprint } from '../lib/checkout-recovery';
 import { normalizeUruguayAddress, isUruguayHomeAddressComplete } from '../lib/addressNormalization';
 import { buildShippingQuoteSignature, evaluateFlexAvailabilityForPackage, filterShippingOptionsByReceptionMode, getPackageShippingStatusMessage, isAddressCompleteForDelivery, isValidShippingCost, resolvePackageShippingStatus, sanitizeDacCheckoutError, resolveDefaultPackageMethod, resolveCollectiblesPickupPoint, type ReceptionMode, type SuborderShippingSelection } from '../lib/checkoutShipping';
+import { evaluateFreeShippingPolicy } from '../lib/freeShippingPolicy';
 import { fetchPublicShippingProviders, type ShippingProvidersLoadStatus } from '../lib/shippingProviders';
 import {
   computeFlexSchedule,
@@ -767,6 +768,7 @@ function CheckoutContent() {
     vendor_id?: string;
     vendor_store_id?: string;
     shipping_settings?: any;
+    store_shipping_settings?: any;
     default_address?: { department: string; city: string; address: string; phone?: string } | null;
   }>>({});
   const [globalProviders, setGlobalProviders] = useState<Record<string, boolean>>({});
@@ -839,15 +841,26 @@ function CheckoutContent() {
 
     const isPlatform = storeKey === 'collectibles' || storeKey === 'platform';
     const s = v.shipping_settings || {};
+    const storeS = v.store_shipping_settings || null;
     const defaultAddr = v.default_address;
     const isMontevideo = form.department === 'Montevideo';
     const resolvedCityForShipping = form.department === 'Montevideo' ? form.barrio : form.city;
 
-    const vendorFreeShippingActive = !!s.free_shipping?.active;
-    const vendorMinAmount = Number(s.free_shipping?.min_amount || 0);
-    const isVendorFreeShipping = vendorFreeShippingActive && vendorMinAmount > 0 && groupTotal >= vendorMinAmount;
-    const isGlobalFreeShipping = freeShippingThreshold > 0 && groupTotal >= freeShippingThreshold;
-    const isFreeForThisGroup = isGlobalFreeShipping || isVendorFreeShipping;
+    const isMethodFree = (methodId: string) =>
+      evaluateFreeShippingPolicy({
+        isPlatformOrder: isPlatform,
+        platformConfig: {
+          enabled: freeShippingThreshold > 0,
+          threshold: freeShippingThreshold,
+        },
+        vendorShippingSettings: s,
+        storeShippingSettings: storeS,
+        eligibleSubtotal: groupTotal,
+        shippingMethod: methodId,
+        destinationDepartment: form.department,
+        storeId: v.vendor_store_id || v.vendor_id,
+      }).isFreeShipping;
+    const isFlexFree = isMethodFree('soydelivery');
 
     // 1. Pickup
     const pickupActive = isPlatform ? true : !!s.pickup?.active;
@@ -944,9 +957,9 @@ function CheckoutContent() {
         id: 'soydelivery',
         name: 'Envío rápido a domicilio — Flex',
         available: true,
-        cost: isFreeForThisGroup ? 0 : flexEval.cost,
+        cost: isFlexFree ? 0 : flexEval.cost,
         estimatedTime: vendorFlexSchedule.estimatedLabel,
-        badge: isFreeForThisGroup ? 'GRATIS' : 'RECOMENDADO',
+        badge: isFlexFree ? 'GRATIS' : 'RECOMENDADO',
         tooltipTitle: 'Horarios de corte Flex',
         tooltipLines: flexTooltipLines,
         show: true
@@ -1090,7 +1103,7 @@ function CheckoutContent() {
         id: 'ues',
         name: 'UES',
         available: true,
-        cost: (isFreeForThisGroup ? 0 : 220),
+        cost: (isMethodFree('ues') ? 0 : 220),
         show: true
       });
     } else {
@@ -1111,7 +1124,7 @@ function CheckoutContent() {
         id: 'correo_uruguayo',
         name: 'Correo Uruguayo',
         available: true,
-        cost: (isFreeForThisGroup ? 0 : 180),
+        cost: (isMethodFree('correo_uruguayo') ? 0 : 180),
         show: true
       });
     } else {
@@ -1137,7 +1150,7 @@ function CheckoutContent() {
         id: 'manual',
         name: s.manual?.method_name || 'Envío manual / propio',
         available: true,
-        cost: isFreeForThisGroup ? 0 : (hasFixed ? fixedCost : 0),
+        cost: isMethodFree('manual') ? 0 : (hasFixed ? fixedCost : 0),
         reason: hasCoordinar && !hasFixed ? 'A coordinar con el vendedor' : undefined,
         show: true
       });
@@ -1225,7 +1238,7 @@ function CheckoutContent() {
           const vendorId = item.vendor_id;
           const vendorStoreId = item.vendor_store_id;
 
-          // 1. Fetch vendor shipping settings safely (guard against null/undefined)
+          // 1. Fetch vendor shipping settings & store override safely (guard against null/undefined)
           let vendor = null;
           if (vendorId && vendorId !== 'null' && vendorId !== 'undefined' && vendorId !== 'platform') {
             const { data } = await supabase
@@ -1234,6 +1247,16 @@ function CheckoutContent() {
               .eq('id', vendorId)
               .maybeSingle();
             vendor = data;
+          }
+
+          let storeShippingSettings = null;
+          if (vendorStoreId && vendorStoreId !== 'null' && vendorStoreId !== 'undefined') {
+            const { data: storeRow } = await supabase
+              .from('vendor_stores')
+              .select('shipping_settings')
+              .eq('id', vendorStoreId)
+              .maybeSingle();
+            storeShippingSettings = storeRow?.shipping_settings || null;
           }
 
           // 2. Fetch dispatch address safely
@@ -1278,6 +1301,7 @@ function CheckoutContent() {
             vendor_id: vendorId,
             vendor_store_id: vendorStoreId,
             shipping_settings: vendor?.shipping_settings || {},
+            store_shipping_settings: storeShippingSettings,
             promotions_opt_in: vendor?.promotions_opt_in || false,
             default_address: dispatchAddress || null,
             has_soydelivery_byoc: hasSoyDeliveryConnection
@@ -1767,11 +1791,21 @@ function CheckoutContent() {
           const method = sel.method;
           const v = vendorsData[storeKey];
           const isPlatformGroup = storeKey === 'collectibles' || storeKey === 'platform';
-          const vendorFreeShippingActive = !!v?.shipping_settings?.free_shipping?.active;
-          const vendorMinAmount = Number(v?.shipping_settings?.free_shipping?.min_amount || 0);
-          const isVendorFreeShipping = vendorFreeShippingActive && vendorMinAmount > 0 && groupTotal >= vendorMinAmount;
-          const isGlobalFreeShipping = freeShippingThreshold > 0 && groupTotal >= freeShippingThreshold;
-          const isGroupFreeShipping = isGlobalFreeShipping || isVendorFreeShipping;
+          const fsQuoteEval = evaluateFreeShippingPolicy({
+            isPlatformOrder: isPlatformGroup,
+            isInternationalOrder: storeKey === 'international',
+            platformConfig: {
+              enabled: freeShippingThreshold > 0,
+              threshold: freeShippingThreshold,
+            },
+            vendorShippingSettings: v?.shipping_settings,
+            storeShippingSettings: v?.store_shipping_settings,
+            eligibleSubtotal: groupTotal,
+            shippingMethod: method,
+            destinationDepartment: form.department,
+            storeId: v?.vendor_store_id || v?.vendor_id,
+          });
+          const isGroupFreeShipping = fsQuoteEval.isFreeShipping;
 
           const flexPackageEval = evaluateFlexAvailabilityForPackage({
             storeKey,
@@ -1802,7 +1836,7 @@ function CheckoutContent() {
               const carrier = sel.collectiblesPickupCarrier || (canFlexCp ? 'soydelivery' : 'dac');
 
               if (carrier === 'soydelivery' && canFlexCp) {
-                const cost = calculateShipping(cpPoint.barrio || cpPoint.city, cpPoint.department, groupTotal, freeShippingThreshold, {
+                const cost = calculateShipping(cpPoint.barrio || cpPoint.city, cpPoint.department, groupTotal, 0, {
                   near: settings['shipping_soydelivery_price_near'] ? Number(settings['shipping_soydelivery_price_near']) : undefined,
                   medium: settings['shipping_soydelivery_price_medium'] ? Number(settings['shipping_soydelivery_price_medium']) : undefined,
                   far: settings['shipping_soydelivery_price_far'] ? Number(settings['shipping_soydelivery_price_far']) : undefined,
@@ -4240,6 +4274,10 @@ function CheckoutContent() {
                               freeShippingThreshold={freeShippingThreshold}
                               vendorFreeShippingMin={Number(sSettings.free_shipping?.min_amount || 0)}
                               vendorFreeShippingActive={!!sSettings.free_shipping?.active}
+                              vendorShippingSettings={sSettings}
+                              storeShippingSettings={vData?.store_shipping_settings}
+                              destinationDepartment={form.department}
+                              storeId={vData?.vendor_store_id || vData?.vendor_id}
                               shippingOptions={options}
                               emptyDeliveryNotice={emptyDeliveryNotice}
                               selectedMethodId={selection.method}
@@ -5471,29 +5509,64 @@ function CheckoutContent() {
                         {(() => {
                           const isPlatformStore = storeKey === 'collectibles' || storeKey === 'platform';
                           const isIntlStore = storeKey === 'international';
-                          const vendorFsMin = Number(v?.shipping_settings?.free_shipping?.min_amount || 0);
-                          const vendorFsActive = !!v?.shipping_settings?.free_shipping?.active;
-                          const thresholdToUse = vendorFsActive && vendorFsMin > 0
-                            ? vendorFsMin
-                            : isPlatformStore
-                            ? freeShippingThreshold
-                            : 0;
-                          if (isIntlStore || thresholdToUse <= 0) return null;
-                          const isFsQualified = groupTotal >= thresholdToUse;
-                          const amountNeeded = Math.max(0, thresholdToUse - groupTotal);
-                          const progressPct = Math.min(100, Math.round((groupTotal / thresholdToUse) * 100));
+                          if (isIntlStore) return null;
+
+                          const selectedMethod = subordersShipping[storeKey]?.method;
+                          const fsBarEval = evaluateFreeShippingPolicy({
+                            isPlatformOrder: isPlatformStore,
+                            isInternationalOrder: false,
+                            platformConfig: {
+                              enabled: freeShippingThreshold > 0,
+                              threshold: freeShippingThreshold,
+                            },
+                            vendorShippingSettings: v?.shipping_settings,
+                            storeShippingSettings: v?.store_shipping_settings,
+                            eligibleSubtotal: groupTotal,
+                            shippingMethod: selectedMethod,
+                            destinationDepartment: form.department,
+                            storeId: v?.vendor_store_id || v?.vendor_id,
+                          });
+
+                          if (fsBarEval.mode === 'buyer_pays' || fsBarEval.reason === 'local_pickup') return null;
+
+                          if (fsBarEval.mode === 'all_orders') {
+                            return (
+                              <div className="mt-3 p-3 rounded-xl bg-neutral-950/90 border border-neutral-800/90">
+                                <div className="flex items-center gap-2 text-xs font-semibold text-emerald-400">
+                                  <CheckCircle className="w-4 h-4 flex-shrink-0" />
+                                  <span>
+                                    {fsBarEval.isFreeShipping
+                                      ? `¡Tu compra califica para envío gratuito en ${group.name}!`
+                                      : `${group.name} ofrece envío gratis según el método o zona elegida.`}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          const thresholdToUse = fsBarEval.thresholdAmount;
+                          if (thresholdToUse <= 0) return null;
+                          const isFsQualified = fsBarEval.isFreeShipping;
+                          const amountNeeded = fsBarEval.remainingAmount;
+                          const progressPct = fsBarEval.progressPercent;
                           return (
                             <div className="mt-3 p-3 rounded-xl bg-neutral-950/90 border border-neutral-800/90">
                               {isFsQualified ? (
                                 <div className="flex items-center gap-2 text-xs font-semibold text-emerald-400">
                                   <CheckCircle className="w-4 h-4 flex-shrink-0" />
-                                  <span>¡Genial! Calificás para envío gratis en {group.name}</span>
+                                  <span>¡Tu compra califica para envío gratuito en {group.name}!</span>
+                                </div>
+                              ) : fsBarEval.reason === 'method_excluded' || fsBarEval.reason === 'region_excluded' ? (
+                                <div className="flex items-center gap-2 text-xs font-medium text-amber-300">
+                                  <span>
+                                    {group.name} ofrece envío gratis desde ${thresholdToUse.toLocaleString('es-UY')}, pero no aplica al método o zona seleccionada.
+                                  </span>
                                 </div>
                               ) : (
                                 <div>
                                   <div className="flex justify-between items-center text-xs font-medium text-neutral-300 mb-1.5 gap-2">
                                     <span>
-                                      Te faltan <strong className="text-[#f00856]">${amountNeeded.toLocaleString('es-UY')}</strong> para envío gratis en {group.name}
+                                      Te faltan <strong className="text-[#f00856]">${amountNeeded.toLocaleString('es-UY')}</strong> para obtener envío gratis en {group.name}.
                                     </span>
                                     <span className="text-[11px] font-bold text-neutral-400 shrink-0">{progressPct}%</span>
                                   </div>

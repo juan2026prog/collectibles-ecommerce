@@ -256,8 +256,13 @@ export function calculateFlexRate(
   globalConfig: FlexGlobalConfig,
   cityOrBarrio: string,
   department: string,
-  subtotal: number
+  subtotal: number,
+  freeShippingThresholdOverride?: number
 ): { cost: number; zone: SoyDeliveryZoneId | "standard"; isFree: boolean } {
+  const effectiveThreshold =
+    freeShippingThresholdOverride !== undefined
+      ? freeShippingThresholdOverride
+      : globalConfig.freeShippingThreshold;
   const prices = provider === "logibot" ? globalConfig.logibotPrices : globalConfig.sdPrices;
   const sdZone = getSoyDeliveryZoneForLocation(department, cityOrBarrio);
   if (sdZone || provider === "soydelivery") {
@@ -265,7 +270,7 @@ export function calculateFlexRate(
       cityOrBarrio,
       department,
       subtotal,
-      globalConfig.freeShippingThreshold,
+      effectiveThreshold,
       prices
     );
     return { cost: res.cost, zone: res.zone, isFree: res.isFree };
@@ -273,7 +278,7 @@ export function calculateFlexRate(
 
   // Logibot destination outside SoyDelivery's static zone map uses near/base rate unless free shipping applies
   const baseCost = Number.isFinite(prices.near) ? Number(prices.near) : 169;
-  const isFree = globalConfig.freeShippingThreshold > 0 && subtotal >= globalConfig.freeShippingThreshold;
+  const isFree = effectiveThreshold > 0 && subtotal >= effectiveThreshold;
   return { cost: isFree ? 0 : baseCost, zone: "standard", isFree };
 }
 
