@@ -276,6 +276,36 @@ export default function AdminUsers() {
     }
   }
 
+  async function handleCommercialStatusToggle() {
+    if (!selectedVendorUser?.vendor_info || vendorModalSaving) return;
+    const current = selectedVendorUser.vendor_status;
+    if (!['active', 'inactive', 'suspended'].includes(current)) return;
+    const next = current === 'active' ? 'suspended' : 'active';
+    const label = next === 'suspended' ? 'Pausar' : 'Reactivar';
+    const explanation = next === 'suspended'
+      ? 'Se ocultarán todas sus tiendas y se impedirán nuevas compras. No se modificarán productos, stock ni pedidos.'
+      : 'Volverán a estar visibles las tiendas y productos que ya estaban activos. Los borradores y las tiendas suspendidas individualmente seguirán igual.';
+    if (!(await confirm(`${label} a ${selectedVendorUser.canonical_store_name}? ${explanation}`, { danger: next === 'suspended' }))) return;
+    setVendorModalSaving(true);
+    try {
+      const { data, error } = await supabase.rpc('set_vendor_commercial_status', {
+        p_vendor_id: selectedVendorUser.id,
+        p_expected_status: current,
+        p_new_status: next
+      });
+      if (error) throw error;
+      if (data !== next) throw new Error('No se confirmó el cambio de estado.');
+      setSelectedVendorUser(null);
+      await fetchUsers();
+      await fetchAuditLogs();
+      toast.success(next === 'active' ? 'Vendor reactivado' : 'Vendor pausado');
+    } catch (err: any) {
+      toast.error('No se pudo cambiar el estado comercial: ' + err.message);
+    } finally {
+      setVendorModalSaving(false);
+    }
+  }
+
   async function handleBlockToggle(userId: string, isBlocked: boolean, email: string) {
     const action = isBlocked ? 'unblock' : 'block';
     const message = isBlocked 
@@ -798,6 +828,19 @@ export default function AdminUsers() {
                   ● {selectedVendorUser.vendor_status || 'Activo'}
                 </span>
               </div>
+
+              {selectedVendorUser.vendor_info && ['active', 'suspended', 'inactive'].includes(selectedVendorUser.vendor_status) && selectedVendorUser.vendor_info.slug !== 'collectibles' && (
+                <div className="rounded-xl border border-gray-200 bg-gray-50 p-3 flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-bold text-gray-900">Estado comercial</p>
+                    <p className="text-[11px] text-gray-500">Controla la visibilidad y las ventas de todas las tiendas del vendor. Conserva el catálogo y el historial.</p>
+                  </div>
+                  <button type="button" disabled={vendorModalSaving} onClick={handleCommercialStatusToggle}
+                    className={`shrink-0 px-3 py-2 rounded-lg text-xs font-bold disabled:opacity-50 ${selectedVendorUser.vendor_status === 'active' ? 'bg-amber-100 text-amber-900 hover:bg-amber-200' : 'bg-emerald-100 text-emerald-900 hover:bg-emerald-200'}`}>
+                    {selectedVendorUser.vendor_status === 'active' ? 'Pausar vendor' : 'Reactivar vendor'}
+                  </button>
+                </div>
+              )}
 
               {/* TIPO DE TIENDA */}
               <div className="pt-3 border-t border-gray-100 space-y-3">
