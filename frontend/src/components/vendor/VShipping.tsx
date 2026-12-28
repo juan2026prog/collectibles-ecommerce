@@ -94,7 +94,7 @@ export default function VShipping() {
       allow_home_delivery: true,
     },
     soydelivery: { active: false },
-    logibot: { active: false, account_mode: "platform" as "platform" | "byoc" },
+    logibot: { active: false, account_mode: "byoc" as const },
     pickup: {
       active: false,
       address: '',
@@ -332,10 +332,9 @@ export default function VShipping() {
           },
           soydelivery: { active: isSDAvail ? Boolean(s.soydelivery?.active) : false },
           logibot: {
-            active: s.logibot?.active === undefined
-              ? Boolean(s.soydelivery?.active && !soyDeliveryRes.data?.enabled && provRes.providers?.some((p: any) => p.code === 'logibot' && p.is_active && p.status === 'active'))
-              : Boolean(s.logibot.active),
-            account_mode: s.logibot?.account_mode === 'byoc' ? 'byoc' : 'platform',
+            active: s.logibot?.active === true && s.logibot?.account_mode === 'byoc' &&
+              logibotRes.data?.connection_status === 'connected' && logibotRes.data?.enabled === true,
+            account_mode: 'byoc',
           },
           pickup: {
             active: Boolean(s.pickup?.active),
@@ -425,7 +424,7 @@ export default function VShipping() {
 
       const prevPolicy = (vendorObj?.shipping_settings as any)?.free_shipping || {};
 
-      if (shippingData.logibot.active && shippingData.logibot.account_mode === 'byoc' && !logibotOwnConnected) {
+      if (shippingData.logibot.active && (!logibotOwnConnected || !isProviderActive('logibot') || !isLogibotAvailable)) {
         throw new Error('Conectá tu cuenta propia de LogiBot antes de activarla.');
       }
       const finalShippingData = {
@@ -439,7 +438,7 @@ export default function VShipping() {
           department: resolvedDacOriginDept,
           phone: resolvedDacOriginPhone,
         },
-        soydelivery: { active: isSoyDeliveryAvailable ? shippingData.soydelivery.active : false },
+        soydelivery: { active: isProviderActive('soydelivery') && isSoyDeliveryAvailable ? shippingData.soydelivery.active : false },
         collectibles_pickup: { active: Boolean(shippingData.collectibles_pickup.active) },
         free_shipping: normalizedFs,
         ships_to_argentina: false,
@@ -502,7 +501,7 @@ export default function VShipping() {
       return;
     }
 
-    if (!isProviderActive(method) && !(method === 'soydelivery' && soyDeliveryConn?.connection_status === 'connected' && soyDeliveryConn?.enabled)) {
+    if (!isProviderActive(method)) {
       toast.error('Este método no está activo globalmente.');
       return;
     }
@@ -675,7 +674,7 @@ export default function VShipping() {
     if (!wizardResult) return;
     const tags = wizardResult.shippingTags || [];
     const mode = wizardResult.shippingMode;
-    const hasFlex = (tags.includes('flex') || tags.includes('envios_rapidos')) && isSoyDeliveryAvailable;
+    const hasFlex = (tags.includes('flex') || tags.includes('envios_rapidos')) && isLogibotAvailable && logibotOwnConnected && isProviderActive('logibot');
     const hasPickup = wizardResult.pickup;
 
     setShippingData((prev) => ({
@@ -686,7 +685,7 @@ export default function VShipping() {
         allow_home_delivery: mode === 'me2' ? true : prev.dac.allow_home_delivery,
         allow_pickup_agency: mode === 'me2' ? true : prev.dac.allow_pickup_agency,
       },
-      soydelivery: { active: hasFlex },
+      logibot: { ...prev.logibot, active: hasFlex || prev.logibot.active },
       pickup: {
         ...prev.pickup,
         active: hasPickup ? true : prev.pickup.active,
@@ -756,10 +755,10 @@ export default function VShipping() {
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {/* 1. Envío rápido a domicilio — Flex */}
-          {(isProviderActive('soydelivery') || (soyDeliveryConn?.connection_status === 'connected' && soyDeliveryConn?.enabled)) && (
+          {(
             <div
               className={`p-4 border rounded-xl transition-all flex flex-col justify-between ${
-                shippingData.soydelivery.active && isSoyDeliveryAvailable
+                isProviderActive('soydelivery') && shippingData.soydelivery.active && isSoyDeliveryAvailable
                   ? 'border-orange-500 bg-orange-50/20'
                   : 'border-gray-200 bg-white'
               }`}
@@ -770,7 +769,7 @@ export default function VShipping() {
                     <Zap className="w-4 h-4" />
                   </div>
                   <div>
-                    <div className="font-bold text-sm text-gray-900">Envío rápido a domicilio — Flex</div>
+                    <div className="font-bold text-sm text-gray-900">Soy Delivery — Flex</div>
                     <p className="text-xs text-gray-600 mt-1">
                       Entrega en el día o siguiente día hábil en Montevideo y zonas habilitadas.
                     </p>
@@ -779,8 +778,9 @@ export default function VShipping() {
                 <label className="relative inline-flex items-center cursor-pointer shrink-0">
                   <input
                     type="checkbox"
-                    aria-label="Envío rápido a domicilio — Flex"
-                    checked={shippingData.soydelivery.active}
+                    aria-label="Activar Soy Delivery"
+                    disabled={!isProviderActive('soydelivery')}
+                    checked={isProviderActive('soydelivery') && shippingData.soydelivery.active}
                     onChange={() => toggleMethod('soydelivery')}
                     className="sr-only peer"
                   />
@@ -790,10 +790,10 @@ export default function VShipping() {
               <div className="mt-3 pt-2.5 border-t border-gray-100 flex items-center justify-between text-[11px]">
                 <span
                   className={`font-semibold px-2 py-0.5 rounded-full ${
-                    isSoyDeliveryAvailable ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                    !isProviderActive('soydelivery') ? 'bg-gray-100 text-gray-600' : isSoyDeliveryAvailable ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
                   }`}
                 >
-                  {isSoyDeliveryAvailable ? 'Cobertura disponible' : 'Fuera de cobertura'}
+                  {!isProviderActive('soydelivery') ? 'Desactivado por Collectibles' : isSoyDeliveryAvailable ? 'Cobertura disponible' : 'Fuera de cobertura'}
                 </span>
                 <span className="text-gray-500">Operador: SoyDelivery</span>
               </div>
@@ -801,7 +801,7 @@ export default function VShipping() {
           )}
 
           {/* LogiBot — distinct vendor opt-in, one Flex carrier per order */}
-          {(isProviderActive('logibot') || shippingData.logibot.active) && (
+          {(
             <div className={`p-4 border rounded-xl flex flex-col gap-3 ${shippingData.logibot.active ? 'border-orange-500 bg-orange-50/20' : 'border-gray-200 bg-white'}`}>
               <div className="flex justify-between items-start gap-3">
                 <div className="flex gap-2.5">
@@ -812,24 +812,26 @@ export default function VShipping() {
                 </div>
                 <input type="checkbox" aria-label="Activar LogiBot" className="w-5 h-5 accent-orange-600"
                   checked={shippingData.logibot.active}
-                  disabled={!shippingData.logibot.active && (!isProviderActive('logibot') || !isLogibotAvailable)}
+                  disabled={!shippingData.logibot.active && (!isProviderActive('logibot') || !isLogibotAvailable || !logibotOwnConnected)}
                   onChange={() => setShippingData(prev => ({ ...prev,
                     logibot: { ...prev.logibot, active: !prev.logibot.active },
                     ...(prev.logibot.active ? {} : { soydelivery: { active: false } }),
                   }))} />
               </div>
-              <label className="text-xs font-semibold text-gray-700">Cuenta de despacho
-                <select className="mt-1 w-full border rounded-lg p-2 text-sm bg-white"
-                  value={shippingData.logibot.account_mode}
-                  onChange={e => setShippingData(prev => ({ ...prev, logibot: { ...prev.logibot, account_mode: e.target.value as 'platform' | 'byoc' } }))}>
-                  <option value="platform">Cuenta de Collectibles</option>
-                  <option value="byoc" disabled={!logibotOwnConnected}>Mi cuenta LogiBot</option>
-                </select>
-              </label>
+              <p className="text-xs font-semibold text-gray-700">{logibotOwnConnected ? 'Cuenta propia conectada' : 'Creá una cuenta comercial en LogiBot y vinculala antes de activar Flex.'}</p>
               <p className="text-[11px] text-gray-500">{!isProviderActive('logibot') ? 'Operador deshabilitado por administración.' : isLogibotAvailable ? 'Origen con cobertura. El destino se valida al comprar.' : 'Requiere dirección de despacho con cobertura.'}</p>
-              <button type="button" className="text-xs font-bold text-orange-700 text-left" onClick={() => { setShowAdvancedByoc(true); setShowLogibotForm(true); }}>Configurar mi cuenta LogiBot</button>
+              <button type="button" className="text-xs font-bold text-orange-700 text-left" onClick={() => { setShowAdvancedByoc(true); setShowLogibotForm(true); requestAnimationFrame(() => document.getElementById('vendor-logibot-account')?.scrollIntoView({ behavior: 'smooth', block: 'center' })); }}>{logibotOwnConnected ? "Actualizar mi cuenta LogiBot" : "Vincular mi cuenta LogiBot"}</button>
             </div>
           )}
+
+          <div className="p-4 border rounded-xl bg-gray-50 flex flex-col gap-3">
+            <div className="flex justify-between items-start">
+              <div><div className="font-bold text-sm text-gray-900">DistriLogic — Flex</div>
+                <p className="text-xs text-gray-600 mt-1">Operador no habilitado actualmente para Flex.</p></div>
+              <input type="checkbox" aria-label="DistriLogic desactivado" checked={false} disabled className="w-5 h-5" />
+            </div>
+            <span className="text-xs text-gray-500">Desactivado por Collectibles</span>
+          </div>
 
           {/* 2. DAC a domicilio */}
           {isProviderActive('dac') && (
@@ -1520,7 +1522,7 @@ export default function VShipping() {
             <div>
               <h3 className="text-lg font-bold text-gray-900">5. Integraciones logísticas propias (Avanzado)</h3>
               <p className="text-xs text-gray-500 mt-0.5">
-                Infraestructura opcional para conectar cuentas comerciales propias de DAC, SoyDelivery, LogiBot o Distrilogic según habilitación administrativa. No es requerida para operar con las tarifas generales.
+                LogiBot requiere una cuenta comercial propia. Los demás operadores se pueden configurar cuando Collectibles los habilite.
               </p>
             </div>
           </div>
@@ -1556,7 +1558,7 @@ export default function VShipping() {
             <div className="p-4 border border-orange-200 bg-orange-50/20 rounded-xl space-y-3 flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold text-sm text-gray-900">SoyDelivery / Flex</span>
+                  <span className="font-bold text-sm text-gray-900">Soy Delivery</span>
                   <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${getSoyDeliveryBadge().class}`}>
                     {getSoyDeliveryBadge().text}
                   </span>
@@ -1567,6 +1569,7 @@ export default function VShipping() {
               </div>
               <button
                 type="button"
+                disabled={!isProviderActive('soydelivery')}
                 onClick={() => setShowSoyDeliveryModal(true)}
                 className="px-3 py-1.5 text-xs font-bold rounded-lg bg-orange-600 text-white hover:bg-orange-700 transition flex items-center justify-center gap-1"
               >
@@ -1576,7 +1579,7 @@ export default function VShipping() {
             </div>
 
             {/* LogiBot BYOC */}
-            <div className="border border-gray-200 rounded-xl p-4 space-y-3">
+            <div id="vendor-logibot-account" className="border border-gray-200 rounded-xl p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div><span className="font-bold text-sm text-gray-900">LogiBot / cuenta propia</span>
                   <p className="text-xs text-gray-500 mt-1">Conectá tu cuenta comercial. La API valida la clave; la cuenta de despacho se comprueba al generar una guía.</p>
@@ -1612,6 +1615,7 @@ export default function VShipping() {
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
+                  disabled={!isProviderActive('distrilogic')}
                   onClick={() => {
                     setDistrilogicModalTab('credentials');
                     setShowDistrilogicModal(true);
@@ -1624,6 +1628,7 @@ export default function VShipping() {
                 {distrilogicConn && (
                   <button
                     type="button"
+                    disabled={!isProviderActive('distrilogic')}
                     onClick={() => {
                       setDistrilogicModalTab('services');
                       setShowDistrilogicModal(true);
