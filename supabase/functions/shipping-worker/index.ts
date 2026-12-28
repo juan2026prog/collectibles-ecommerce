@@ -263,6 +263,7 @@ serve(async (req) => {
         else if (providerCode === "logibot") {
           const account = suborder.vendor_policy_snapshot?.logibot_account;
           const own = account?.mode === "byoc";
+          if (suborder.vendor_id && !own) throw new Error("[NON_RETRYABLE] El vendor debe usar su propia cuenta LogiBot.");
           if (own && (!suborder.vendor_id || !account.storeId)) throw new Error("[NON_RETRYABLE] Cuenta LogiBot propia no asignada.");
           const [lbRes, flexCfg] = await Promise.all([
             own ? resolveVendorLogibotCredentials(supabase, suborder.vendor_id, supabaseKey, account.storeId, true) : resolveLogibotCredentials(supabase, supabaseKey),
