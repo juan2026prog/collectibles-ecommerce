@@ -12,6 +12,7 @@ import {
   fetchLogibotLabelPdf,
   normalizeLogibotBarrio,
   resolveLogibotCredentials,
+  resolveVendorLogibotCredentials,
 } from "../_shared/logibot.ts";
 import { FLEX_PROVIDER_CAPABILITIES, loadFlexGlobalConfig } from "../_shared/flex-core.ts";
 
@@ -43,6 +44,43 @@ serve(async (req) => {
 
     const body = await req.json().catch(() => ({}));
     const action = String(body?.action || "").trim();
+
+    if (action === "vendor_save_connection") {
+      const user = await verifyAuth(req);
+      if (!user?.id) return jsonResponse({ ok: false, error: "No autenticado." }, 401, corsHeaders);
+      const { data: vendor } = await supabase.from("vendors").select("id").eq("id", user.id).eq("status", "active").maybeSingle();
+      if (!vendor) return jsonResponse({ ok: false, error: "Acceso exclusivo a vendors." }, 403, corsHeaders);
+      const config = await loadFlexGlobalConfig(supabase);
+      if (!config.flexEnabled || config.activeProvider !== "logibot" || !config.providers.logibot.enabled || !config.providers.logibot.providerActive) {
+        return jsonResponse({ ok: false, error: "LogiBot no está habilitado por Collectibles." }, 403, corsHeaders);
+      }
+      const storeId = String(body.storeId || "").trim();
+      const apiKey = String(body.apiKey || "").trim();
+      const logisticsId = String(body.logisticsId || "").trim();
+      if (!storeId || !apiKey || storeId.length > 128 || apiKey.length > 4096 || logisticsId.length > 128) {
+        return jsonResponse({ ok: false, error: "Completá Store ID y API Key válidos." }, 400, corsHeaders);
+      }
+      const { data: savedConnection } = await supabase.from("vendor_shipping_connections")
+        .select("id").eq("vendor_id", vendor.id).eq("provider", "logibot").maybeSingle();
+      if (savedConnection) {
+        const existing = await resolveVendorLogibotCredentials(supabase, vendor.id, supabaseKey, undefined, true);
+        if (!existing.ok || existing.credentials?.storeId !== storeId) {
+          return jsonResponse({ ok: false, error: "No se puede cambiar el Store ID de una cuenta guardada sin asistencia administrativa." }, 409, corsHeaders);
+        }
+      }
+      const test = await fetchLogibotBarrios(supabase, { storeId, apiKey, logisticsId: logisticsId || undefined });
+      if (!test.ok) return jsonResponse({ ok: false, error: "LogiBot rechazó la conexión. Verificá tus credenciales." }, 422, corsHeaders);
+      const secret = Deno.env.get("SHIPPING_ENCRYPTION_KEY") || supabaseKey.substring(0, 32);
+      const encrypted = await encryptData(JSON.stringify({ storeId, apiKey, logisticsId }), secret);
+      const { error } = await supabase.from("vendor_shipping_connections").upsert({
+        vendor_id: vendor.id, provider: "logibot", account_name: "LogiBot", account_mode: "byoc",
+        pricing_source: "vendor_account", enabled: true, connection_status: "connected",
+        credentials_encrypted: encrypted, environment: "production",
+        last_tested_at: new Date().toISOString(), last_error: null, updated_at: new Date().toISOString(),
+      }, { onConflict: "vendor_id,provider" });
+      if (error) return jsonResponse({ ok: false, error: "No se pudo guardar la cuenta." }, 500, corsHeaders);
+      return jsonResponse({ ok: true, message: "API Key validada; Store ID se confirmará al crear el primer envío." }, 200, corsHeaders);
+    }
 
     if (action === "download_label") {
       // Authorized backend proxy: Admin (or service_role) or owning Vendor
@@ -87,7 +125,7 @@ serve(async (req) => {
           .from("vendors")
           .select("id")
           .eq("id", shipment.vendor_id)
-          .eq("user_id", user.id)
+          .eq("id", user.id)
           .maybeSingle();
         if (!vendor) {
           return jsonResponse({ ok: false, error: "Acceso denegado." }, 403, corsHeaders);
@@ -100,7 +138,18 @@ serve(async (req) => {
       }
 
       // Historical label download works even if Logibot is currently disabled!
-      const credsRes = await resolveLogibotCredentials(supabase, supabaseKey);
+      const { data: suborder, error: subError } = await supabase.from("order_suborders")
+        .select("vendor_id,vendor_policy_snapshot,shipping_provider").eq("id", shipment.suborder_id).maybeSingle();
+      if (subError || (!isAdmin && (!suborder || suborder.vendor_id !== user.id || suborder.shipping_provider !== "logibot"))) {
+        return jsonResponse({ ok: false, error: "No se pudo verificar la cuenta del envío." }, 403, corsHeaders);
+      }
+      const account = suborder?.vendor_policy_snapshot?.logibot_account;
+      if (account?.mode === "byoc" && (!suborder?.vendor_id || !account.storeId)) {
+        return jsonResponse({ ok: false, error: "Cuenta propia del envío no identificada." }, 422, corsHeaders);
+      }
+      const credsRes = account?.mode === "byoc"
+        ? await resolveVendorLogibotCredentials(supabase, suborder.vendor_id, supabaseKey, account.storeId, true)
+        : await resolveLogibotCredentials(supabase, supabaseKey);
       if (!credsRes.ok || !credsRes.credentials) {
         return jsonResponse({ ok: false, error: credsRes.error || "Credenciales Logibot no disponibles." }, 422, corsHeaders);
       }
@@ -437,7 +486,7 @@ serve(async (req) => {
           .eq("code", "soydelivery"),
         supabase
           .from("shipping_providers")
-          .update({ is_active: lbActive, status: lbActive ? "active" : "inactive" })
+          .update({ is_active: lbActive, status: lbActive ? "active" : "inactive", supports_api: true, supports_labels: true, supports_tracking: false })
           .eq("code", "logibot"),
         supabase
           .from("delivery_providers")

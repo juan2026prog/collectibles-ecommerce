@@ -16,7 +16,7 @@ import {
   type SoyDeliveryScheduleResult,
   type SoyDeliveryZoneId,
 } from "./soydelivery.ts";
-import { matchBarrioFromCache } from "./logibot.ts";
+import { matchBarrioFromCache, resolveVendorLogibotCredentials } from "./logibot.ts";
 
 export type FlexProviderCode = "soydelivery" | "logibot";
 export type ActiveFlexProviderSetting = FlexProviderCode | "none";
@@ -166,6 +166,7 @@ export interface SuborderFlexResolution {
   provider: FlexProviderCode | null;
   mode: "platform" | "byoc";
   reason?: string;
+  storeId?: string;
 }
 
 /**
@@ -184,21 +185,30 @@ export async function resolveFlexProviderForSuborder(
     return { eligible: false, provider: null, mode: "platform", reason: "Flex deshabilitado globalmente." };
   }
 
-  // 1. Check vendor BYOC SoyDelivery first (Section 15: never auto-migrate BYOC to Logibot)
+  // Vendor routing is explicit: never inherit the platform's LogiBot account.
   if (vendorId) {
+    if (vendorShippingSettings?.logibot?.active === true) {
+      if (!globalConfig.providers.logibot.enabled || !globalConfig.providers.logibot.providerActive ||
+          globalConfig.activeProvider !== "logibot") {
+        return { eligible: false, provider: null, mode: "byoc", reason: "LogiBot no está activo." };
+      }
+      if (vendorShippingSettings.logibot.account_mode !== "byoc") {
+        return { eligible: false, provider: null, mode: "byoc", reason: "Conectá tu propia cuenta LogiBot." };
+      }
+      const own = await resolveVendorLogibotCredentials(supabaseClient, vendorId, serviceKeyFallback);
+      if (!own.ok || !own.credentials) return { eligible: false, provider: null, mode: "byoc", reason: own.error };
+      return { eligible: true, provider: "logibot", mode: "byoc", storeId: own.credentials.storeId };
+    }
+    if (!globalConfig.providers.soydelivery.enabled || !globalConfig.providers.soydelivery.providerActive ||
+        vendorShippingSettings?.soydelivery?.active === false) {
+      return { eligible: false, provider: null, mode: "byoc", reason: "SoyDelivery no está habilitado." };
+    }
     const byocCheck = await resolveSoyDeliveryCredentials(supabaseClient, vendorId, serviceKeyFallback, {
       allowCollectiblesManaged: false,
     });
-    if (byocCheck.ok && byocCheck.mode === "byoc") {
-      if (vendorShippingSettings?.soydelivery?.active === false) {
-        return { eligible: false, provider: null, mode: "byoc", reason: "Flex BYOC deshabilitado por el vendedor." };
-      }
-      return { eligible: true, provider: "soydelivery", mode: "byoc" };
-    }
-
-    // Vendor without BYOC: must opt into Flex (`soydelivery.active === true`)
-    if (vendorShippingSettings?.soydelivery?.active !== true) {
-      return { eligible: false, provider: null, mode: "platform", reason: "El vendedor no tiene Flex habilitado." };
+    if (byocCheck.ok && byocCheck.mode === "byoc") return { eligible: true, provider: "soydelivery", mode: "byoc" };
+    if (vendorShippingSettings?.soydelivery?.active !== true || globalConfig.activeProvider !== "soydelivery") {
+      return { eligible: false, provider: null, mode: "platform", reason: "El vendedor no tiene un operador Flex habilitado." };
     }
   }
 

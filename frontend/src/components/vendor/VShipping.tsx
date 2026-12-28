@@ -38,7 +38,7 @@ import VendorLabelPreviewModal from './VendorLabelPreviewModal';
 import VDistrilogicIntegration from './VDistrilogicIntegration';
 import VDacIntegrationModal from './VDacIntegrationModal';
 import VSoyDeliveryIntegrationModal from './VSoyDeliveryIntegrationModal';
-import { isLocationInSoyDeliveryZone } from '../../utils/uruguayLocations';
+import { isLocationInSoyDeliveryZone, matchLogibotBarrioFromCache, type LogibotBarrioCacheRow } from '../../utils/uruguayLocations';
 
 interface DispatchAddress {
   id: string;
@@ -94,6 +94,7 @@ export default function VShipping() {
       allow_home_delivery: true,
     },
     soydelivery: { active: false },
+    logibot: { active: false, account_mode: "byoc" as const },
     pickup: {
       active: false,
       address: '',
@@ -162,6 +163,34 @@ export default function VShipping() {
   const [showDacModal, setShowDacModal] = useState(false);
   const [soyDeliveryConn, setSoyDeliveryConn] = useState<any>(null);
   const [showSoyDeliveryModal, setShowSoyDeliveryModal] = useState(false);
+  const [logibotConn, setLogibotConn] = useState<any>(null);
+  const [logibotBarrios, setLogibotBarrios] = useState<LogibotBarrioCacheRow[]>([]);
+  const [logibotStoreId, setLogibotStoreId] = useState('');
+  const [logibotApiKey, setLogibotApiKey] = useState('');
+  const [logibotLogisticsId, setLogibotLogisticsId] = useState('');
+  const [savingLogibot, setSavingLogibot] = useState(false);
+  const [showLogibotForm, setShowLogibotForm] = useState(false);
+  const isLogibotAvailable = !!defaultAddress && isDefaultAddressValid &&
+    (isSoyDeliveryAvailable || matchLogibotBarrioFromCache(defaultAddress.department, defaultAddress.city, logibotBarrios).matched);
+  const logibotOwnConnected = logibotConn?.connection_status === 'connected' && logibotConn?.enabled === true;
+
+  const saveLogibotConnection = async () => {
+    if (!logibotStoreId.trim() || !logibotApiKey.trim()) {
+      toast.error('Ingresá el Store ID y la API Key de tu cuenta LogiBot.');
+      return;
+    }
+    setSavingLogibot(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('logibot-admin', {
+        body: { action: 'vendor_save_connection', storeId: logibotStoreId.trim(), apiKey: logibotApiKey.trim(), logisticsId: logibotLogisticsId.trim() },
+      });
+      if (error || !data?.ok) throw new Error(data?.error || 'No fue posible validar la cuenta LogiBot.');
+      setLogibotConn({ connection_status: 'connected', enabled: true, last_tested_at: new Date().toISOString() });
+      setLogibotApiKey(''); setLogibotStoreId(''); setLogibotLogisticsId(''); setShowLogibotForm(false);
+      toast.success(data.message || 'Cuenta LogiBot guardada. Seleccionala en Métodos de entrega y guardá la configuración.');
+    } catch (err: any) { toast.error(err.message || 'Error al conectar LogiBot'); }
+    finally { setSavingLogibot(false); }
+  };
 
   const isProviderActive = (code: string) =>
     globalProviders.some((p) => p.code === code && p.is_active && p.status === 'active');
@@ -203,6 +232,8 @@ export default function VShipping() {
         distrilogicRes,
         dacRes,
         soyDeliveryRes,
+        logibotRes,
+        barriosRes,
         pickupPointRes,
       ] = await Promise.all([
         supabase
@@ -240,6 +271,11 @@ export default function VShipping() {
           .eq('vendor_id', user.id)
           .eq('provider', 'soydelivery')
           .maybeSingle(),
+        supabase.from('vendor_shipping_connections')
+          .select('connection_status,enabled,last_tested_at').eq('vendor_id', user.id).eq('provider', 'logibot').maybeSingle(),
+        supabase.from('logibot_barrios_cache')
+          .select('barrio_name,normalized_name,mapped_department,mapped_city,aliases,is_ambiguous,is_active')
+          .eq('is_active', true),
         supabase
           .from('site_settings')
           .select('value')
@@ -250,6 +286,8 @@ export default function VShipping() {
       setDistrilogicConn(distrilogicRes.data || null);
       setDacConn(dacRes.data || null);
       setSoyDeliveryConn(soyDeliveryRes.data || null);
+      setLogibotConn(logibotRes.data || null);
+      setLogibotBarrios((barriosRes.data || []) as LogibotBarrioCacheRow[]);
       if (provRes.status === 'ready') {
         setGlobalProviders(provRes.providers);
       } else {
@@ -293,6 +331,11 @@ export default function VShipping() {
             allow_home_delivery: dacBaseActive ? allowHome : false,
           },
           soydelivery: { active: isSDAvail ? Boolean(s.soydelivery?.active) : false },
+          logibot: {
+            active: s.logibot?.active === true && s.logibot?.account_mode === 'byoc' &&
+              logibotRes.data?.connection_status === 'connected' && logibotRes.data?.enabled === true,
+            account_mode: 'byoc',
+          },
           pickup: {
             active: Boolean(s.pickup?.active),
             address: s.pickup?.address || '',
@@ -381,7 +424,11 @@ export default function VShipping() {
 
       const prevPolicy = (vendorObj?.shipping_settings as any)?.free_shipping || {};
 
+      if (shippingData.logibot.active && (!logibotOwnConnected || !isProviderActive('logibot') || !isLogibotAvailable)) {
+        throw new Error('Conectá tu cuenta propia de LogiBot antes de activarla.');
+      }
       const finalShippingData = {
+        ...(vendorObj?.shipping_settings || {}),
         ...shippingData,
         dac: {
           ...shippingData.dac,
@@ -391,7 +438,7 @@ export default function VShipping() {
           department: resolvedDacOriginDept,
           phone: resolvedDacOriginPhone,
         },
-        soydelivery: { active: isSoyDeliveryAvailable ? shippingData.soydelivery.active : false },
+        soydelivery: { active: isProviderActive('soydelivery') && isSoyDeliveryAvailable ? shippingData.soydelivery.active : false },
         collectibles_pickup: { active: Boolean(shippingData.collectibles_pickup.active) },
         free_shipping: normalizedFs,
         ships_to_argentina: false,
@@ -465,6 +512,7 @@ export default function VShipping() {
     setShippingData((prev) => ({
       ...prev,
       [method]: { ...prev[method], active: !prev[method].active },
+      ...(method === 'soydelivery' && !prev.soydelivery.active ? { logibot: { ...prev.logibot, active: false } } : {}),
     }));
   };
 
@@ -626,7 +674,7 @@ export default function VShipping() {
     if (!wizardResult) return;
     const tags = wizardResult.shippingTags || [];
     const mode = wizardResult.shippingMode;
-    const hasFlex = (tags.includes('flex') || tags.includes('envios_rapidos')) && isSoyDeliveryAvailable;
+    const hasFlex = (tags.includes('flex') || tags.includes('envios_rapidos')) && isLogibotAvailable && logibotOwnConnected && isProviderActive('logibot');
     const hasPickup = wizardResult.pickup;
 
     setShippingData((prev) => ({
@@ -637,7 +685,7 @@ export default function VShipping() {
         allow_home_delivery: mode === 'me2' ? true : prev.dac.allow_home_delivery,
         allow_pickup_agency: mode === 'me2' ? true : prev.dac.allow_pickup_agency,
       },
-      soydelivery: { active: hasFlex },
+      logibot: { ...prev.logibot, active: hasFlex || prev.logibot.active },
       pickup: {
         ...prev.pickup,
         active: hasPickup ? true : prev.pickup.active,
@@ -707,10 +755,10 @@ export default function VShipping() {
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {/* 1. Envío rápido a domicilio — Flex */}
-          {isProviderActive('soydelivery') && (
+          {(
             <div
               className={`p-4 border rounded-xl transition-all flex flex-col justify-between ${
-                shippingData.soydelivery.active && isSoyDeliveryAvailable
+                isProviderActive('soydelivery') && shippingData.soydelivery.active && isSoyDeliveryAvailable
                   ? 'border-orange-500 bg-orange-50/20'
                   : 'border-gray-200 bg-white'
               }`}
@@ -721,7 +769,7 @@ export default function VShipping() {
                     <Zap className="w-4 h-4" />
                   </div>
                   <div>
-                    <div className="font-bold text-sm text-gray-900">Envío rápido a domicilio — Flex</div>
+                    <div className="font-bold text-sm text-gray-900">Soy Delivery — Flex</div>
                     <p className="text-xs text-gray-600 mt-1">
                       Entrega en el día o siguiente día hábil en Montevideo y zonas habilitadas.
                     </p>
@@ -730,8 +778,9 @@ export default function VShipping() {
                 <label className="relative inline-flex items-center cursor-pointer shrink-0">
                   <input
                     type="checkbox"
-                    aria-label="Envío rápido a domicilio — Flex"
-                    checked={shippingData.soydelivery.active}
+                    aria-label="Activar Soy Delivery"
+                    disabled={!isProviderActive('soydelivery')}
+                    checked={isProviderActive('soydelivery') && shippingData.soydelivery.active}
                     onChange={() => toggleMethod('soydelivery')}
                     className="sr-only peer"
                   />
@@ -741,15 +790,48 @@ export default function VShipping() {
               <div className="mt-3 pt-2.5 border-t border-gray-100 flex items-center justify-between text-[11px]">
                 <span
                   className={`font-semibold px-2 py-0.5 rounded-full ${
-                    isSoyDeliveryAvailable ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                    !isProviderActive('soydelivery') ? 'bg-gray-100 text-gray-600' : isSoyDeliveryAvailable ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
                   }`}
                 >
-                  {isSoyDeliveryAvailable ? 'Cobertura disponible' : 'Fuera de cobertura'}
+                  {!isProviderActive('soydelivery') ? 'Desactivado por Collectibles' : isSoyDeliveryAvailable ? 'Cobertura disponible' : 'Fuera de cobertura'}
                 </span>
                 <span className="text-gray-500">Operador: SoyDelivery</span>
               </div>
             </div>
           )}
+
+          {/* LogiBot — distinct vendor opt-in, one Flex carrier per order */}
+          {(
+            <div className={`p-4 border rounded-xl flex flex-col gap-3 ${shippingData.logibot.active ? 'border-orange-500 bg-orange-50/20' : 'border-gray-200 bg-white'}`}>
+              <div className="flex justify-between items-start gap-3">
+                <div className="flex gap-2.5">
+                  <div className="p-2 rounded-lg bg-orange-100 text-orange-700"><Zap className="w-4 h-4" /></div>
+                  <div><div className="font-bold text-sm text-gray-900">LogiBot / Flex</div>
+                    <p className="text-xs text-gray-600 mt-1">Envío rápido a domicilio con cobertura validada.</p>
+                  </div>
+                </div>
+                <input type="checkbox" aria-label="Activar LogiBot" className="w-5 h-5 accent-orange-600"
+                  checked={shippingData.logibot.active}
+                  disabled={!shippingData.logibot.active && (!isProviderActive('logibot') || !isLogibotAvailable || !logibotOwnConnected)}
+                  onChange={() => setShippingData(prev => ({ ...prev,
+                    logibot: { ...prev.logibot, active: !prev.logibot.active },
+                    ...(prev.logibot.active ? {} : { soydelivery: { active: false } }),
+                  }))} />
+              </div>
+              <p className="text-xs font-semibold text-gray-700">{logibotOwnConnected ? 'Cuenta propia conectada' : 'Creá una cuenta comercial en LogiBot y vinculala antes de activar Flex.'}</p>
+              <p className="text-[11px] text-gray-500">{!isProviderActive('logibot') ? 'Operador deshabilitado por administración.' : isLogibotAvailable ? 'Origen con cobertura. El destino se valida al comprar.' : 'Requiere dirección de despacho con cobertura.'}</p>
+              <button type="button" className="text-xs font-bold text-orange-700 text-left" onClick={() => { setShowAdvancedByoc(true); setShowLogibotForm(true); requestAnimationFrame(() => document.getElementById('vendor-logibot-account')?.scrollIntoView({ behavior: 'smooth', block: 'center' })); }}>{logibotOwnConnected ? "Actualizar mi cuenta LogiBot" : "Vincular mi cuenta LogiBot"}</button>
+            </div>
+          )}
+
+          <div className="p-4 border rounded-xl bg-gray-50 flex flex-col gap-3">
+            <div className="flex justify-between items-start">
+              <div><div className="font-bold text-sm text-gray-900">DistriLogic — Flex</div>
+                <p className="text-xs text-gray-600 mt-1">Operador no habilitado actualmente para Flex.</p></div>
+              <input type="checkbox" aria-label="DistriLogic desactivado" checked={false} disabled className="w-5 h-5" />
+            </div>
+            <span className="text-xs text-gray-500">Desactivado por Collectibles</span>
+          </div>
 
           {/* 2. DAC a domicilio */}
           {isProviderActive('dac') && (
@@ -1440,7 +1522,7 @@ export default function VShipping() {
             <div>
               <h3 className="text-lg font-bold text-gray-900">5. Integraciones logísticas propias (Avanzado)</h3>
               <p className="text-xs text-gray-500 mt-0.5">
-                Infraestructura opcional para conectar cuentas comerciales propias de DAC, SoyDelivery o Distrilogic según habilitación administrativa. No es requerida para operar con las tarifas generales.
+                LogiBot requiere una cuenta comercial propia. Los demás operadores se pueden configurar cuando Collectibles los habilite.
               </p>
             </div>
           </div>
@@ -1476,7 +1558,7 @@ export default function VShipping() {
             <div className="p-4 border border-orange-200 bg-orange-50/20 rounded-xl space-y-3 flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold text-sm text-gray-900">SoyDelivery / Flex</span>
+                  <span className="font-bold text-sm text-gray-900">Soy Delivery</span>
                   <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${getSoyDeliveryBadge().class}`}>
                     {getSoyDeliveryBadge().text}
                   </span>
@@ -1487,12 +1569,34 @@ export default function VShipping() {
               </div>
               <button
                 type="button"
+                disabled={!isProviderActive('soydelivery')}
                 onClick={() => setShowSoyDeliveryModal(true)}
                 className="px-3 py-1.5 text-xs font-bold rounded-lg bg-orange-600 text-white hover:bg-orange-700 transition flex items-center justify-center gap-1"
               >
                 <Settings className="w-3.5 h-3.5" />
                 {soyDeliveryConn ? 'Editar credenciales' : 'Configurar cuenta'}
               </button>
+            </div>
+
+            {/* LogiBot BYOC */}
+            <div id="vendor-logibot-account" className="border border-gray-200 rounded-xl p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div><span className="font-bold text-sm text-gray-900">LogiBot / cuenta propia</span>
+                  <p className="text-xs text-gray-500 mt-1">Conectá tu cuenta comercial. La API valida la clave; la cuenta de despacho se comprueba al generar una guía.</p>
+                </div>
+                <span className="text-xs font-bold text-gray-600">{logibotOwnConnected ? 'API conectada' : 'No configurada'}</span>
+              </div>
+              <button type="button" disabled={!isProviderActive('logibot')} onClick={() => setShowLogibotForm(v => !v)}
+                className="text-xs font-bold rounded-lg px-3 py-2 border hover:bg-gray-50 disabled:opacity-50">{logibotOwnConnected ? 'Actualizar credenciales' : 'Configurar cuenta'}</button>
+              {showLogibotForm && (
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold">Store ID<input className="mt-1 block w-full border rounded-lg p-2" value={logibotStoreId} onChange={e => setLogibotStoreId(e.target.value)} autoComplete="off" /></label>
+                  <label className="block text-xs font-semibold">API Key<input type="password" className="mt-1 block w-full border rounded-lg p-2" value={logibotApiKey} onChange={e => setLogibotApiKey(e.target.value)} autoComplete="new-password" /></label>
+                  <label className="block text-xs font-semibold">Logistics ID (opcional)<input className="mt-1 block w-full border rounded-lg p-2" value={logibotLogisticsId} onChange={e => setLogibotLogisticsId(e.target.value)} autoComplete="off" /></label>
+                  <button type="button" disabled={savingLogibot || !isProviderActive('logibot')} className="bg-black text-white rounded-lg px-3 py-2 text-xs font-bold disabled:opacity-50" onClick={saveLogibotConnection}>{savingLogibot ? 'Validando…' : 'Probar conexión y guardar'}</button>
+                </div>
+              )}
+              <p className="text-[11px] text-gray-500">Las tarifas mostradas al comprador son las de Flex configuradas por Collectibles; el costo real de tu cuenta no se obtiene por API. El seguimiento automático y la cancelación no están disponibles.</p>
             </div>
 
             {/* Distrilogic BYOC */}
@@ -1511,6 +1615,7 @@ export default function VShipping() {
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
+                  disabled={!isProviderActive('distrilogic')}
                   onClick={() => {
                     setDistrilogicModalTab('credentials');
                     setShowDistrilogicModal(true);
@@ -1523,6 +1628,7 @@ export default function VShipping() {
                 {distrilogicConn && (
                   <button
                     type="button"
+                    disabled={!isProviderActive('distrilogic')}
                     onClick={() => {
                       setDistrilogicModalTab('services');
                       setShowDistrilogicModal(true);

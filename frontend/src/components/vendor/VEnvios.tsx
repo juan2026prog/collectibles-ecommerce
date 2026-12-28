@@ -113,6 +113,20 @@ export default function VEnvios({ activeStoreId }: { activeStoreId?: string }) {
   const [selectedTimelineShipment, setSelectedTimelineShipment] = useState<Shipment | null>(null);
   const [timelineEvents, setTimelineEvents] = useState<any[]>([]);
   const [loadingTimeline, setLoadingTimeline] = useState(false);
+  const [downloadingLogibot, setDownloadingLogibot] = useState<string | null>(null);
+  const downloadLogibotLabel = async (shipmentId: string) => {
+    setDownloadingLogibot(shipmentId);
+    try {
+      const { data, error } = await supabase.functions.invoke('logibot-admin', { body: { action: 'download_label', shipment_id: shipmentId } });
+      if (error || !data?.ok || !data?.base64) throw new Error(data?.error || 'No se pudo obtener la etiqueta oficial.');
+      const bytes = Uint8Array.from(atob(data.base64), c => c.charCodeAt(0));
+      const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+      const link = document.createElement('a'); link.href = url;
+      link.download = data.filename || 'etiqueta-logibot.pdf'; link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err: any) { toast.error(err.message || 'Error descargando etiqueta LogiBot'); }
+    finally { setDownloadingLogibot(null); }
+  };
 
   // KPIs
   const [kpis, setKpis] = useState({
@@ -331,7 +345,7 @@ export default function VEnvios({ activeStoreId }: { activeStoreId?: string }) {
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-2xl font-black text-gray-900">Mis Envíos</h2>
-          <p className="text-sm text-gray-500 mt-1">Controla tus guías, etiquetas oficiales y el estado de entrega en tiempo real.</p>
+          <p className="text-sm text-gray-500 mt-1">Controla tus guías, etiquetas oficiales y el último estado registrado.</p>
         </div>
         <button onClick={loadShipments} className="btn-secondary gap-2">
           <RefreshCw className="w-4 h-4" /> Actualizar
@@ -397,6 +411,7 @@ export default function VEnvios({ activeStoreId }: { activeStoreId?: string }) {
             <option value="all">Todos los couriers</option>
             <option value="dac">DAC</option>
             <option value="soydelivery">SoyDelivery</option>
+            <option value="logibot">LogiBot</option>
             <option value="pickup">Retiro en Local</option>
             <option value="manual">Manual / Propio</option>
           </select>
@@ -492,7 +507,9 @@ export default function VEnvios({ activeStoreId }: { activeStoreId?: string }) {
                       Listo
                     </button>
                   )}
-                  {s.shipping_label_url ? (
+                  {s.provider_key === 'logibot' ? (
+                    <button type="button" disabled={!s.guide_created_at || downloadingLogibot === s.id} onClick={() => downloadLogibotLabel(s.id)} className="px-2 py-1.5 text-xs font-bold text-indigo-700 bg-indigo-50 rounded-lg disabled:opacity-50" title="Descargar etiqueta oficial LogiBot"><Download className="w-4 h-4 inline" /> Etiqueta PDF</button>
+                  ) : s.shipping_label_url ? (
                     <a
                       href={s.shipping_label_url}
                       target="_blank"
@@ -595,7 +612,7 @@ export default function VEnvios({ activeStoreId }: { activeStoreId?: string }) {
                       </td>
                       <td className="py-4 px-5 font-mono text-xs font-bold text-gray-800">
                         {s.tracking_code && !(s.tracking_code.startsWith('COL-') || s.tracking_code.startsWith('SHIP-') || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s.tracking_code)) ? s.tracking_code : 
-                         (s.shipping_status === 'pending_real_tracking' || ['queued', 'retry_scheduled', 'processing'].includes(s.shipping_status)) && ['dac', 'soydelivery', 'ues'].includes((s.provider_key || '').toLowerCase()) ? (
+                         (s.shipping_status === 'pending_real_tracking' || ['queued', 'retry_scheduled', 'processing'].includes(s.shipping_status)) && ['dac', 'soydelivery', 'logibot', 'ues'].includes((s.provider_key || '').toLowerCase()) ? (
                            <span className="text-[10px] text-amber-600 font-sans block w-fit font-bold">
                              Rastreo pendiente
                            </span>
@@ -635,7 +652,9 @@ export default function VEnvios({ activeStoreId }: { activeStoreId?: string }) {
                           </button>
                         )}
 
-                        {s.shipping_label_url ? (
+                        {s.provider_key === 'logibot' ? (
+                    <button type="button" disabled={!s.guide_created_at || downloadingLogibot === s.id} onClick={() => downloadLogibotLabel(s.id)} className="px-2 py-1.5 text-xs font-bold text-indigo-700 bg-indigo-50 rounded-lg disabled:opacity-50" title="Descargar etiqueta oficial LogiBot"><Download className="w-4 h-4 inline" /> Etiqueta PDF</button>
+                  ) : s.shipping_label_url ? (
                           <a
                             href={s.shipping_label_url}
                             target="_blank"

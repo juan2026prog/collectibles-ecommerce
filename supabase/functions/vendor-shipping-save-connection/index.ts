@@ -28,6 +28,10 @@ serve(async (req) => {
       throw new Error("Faltan parámetros requeridos: provider o credentials");
     }
 
+    if (String(provider).toLowerCase() === "logibot") {
+      throw new Error("Usá la conexión autorizada de LogiBot.");
+    }
+
     // Encrypt the credentials JSON string securely server-side
     const secret = Deno.env.get("SHIPPING_ENCRYPTION_KEY") || supabaseKey.substring(0, 32);
     const encryptedString = await encryptData(JSON.stringify(credentials), secret);

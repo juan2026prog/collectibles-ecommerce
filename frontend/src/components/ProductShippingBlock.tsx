@@ -9,6 +9,7 @@ interface ShippingSettings {
   dac?: { active?: boolean; fixed_cost?: string | number };
   ues?: { active?: boolean; fixed_cost?: string | number };
   soydelivery?: { active?: boolean; fixed_cost?: string | number };
+  logibot?: { active?: boolean; account_mode?: string };
   correo_uruguayo?: { active?: boolean; fixed_cost?: string | number };
   manual?: { active?: boolean; method_name?: string; fixed_cost?: string | number };
   pickup?: { active?: boolean; address?: string; city?: string; hours?: string; hide_address?: boolean };
@@ -111,7 +112,7 @@ export default function ProductShippingBlock({
   const activeCarriers: string[] = [];
   if (settings.dac?.active && !isPickupOnly) activeCarriers.push('DAC');
   if (settings.ues?.active && !isPickupOnly) activeCarriers.push('UES');
-  if (settings.soydelivery?.active && isGlobalFlexEnabled && !isPickupOnly) activeCarriers.push('Envío rápido a domicilio — Flex');
+  if ((isCollectibles || !vendorId ? settings.soydelivery?.active : (settings.logibot?.active && settings.logibot?.account_mode === 'byoc' && globalSettings['flex_active_provider'] === 'logibot') || (settings.soydelivery?.active && globalSettings['shipping_soydelivery_enabled'] !== 'false' && globalSettings['flex_active_provider'] === 'soydelivery')) && isGlobalFlexEnabled && !isPickupOnly) activeCarriers.push('Envío rápido a domicilio — Flex');
   if (settings.correo_uruguayo?.active && !isPickupOnly) activeCarriers.push('Correo Uruguayo');
   if (settings.manual?.active && !isPickupOnly && settings.manual.method_name) activeCarriers.push(settings.manual.method_name);
 

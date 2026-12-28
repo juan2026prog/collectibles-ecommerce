@@ -11,6 +11,7 @@ export interface ProductLogisticsHealth {
 export interface VendorShippingProfile {
   dac?: { active?: boolean; allow_home_delivery?: boolean; allow_pickup_agency?: boolean };
   soydelivery?: { active?: boolean };
+  logibot?: { active?: boolean };
   pickup?: { active?: boolean };
   manual?: { active?: boolean };
   ues?: { active?: boolean };
@@ -71,7 +72,7 @@ export function classifyProductLogisticsHealth(
 
   // Check if any non-DAC method remains operable when weight is missing/invalid
   const hasPickup = isPlatform ? true : Boolean(s.pickup?.active);
-  const hasFlex = isPlatform ? flexGlobal : Boolean(s.soydelivery?.active) && flexGlobal;
+  const hasFlex = isPlatform ? flexGlobal : Boolean(s.soydelivery?.active || s.logibot?.active) && flexGlobal;
   const hasVendorOwn = !isPlatform && Boolean(s.manual?.active || s.ues?.active || s.correo_uruguayo?.active);
   const hasWorkingDac = weightStatus === 'ok' && (dacHome || dacAgency);
 

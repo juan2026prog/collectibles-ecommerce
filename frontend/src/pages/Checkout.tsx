@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 73520)
+Total output lines: 5910
+
 import { Link } from 'react-router-dom';
 import { CHECKOUT_LOGIN_URL, rememberCheckoutAuthReturn, clearCheckoutAuthReturn } from '../lib/checkout-auth';
 import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
@@ -1296,7 +1299,15 @@ function CheckoutContent() {
             }
           }
 
+          let logibotAvailability: any = null;
+          if (vendorId && vendor?.shipping_settings?.logibot?.active) {
+            const { data } = await supabase.rpc('get_public_vendor_logibot_availability', {
+              p_vendor_id: vendorId, p_store_id: vendorStoreId || null,
+            });
+            logibotAvailability = Array.isArray(data) ? data[0] : data;
+          }
           loaded[storeKey] = {
+            logibot_availability: logibotAvailability,
             id: storeKey,
             vendor_id: vendorId,
             vendor_store_id: vendorStoreId,
@@ -3487,284 +3498,7 @@ function CheckoutContent() {
       const validation = validateStep2();
       const canAdvance = canAdvanceStep(2);
       
-      const blockingReason = !validation.valid ? 'validateStep2 failed' : (!canAdvance ? 'canAdvanceStep failed' : '');
-      
-      console.log('[CHECKOUT_CONTINUE_BUTTON_STATE]', {
-        disabled: !canAdvance,
-        reason: blockingReason,
-        canAdvance,
-        step2Valid: validation.valid
-      });
-
-      if (!validation.valid) {
-        console.warn('[CHECKOUT_STEP2_BLOCKED]', validation.errors);
-        return;
-      }
-
-      if (!canAdvance) {
-        return;
-      }
-
-      // GA4 event: add_shipping_info (Phase 2)
-      trackGA4Event('add_shipping_info', {
-        currency: 'UYU',
-        value: subtotalWithShipping,
-        shipping_tier: 'packages_multimodal',
-        items: mapCartItemsToGA4(items)
-      });
-
-      // Clarity event: shipping_selected (Phase 6)
-      trackClarityEvent('shipping_selected');
-
-      setCurrentStep(3);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-  };
-
-  const goBack = () => {
-    if (currentStep > 1) {
-      setCurrentStep(currentStep - 1);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-  };
-
-  return (
-    <div className="max-w-7xl mx-auto px-6 py-6">
-      <nav className="flex items-center text-sm text-slate-400 mb-6">
-        <Link to="/" className="hover:text-primary-600">Home</Link>
-        <ChevronRight className="w-4 h-4 mx-1" />
-        <Link to="/cart" className="hover:text-primary-600">Carrito</Link>
-        <ChevronRight className="w-4 h-4 mx-1" />
-        <span className="text-primary-600 font-medium">Checkout</span>
-      </nav>
-
-      {/* ═══ STEPPER ═══ */}
-      <CheckoutStepper
-        currentStep={currentStep}
-        onStepClick={(step) => {
-          if (currentStep > step) setCurrentStep(step);
-        }}
-      />
-
-      {cartCurrencyInfo.isMixed && (
-        <div className="mb-6 p-4 bg-amber-950/50 border border-amber-500/50 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-amber-200 shadow-xl">
-          <div className="flex items-start gap-3">
-            <AlertCircle className="w-5 h-5 text-amber-400 mt-0.5 shrink-0" />
-            <div>
-              <h4 className="font-bold text-sm text-white">Carrito con monedas mixtas detectado</h4>
-              <p className="text-xs text-amber-200/90 mt-0.5">
-                Tu pedido contiene productos locales en <strong>UYU ($ {cartCurrencyInfo.totalUYU.toLocaleString('es-UY')})</strong> e internacionales en <strong>USD (US$ {cartCurrencyInfo.totalUSD.toFixed(2)})</strong>. Los productos locales e internacionales deben comprarse por separado.
-              </p>
-            </div>
-          </div>
-          <Link
-            to="/cart"
-            className="self-start sm:self-center px-4 py-2 bg-amber-500 hover:bg-amber-400 text-black font-extrabold text-xs uppercase rounded-xl transition-all whitespace-nowrap shadow-md"
-          >
-            Modificar carrito
-          </Link>
-        </div>
-      )}
-
-      {checkoutError && (
-        <div className="mb-6 p-4 bg-red-900/30 border border-red-500/30 text-sm text-red-400 rounded-xl flex items-center justify-between">
-          <span>{checkoutError}</span>
-          <button onClick={() => setCheckoutError('')} className="text-red-400 hover:text-red-300 ml-4">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-
-      {/* ═══ SUGGESTIONS GALLERY ═══ */}
-      {suggestions.length > 0 && (
-        <div className="hidden lg:block mb-8 relative group">
-          <h3 className="text-sm font-bold uppercase tracking-wider text-slate-300 mb-4 px-1 flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-primary-500 animate-pulse" />
-            Sugerencias para tu compra
-          </h3>
-          
-          <div className="relative flex items-center">
-            {/* Left navigation arrow */}
-            <button
-              type="button"
-              onClick={() => {
-                if (carouselRef.current) {
-                  carouselRef.current.scrollBy({ left: -240, behavior: 'smooth' });
-                }
-              }}
-              className="absolute left-0 z-10 p-2 rounded-full bg-black/60 hover:bg-black/80 border border-white/10 text-white opacity-0 group-hover:opacity-100 transition-opacity duration-200 shadow-lg -translate-x-1/2 flex items-center justify-center cursor-pointer"
-            >
-              <ChevronLeft className="w-5 h-5" />
-            </button>
-
-            {/* Scrollable container */}
-            <div
-              ref={carouselRef}
-              className="flex gap-4 overflow-x-auto pb-3 scroll-smooth no-scrollbar w-full"
-              style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
-            >
-              {suggestions.map((p) => {
-                const primaryImage = getProductImage(p);
-                const hasVariants = p.variants && p.variants.length > 0;
-                
-                return (
-                  <div
-                    key={p.id}
-                    className="w-[200px] shrink-0 glass rounded-xl p-3 border border-white/10 hover:border-white/20 transition-all flex flex-col justify-between"
-                  >
-                    <div className="h-28 flex items-center justify-center bg-white/5 rounded-lg p-2 mb-3">
-                      <img
-                        src={primaryImage}
-                        alt={p.title}
-                        className="max-h-full max-w-full object-contain"
-                      />
-                    </div>
-                    <div className="flex-1 flex flex-col justify-between">
-                      <div>
-                        <h4 className="text-xs font-bold text-white line-clamp-2 min-h-[32px] leading-snug">
-                          {p.title}
-                        </h4>
-                        <p className="text-sm font-black text-[#f00856] mt-1.5">
-                          {formatCheckoutTotal(p.base_price)}
-                        </p>
-                      </div>
-                      
-                      <button
-                        type="button"
-                        disabled={!hasVariants}
-                        onClick={() => handleAddSuggestion(p)}
-                        className={`w-full mt-3 py-1.5 rounded-lg text-xs font-bold transition-all duration-200 ${
-                          hasVariants
-                            ? 'bg-[#f00856] hover:bg-[#d00749] text-white shadow-md shadow-primary-500/20 cursor-pointer'
-                            : 'bg-white/5 text-slate-500 cursor-not-allowed'
-                        }`}
-                      >
-                        {hasVariants ? 'AGREGAR' : 'SIN STOCK'}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Right navigation arrow */}
-            <button
-              type="button"
-              onClick={() => {
-                if (carouselRef.current) {
-                  carouselRef.current.scrollBy({ left: 240, behavior: 'smooth' });
-                }
-              }}
-              className="absolute right-0 z-10 p-2 rounded-full bg-black/60 hover:bg-black/80 border border-white/10 text-white opacity-0 group-hover:opacity-100 transition-opacity duration-200 shadow-lg translate-x-1/2 flex items-center justify-center cursor-pointer"
-            >
-              <ChevronRight className="w-5 h-5" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      <form onSubmit={handlePlaceOrder}>
-        <div className="grid lg:grid-cols-3 gap-8">
-          <div className="lg:col-span-2 space-y-6">
-
-            {/* ═══════════════════════════════════════════════════════════ */}
-            {/* STEP 1: DATOS DE FACTURACIÓN                              */}
-            {/* ═══════════════════════════════════════════════════════════ */}
-            {currentStep === 1 && (
-              <div className="checkout-step-content" key="step-1">
-                <div className="bg-neutral-900/90 border border-neutral-800 rounded-2xl p-6 shadow-xl">
-                  <CheckoutSectionHeader
-                    title="Datos de facturación"
-                    subtitle="Completá tus datos personales para continuar."
-                  />
-                  <div className="space-y-4">
-                    <div>
-                      <label className="form-label">Correo electrónico *</label>
-                      <input type="email" required className="form-input" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} />
-                    </div>
-                    <div className="grid grid-cols-2 gap-4">
-                      <div><label className="form-label">Nombre *</label><input required className="form-input" value={form.first_name} onChange={e => setForm({ ...form, first_name: e.target.value })} /></div>
-                      <div><label className="form-label">Apellido *</label><input required className="form-input" value={form.last_name} onChange={e => setForm({ ...form, last_name: e.target.value })} /></div>
-                    </div>
-                    <div id="shipping-phone">
-                      <label className="form-label">Teléfono *</label>
-                      <input required className="form-input" value={form.phone} onChange={e => setForm({ ...form, phone: e.target.value })} />
-                      {step2Errors.phone && <p className="text-red-500 text-xs mt-1 font-semibold">{step2Errors.phone}</p>}
-                    </div>
-
-                    {(selectedShippingMethod === 'dac_home' || selectedShippingMethod === 'dac_agency') && (
-                      <div className="space-y-1">
-                        <label className="form-label flex items-center justify-between">
-                          <span>Cédula de Identidad (CI) *</span>
-                          {form.ci && !validateUruguayanCI(form.ci) && (
-                            <span className="text-[11px] text-red-400 font-semibold animate-pulse">CI Inválida</span>
-                          )}
-                          {form.ci && validateUruguayanCI(form.ci) && (
-                            <span className="text-[11px] text-green-400 font-semibold">✓ CI Válida</span>
-                          )}
-                        </label>
-                        <input
-                          required
-                          placeholder="Ej: 1.234.567-8"
-                          className={`form-input transition-all ${
-                            form.ci
-                              ? validateUruguayanCI(form.ci)
-                                ? 'border-green-500/50 focus:border-green-500 bg-green-500/5'
-                                : 'border-red-500/50 focus:border-red-500 bg-red-500/5'
-                              : 'border-white/10 focus:border-primary-500 bg-white/5'
-                          }`}
-                          value={form.ci}
-                          onChange={e => setForm({ ...form, ci: e.target.value })}
-                        />
-                        <p className="text-[10px] text-slate-400">Requerido para la facturación y el despacho de la guía por DAC.</p>
-                      </div>
-                    )}
-
-                    <div className="pt-4 mt-2 border-t border-white/5 space-y-3">
-                      <label className="flex items-center gap-3 cursor-pointer group">
-                        <input
-                          type="checkbox"
-                          checked={emailOptIn}
-                          onChange={(e) => setEmailOptIn(e.target.checked)}
-                          className="w-5 h-5 rounded border-white/20 text-primary-500 focus:ring-primary-500/50 focus:ring-offset-0 bg-transparent"
-                        />
-                        <span className="text-sm text-slate-300 group-hover:text-white transition-colors">
-                          Quiero recibir promociones exclusivas por email
-                        </span>
-                      </label>
-                      <label className="flex items-center gap-3 cursor-pointer group">
-                        <input
-                          type="checkbox"
-                          checked={whatsappOptIn}
-                          onChange={(e) => setWhatsappOptIn(e.target.checked)}
-                          className="w-5 h-5 rounded border-white/20 text-green-500 focus:ring-green-500/50 focus:ring-offset-0 bg-transparent"
-                        />
-                        <span className="text-sm text-slate-300 group-hover:text-white transition-colors">
-                          Quiero recibir promociones exclusivas por WhatsApp
-                        </span>
-                      </label>
-                    </div>
-                  </div>
-
-                  {/* Step 1 Nav */}
-                  <div className="checkout-nav">
-                    <Link to="/cart" className="checkout-btn-back">
-                      <ChevronLeft className="w-4 h-4" /> Volver al carrito
-                    </Link>
-                    <button type="button" onClick={goNext} disabled={!canAdvanceStep(1)} className="checkout-btn-next">
-                      Continuar <ChevronRight className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* ═══════════════════════════════════════════════════════════ */}
-            {/* STEP 2: DIRECCIÓN Y ENVÍO                                  */}
-            {/* ═══════════════════════════════════════════════════════════ */}
-            {currentStep === 2 && (
-              <div className="checkout-step-content space-y-6" key="step-2">
-                <div className="bg-neutral-900/90 border border-neutral-800 rounded-2xl p-6 shadow-xl space-y-6">
+      const blockingReason = !validation.valid ? 'validateStep2 failed' : (!canAdva…3520 tokens truncated… <div className="bg-neutral-900/90 border border-neutral-800 rounded-2xl p-6 shadow-xl space-y-6">
                   {/* Step 2 Header */}
                   <CheckoutSectionHeader
                     title="¿Cómo querés recibir tu pedido?"
