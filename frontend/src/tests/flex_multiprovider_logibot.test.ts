@@ -319,6 +319,11 @@ describe('Flex Multiprovider & Logibot Contractual Suite', () => {
     expect(byocRes.eligible).toBe(true);
     expect(byocRes.provider).toBe('soydelivery');
     expect(byocRes.mode).toBe('byoc');
+    const disabledSoyConfig = { ...logibotPlatformConfig, providers: { ...logibotPlatformConfig.providers,
+      soydelivery: { enabled: false, providerActive: false } } };
+    expect(await resolveFlexProviderForSuborder(mockSupabaseWithByoc, disabledSoyConfig, 'vendor-byoc-1',
+      { soydelivery: { active: true } }, testSecret)).toMatchObject({ eligible: false, provider: null });
+
 
     const platformRes = await resolveFlexProviderForSuborder(
       mockSupabaseWithByoc,
@@ -407,9 +412,9 @@ describe('Flex Multiprovider & Logibot Contractual Suite', () => {
 
 describe('Vendor LogiBot account routing', () => {
   const config: FlexGlobalConfig = { ...baseFlexConfig, activeProvider: 'logibot' };
-  it('selects explicit platform LogiBot without silently reusing SoyDelivery', async () => {
+  it('rejects vendor use of platform LogiBot', async () => {
     const result = await resolveFlexProviderForSuborder(null, config, 'vendor-1', { logibot: { active: true, account_mode: 'platform' } });
-    expect(result).toMatchObject({ eligible: true, provider: 'logibot', mode: 'platform' });
+    expect(result).toMatchObject({ eligible: false, provider: null, mode: 'byoc' });
   });
   it('uses only the owning vendor encrypted credentials and refuses missing or mismatched accounts', async () => {
     const secret = '12345678901234567890123456789012';
@@ -437,6 +442,11 @@ describe('Vendor LogiBot account routing', () => {
       logibotBarrios: [{ barrio_name: 'Pocitos', normalized_name: 'pocitos', mapped_department: 'Montevideo', is_active: true, is_ambiguous: false }],
     };
     expect(evaluateFlexAvailabilityForPackage(params)).toMatchObject({ available: true, provider: 'logibot', mode: 'byoc' });
+    expect(evaluateFlexAvailabilityForPackage({ ...params, vendorData: { ...params.vendorData,
+      shipping_settings: { soydelivery: { active: true } }, has_soydelivery_byoc: true } })).toMatchObject({ available: false });
+    expect(evaluateFlexAvailabilityForPackage({ ...params, vendorData: { ...params.vendorData,
+      shipping_settings: { logibot: { active: true, account_mode: 'platform' } } } })).toMatchObject({ available: false });
+
     expect(evaluateFlexAvailabilityForPackage({ ...params, vendorData: { ...params.vendorData, logibot_availability: null } })).toMatchObject({ available: false });
     expect(evaluateFlexAvailabilityForPackage({ ...params, cityOrBarrio: 'Sin cobertura' })).toMatchObject({ available: false });
   });
