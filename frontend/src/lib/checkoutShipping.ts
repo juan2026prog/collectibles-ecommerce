@@ -177,7 +177,7 @@ export function resolveDefaultPackageMethod(params: {
   if (vendorSettings.ues?.active) return 'ues';
   if (vendorSettings.correo_uruguayo?.active) return 'correo_uruguayo';
   if (vendorSettings.manual?.active) return 'manual';
-  if (vendorData?.has_soydelivery_byoc) return 'soydelivery';
+  if (sdPlatformEnabled && vendorData?.has_soydelivery_byoc) return 'soydelivery';
 
   return 'dac_home';
 }
@@ -361,11 +361,16 @@ export function evaluateFlexAvailabilityForPackage(params: {
   const thresholdForCalc = effectiveFlexFreeEval.isFreeShipping ? effectiveFlexThreshold : 0;
 
   const flexGlobal = resolveFlexGlobalStatusFromSettings(settings, globalProviders);
-  const explicitLogibot = !isPlatform && flexGlobal.activeProvider === 'logibot' && vendorData?.shipping_settings?.logibot?.active === true;
-  const hasByoc = !isPlatform && !explicitLogibot && Boolean(vendorData?.has_soydelivery_byoc) && vendorData?.shipping_settings?.soydelivery?.active !== false;
-  const vendorFlexEnabled = isPlatform
-    ? true
-    : Boolean(explicitLogibot || hasByoc || (vendorData?.shipping_settings?.soydelivery?.active && !(flexGlobal.activeProvider === 'logibot' && vendorData?.shipping_settings?.logibot?.active === false)));
+  const explicitLogibot = !isPlatform && vendorData?.shipping_settings?.logibot?.active === true;
+  const soyEnabled = settings['flex_enabled'] !== 'false' && settings['shipping_soydelivery_enabled'] !== 'false' && globalProviders['soydelivery'] === true;
+  const hasByoc = !isPlatform && !explicitLogibot && soyEnabled && Boolean(vendorData?.has_soydelivery_byoc) && vendorData?.shipping_settings?.soydelivery?.active !== false;
+  const vendorFlexEnabled = isPlatform || explicitLogibot || hasByoc ||
+    (soyEnabled && flexGlobal.activeProvider === 'soydelivery' && vendorData?.shipping_settings?.soydelivery?.active === true);
+  if (explicitLogibot && (flexGlobal.activeProvider !== 'logibot' ||
+      vendorData?.shipping_settings?.logibot?.account_mode !== 'byoc' ||
+      vendorData?.logibot_availability?.own_connected !== true)) {
+    return { available: false, provider: 'logibot', mode: 'byoc', cost: 0, reason: 'Conectá tu propia cuenta LogiBot habilitada.' };
+  }
 
   if (!vendorFlexEnabled) {
     return { available: false, provider: null, mode: hasByoc ? 'byoc' : 'platform', cost: 0, reason: 'No habilitado por el vendedor.' };
