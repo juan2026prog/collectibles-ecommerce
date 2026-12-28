@@ -276,6 +276,36 @@ export default function AdminUsers() {
     }
   }
 
+  async function handleCommercialStatusToggle() {
+    if (!selectedVendorUser?.vendor_info || vendorModalSaving) return;
+    const current = selectedVendorUser.vendor_status;
+    if (!['active', 'inactive', 'suspended'].includes(current)) return;
+    const next = current === 'active' ? 'suspended' : 'active';
+    const label = next === 'suspended' ? 'Pausar' : 'Activar';
+    const explanation = next === 'suspended'
+      ? 'Se ocultarán todas sus tiendas y se impedirán nuevas compras. No se modificarán productos, stock ni pedidos.'
+      : 'Volverán a estar visibles las tiendas y productos que ya estaban activos. Los borradores y las tiendas suspendidas individualmente seguirán igual.';
+    if (!(await confirm(`${label} a ${selectedVendorUser.canonical_store_name}? ${explanation}`, { danger: next === 'suspended' }))) return;
+    setVendorModalSaving(true);
+    try {
+      const { data, error } = await supabase.rpc('set_vendor_commercial_status', {
+        p_vendor_id: selectedVendorUser.id,
+        p_expected_status: current,
+        p_new_status: next
+      });
+      if (error) throw error;
+      if (data !== next) throw new Error('No se confirmó el cambio de estado.');
+      setSelectedVendorUser(null);
+      await fetchUsers();
+      await fetchAuditLogs();
+      toast.success(next === 'active' ? 'Vendor reactivado' : 'Vendor pausado');
+    } catch (err: any) {
+      toast.error('No se pudo cambiar el estado comercial: ' + err.message);
+    } finally {
+      setVendorModalSaving(false);
+    }
+  }
+
   async function handleBlockToggle(userId: string, isBlocked: boolean, email: string) {
     const action = isBlocked ? 'unblock' : 'block';
     const message = isBlocked 
@@ -790,13 +820,24 @@ export default function AdminUsers() {
                 />
               </div>
 
-              <div className="flex justify-between items-center text-xs">
-                <span className="font-bold text-gray-700">Estado</span>
-                <span className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider ${
-                  selectedVendorUser.vendor_status === 'active' ? 'bg-green-100 text-green-700' : 'bg-yellow-100 text-yellow-700'
-                }`}>
-                  ● {selectedVendorUser.vendor_status || 'Activo'}
-                </span>
+              <div className="space-y-2">
+                <div className="flex justify-between items-center gap-2 text-xs">
+                  <span className="font-bold text-gray-700">Estado</span>
+                  <div className="flex items-center gap-2">
+                    <span className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider ${
+                      selectedVendorUser.vendor_status === 'active' ? 'bg-green-100 text-green-700' : 'bg-yellow-100 text-yellow-700'
+                    }`}>
+                      ● {selectedVendorUser.vendor_status === 'active' ? 'Activo' : ['inactive', 'suspended'].includes(selectedVendorUser.vendor_status) ? 'Pausado' : selectedVendorUser.vendor_status || 'Sin estado'}
+                    </span>
+                    {selectedVendorUser.vendor_info && ['active', 'suspended', 'inactive'].includes(selectedVendorUser.vendor_status) && selectedVendorUser.vendor_info.slug !== 'collectibles' && (
+                      <button type="button" disabled={vendorModalSaving} onClick={handleCommercialStatusToggle}
+                        className={`shrink-0 px-3 py-1.5 rounded-lg text-xs font-bold disabled:opacity-50 ${selectedVendorUser.vendor_status === 'active' ? 'bg-amber-100 text-amber-900 hover:bg-amber-200' : 'bg-emerald-600 text-white hover:bg-emerald-700'}`}>
+                        {vendorModalSaving ? 'Procesando...' : selectedVendorUser.vendor_status === 'active' ? 'Pausar' : 'Activar'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <p className="text-[11px] text-gray-500">Pausar oculta sus tiendas e impide nuevas compras sin eliminar productos ni pedidos.</p>
               </div>
 
               {/* TIPO DE TIENDA */}
