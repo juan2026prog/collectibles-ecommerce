@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import './AdminLogistics.css';
 import {
   Truck, MapPin, Save, QrCode, FileText, CheckCircle2, ChevronRight, X, Edit2, Check,
   ToggleLeft, ToggleRight, Settings, Info, AlertCircle, RefreshCw, Calculator, Plus, Trash2,
@@ -1088,7 +1089,7 @@ Intentos Cola: ${qItem?.attempts || 0}
   }, [adminShipments, adminQueue, selectedCardFilter, filterSearch, filterCourier, filterVendor, filterStatus, filterSla, filterDateRange]);
 
   return (
-    <div className="max-w-5xl space-y-4 pb-12 min-w-0">
+    <div className="w-full min-w-0 space-y-4 pb-12">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-xl sm:text-2xl font-black text-gray-900 dark:text-white">Logística y Envíos</h2>
@@ -1100,7 +1101,7 @@ Intentos Cola: ${qItem?.attempts || 0}
 
       {/* Tabs Switcher */}
       <div className="border-b border-gray-200 dark:border-slate-800 pb-1">
-        <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none no-scrollbar py-1 text-xs">
+        <div className="flex flex-wrap items-center gap-1.5 py-1 text-xs">
           <button
             onClick={() => setActiveTab('dashboard')}
             className={`whitespace-nowrap flex items-center px-3 py-2 rounded-xl font-bold text-xs transition-all min-h-[44px] shrink-0 ${
@@ -1179,7 +1180,7 @@ Intentos Cola: ${qItem?.attempts || 0}
           )}
 
           {/* Torre de Control - 10 Tarjetas Operativas */}
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3 lg:gap-4">
             
             <button 
               onClick={() => setSelectedCardFilter('queued')} 
@@ -1278,8 +1279,8 @@ Intentos Cola: ${qItem?.attempts || 0}
           </div>
 
           {/* Secondary Filters Toolbar */}
-          <div className="bg-white p-4 border border-gray-200 rounded-xl shadow-sm grid grid-cols-1 md:grid-cols-6 gap-4">
-            <div className="col-span-2">
+          <div className="bg-white p-4 border border-gray-200 rounded-xl shadow-sm grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-6 gap-4 [&>*]:min-w-0">
+            <div className="sm:col-span-2">
               <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">Buscar</label>
               <input
                 type="text"
@@ -1351,27 +1352,30 @@ Intentos Cola: ${qItem?.attempts || 0}
           )}
 
           {/* Table Operativa */}
-          <div className="bg-white border border-gray-200 rounded-xl shadow-sm overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-sm">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-gray-150 text-[10px] font-black uppercase text-slate-500 tracking-wider">
-                    <th className="py-4 px-5">Pedido</th>
-                    <th className="py-4 px-5">Suborden</th>
-                    <th className="py-4 px-5">Vendedor</th>
-                    <th className="py-4 px-5">Courier</th>
-                    <th className="py-4 px-5">Bulto</th>
-                    <th className="py-4 px-5">Estado</th>
-                    <th className="py-4 px-5">Tracking</th>
-                    <th className="py-4 px-5">SLA</th>
-                    <th className="py-4 px-5">Intentos / Error</th>
-                    <th className="py-4 px-5 text-right">Acciones</th>
+          <div className="logistics-shipments bg-white border border-gray-200 rounded-xl shadow-sm min-w-0">
+            <div className="min-w-0">
+              <table role="table" aria-label="Despachos y seguimiento" className="logistics-shipments-table w-full border-collapse text-left text-sm">
+                <colgroup>
+                  {[8, 17, 9, 9, 5, 10, 12, 6, 12, 12].map((width, i) => <col key={i} style={{ width: `${width}%` }} />)}
+                </colgroup>
+                <thead role="rowgroup">
+                  <tr role="row" className="bg-slate-50 border-b border-gray-150 text-[10px] font-black uppercase text-slate-500 tracking-wider">
+                    <th role="columnheader" scope="col" className="py-3 px-2">Pedido</th>
+                    <th role="columnheader" scope="col" className="py-3 px-2">Suborden</th>
+                    <th role="columnheader" scope="col" className="py-3 px-2">Vendedor</th>
+                    <th role="columnheader" scope="col" className="py-3 px-2">Courier</th>
+                    <th role="columnheader" scope="col" className="py-3 px-2">Bulto</th>
+                    <th role="columnheader" scope="col" className="py-3 px-2">Estado</th>
+                    <th role="columnheader" scope="col" className="py-3 px-2">Tracking</th>
+                    <th role="columnheader" scope="col" className="py-3 px-2">SLA</th>
+                    <th role="columnheader" scope="col" className="py-3 px-2">Intentos / Error</th>
+                    <th role="columnheader" scope="col" className="py-3 px-2 text-right">Acciones</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-gray-100">
+                <tbody role="rowgroup" className="divide-y divide-gray-100">
                   {filteredShipments.length === 0 ? (
-                    <tr>
-                      <td colSpan={10} className="py-10 text-center text-gray-400 font-medium">
+                    <tr role="row" className="logistics-shipments-empty">
+                      <td role="cell" colSpan={10} className="py-10 text-center text-gray-400 font-medium">
                         No hay despachos registrados o que coincidan con los filtros.
                       </td>
                     </tr>
@@ -1381,36 +1385,38 @@ Intentos Cola: ${qItem?.attempts || 0}
                       const sla = getSlaStatus(s);
 
                       return (
-                        <tr key={s.id} className="hover:bg-slate-50/50 transition-colors">
-                          <td className="py-4 px-5">
+                        <tr role="row" key={s.id} className="hover:bg-slate-50/50 transition-colors">
+                          <td role="cell" className="py-3 px-2">
+                            <span className="logistics-cell-label" aria-hidden="true">Pedido</span>
                             <div className="font-bold text-gray-900">#{s.order_id.slice(0, 8)}</div>
                             <div className="text-[10px] text-gray-400 font-bold">{new Date(s.created_at).toLocaleDateString()}</div>
                           </td>
-                          <td className="py-4 px-5">
+                          <td role="cell" className="py-3 px-2">
+                            <span className="logistics-cell-label" aria-hidden="true">Suborden</span>
                             <div className="font-black text-gray-900">
                               {s.suborder?.suborder_number?.startsWith('COL-') ? s.suborder.suborder_number : `COL-${s.suborder?.suborder_number}`}
                             </div>
                             <div className="text-[10px] text-slate-400 font-mono">Ref: {s.internal_reference}</div>
                             {s.shipping_charged_to_customer !== undefined && s.shipping_charged_to_customer !== null && (
-                              <div className="text-[9px] font-bold text-slate-500 mt-1 flex gap-1 items-center bg-slate-100/50 px-1.5 py-0.5 rounded w-fit border border-gray-150">
+                              <div className="text-[10px] font-bold text-slate-500 mt-1 flex flex-wrap gap-x-2 gap-y-0.5 items-center bg-slate-100/50 px-1.5 py-0.5 rounded w-fit max-w-full border border-gray-150">
                                 <span>Costo: ${s.shipping_provider_cost}</span>
-                                <span className="text-gray-300">|</span>
                                 <span>Cobrado: ${s.shipping_charged_to_customer}</span>
-                                <span className="text-gray-300">|</span>
                                 <span className={Number(s.shipping_margin) >= 0 ? 'text-emerald-600 font-black' : 'text-rose-600 font-black'}>
                                   Margen: ${s.shipping_margin}
                                 </span>
                               </div>
                             )}
                           </td>
-                          <td className="py-4 px-5 font-bold text-gray-700">
+                          <td role="cell" className="py-3 px-2 font-bold text-gray-700">
+                            <span className="logistics-cell-label" aria-hidden="true">Vendedor</span>
                             {s.suborder?.vendor_store_name || 'Collectibles'}
                           </td>
-                          <td className="py-4 px-5 uppercase text-xs font-black text-slate-600">
+                          <td role="cell" className="py-3 px-2 uppercase text-xs font-black text-slate-600">
+                            <span className="logistics-cell-label" aria-hidden="true">Courier</span>
                             {s.provider_key}
                             {s.shipping_billing_mode && (
                               <div className="mt-1">
-                                <span className={`text-[8px] font-extrabold px-1.5 py-0.5 rounded uppercase tracking-wider ${
+                                <span className={`inline-block text-[9px] font-extrabold px-1.5 py-0.5 rounded uppercase tracking-wider ${
                                   s.shipping_billing_mode === 'collectibles_envios' 
                                     ? 'bg-blue-50 text-blue-600 border border-blue-150' 
                                     : 'bg-amber-50 text-amber-600 border border-amber-150'
@@ -1420,11 +1426,13 @@ Intentos Cola: ${qItem?.attempts || 0}
                               </div>
                             )}
                           </td>
-                          <td className="py-4 px-5 font-mono text-xs font-bold text-gray-800">
+                          <td role="cell" className="py-3 px-2 font-mono text-xs font-bold text-gray-800">
+                            <span className="logistics-cell-label" aria-hidden="true">Bulto</span>
                             {s.package_number} / {s.total_packages}
                           </td>
-                          <td className="py-4 px-5">
-                            <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded border ${
+                          <td role="cell" className="py-3 px-2">
+                            <span className="logistics-cell-label" aria-hidden="true">Estado</span>
+                            <span className={`inline-block text-[10px] font-black uppercase px-1.5 py-0.5 rounded border ${
                               s.shipping_status === 'delivered' ? 'bg-green-50 border-green-200 text-green-700' :
                               ['in_transit', 'picked_up', 'out_for_delivery'].includes(s.shipping_status) ? 'bg-indigo-50 border-indigo-200 text-indigo-700' :
                               ['queued', 'processing'].includes(s.shipping_status) ? 'bg-blue-50 border-blue-200 text-blue-700' :
@@ -1434,20 +1442,23 @@ Intentos Cola: ${qItem?.attempts || 0}
                               {s.shipping_status.replace('_', ' ')}
                             </span>
                           </td>
-                          <td className="py-4 px-5 font-mono text-xs font-bold text-gray-700">
+                          <td role="cell" className="py-3 px-2 font-mono text-xs font-bold text-gray-700">
+                            <span className="logistics-cell-label" aria-hidden="true">Tracking</span>
                             {s.tracking_code || 'PENDIENTE'}
                           </td>
-                          <td className="py-4 px-5">
-                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${sla.color}`}>
+                          <td role="cell" className="py-3 px-2">
+                            <span className="logistics-cell-label" aria-hidden="true">SLA</span>
+                            <span className={`inline-block text-[10px] font-bold px-1.5 py-0.5 rounded-full ${sla.color}`}>
                               {sla.label}
                             </span>
                           </td>
-                          <td className="py-4 px-5 max-w-[150px]">
+                          <td role="cell" className="py-3 px-2">
+                            <span className="logistics-cell-label" aria-hidden="true">Intentos / Error</span>
                             {qItem ? (
                               <div>
                                 <span className="text-xs font-black text-gray-700">Cola: {qItem.attempts}</span>
                                 {qItem.last_error && (
-                                  <div className="text-[10px] text-red-500 truncate font-semibold mt-0.5" title={qItem.last_error}>
+                                  <div className="text-[10px] text-red-500 font-semibold mt-0.5 break-words" title={qItem.last_error}>
                                     {qItem.last_error}
                                   </div>
                                 )}
@@ -1456,7 +1467,9 @@ Intentos Cola: ${qItem?.attempts || 0}
                               <span className="text-xs text-gray-400">Directo</span>
                             )}
                           </td>
-                          <td className="py-4 px-5 text-right space-x-1.5 flex items-center justify-end">
+                          <td role="cell" className="py-3 px-2 logistics-shipment-actions">
+                            <span className="logistics-cell-label" aria-hidden="true">Acciones</span>
+                            <div className="flex flex-wrap items-center gap-1 logistics-shipment-action-list">
                             <button
                               onClick={() => viewTimeline(s)}
                               className="p-1.5 text-gray-400 hover:text-slate-700 rounded transition-colors inline-flex"
@@ -1512,6 +1525,7 @@ Intentos Cola: ${qItem?.attempts || 0}
                                 <Eye className="w-4 h-4" />
                               </button>
                             )}
+                            </div>
                           </td>
                         </tr>
                       );
