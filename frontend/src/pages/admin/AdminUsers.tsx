@@ -281,7 +281,7 @@ export default function AdminUsers() {
     const current = selectedVendorUser.vendor_status;
     if (!['active', 'inactive', 'suspended'].includes(current)) return;
     const next = current === 'active' ? 'suspended' : 'active';
-    const label = next === 'suspended' ? 'Pausar' : 'Reactivar';
+    const label = next === 'suspended' ? 'Pausar' : 'Activar';
     const explanation = next === 'suspended'
       ? 'Se ocultarán todas sus tiendas y se impedirán nuevas compras. No se modificarán productos, stock ni pedidos.'
       : 'Volverán a estar visibles las tiendas y productos que ya estaban activos. Los borradores y las tiendas suspendidas individualmente seguirán igual.';
@@ -820,27 +820,25 @@ export default function AdminUsers() {
                 />
               </div>
 
-              <div className="flex justify-between items-center text-xs">
-                <span className="font-bold text-gray-700">Estado</span>
-                <span className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider ${
-                  selectedVendorUser.vendor_status === 'active' ? 'bg-green-100 text-green-700' : 'bg-yellow-100 text-yellow-700'
-                }`}>
-                  ● {selectedVendorUser.vendor_status || 'Activo'}
-                </span>
-              </div>
-
-              {selectedVendorUser.vendor_info && ['active', 'suspended', 'inactive'].includes(selectedVendorUser.vendor_status) && selectedVendorUser.vendor_info.slug !== 'collectibles' && (
-                <div className="rounded-xl border border-gray-200 bg-gray-50 p-3 flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-bold text-gray-900">Estado comercial</p>
-                    <p className="text-[11px] text-gray-500">Controla la visibilidad y las ventas de todas las tiendas del vendor. Conserva el catálogo y el historial.</p>
+              <div className="space-y-2">
+                <div className="flex justify-between items-center gap-2 text-xs">
+                  <span className="font-bold text-gray-700">Estado</span>
+                  <div className="flex items-center gap-2">
+                    <span className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider ${
+                      selectedVendorUser.vendor_status === 'active' ? 'bg-green-100 text-green-700' : 'bg-yellow-100 text-yellow-700'
+                    }`}>
+                      ● {selectedVendorUser.vendor_status === 'active' ? 'Activo' : ['inactive', 'suspended'].includes(selectedVendorUser.vendor_status) ? 'Pausado' : selectedVendorUser.vendor_status || 'Sin estado'}
+                    </span>
+                    {selectedVendorUser.vendor_info && ['active', 'suspended', 'inactive'].includes(selectedVendorUser.vendor_status) && selectedVendorUser.vendor_info.slug !== 'collectibles' && (
+                      <button type="button" disabled={vendorModalSaving} onClick={handleCommercialStatusToggle}
+                        className={`shrink-0 px-3 py-1.5 rounded-lg text-xs font-bold disabled:opacity-50 ${selectedVendorUser.vendor_status === 'active' ? 'bg-amber-100 text-amber-900 hover:bg-amber-200' : 'bg-emerald-600 text-white hover:bg-emerald-700'}`}>
+                        {vendorModalSaving ? 'Procesando...' : selectedVendorUser.vendor_status === 'active' ? 'Pausar' : 'Activar'}
+                      </button>
+                    )}
                   </div>
-                  <button type="button" disabled={vendorModalSaving} onClick={handleCommercialStatusToggle}
-                    className={`shrink-0 px-3 py-2 rounded-lg text-xs font-bold disabled:opacity-50 ${selectedVendorUser.vendor_status === 'active' ? 'bg-amber-100 text-amber-900 hover:bg-amber-200' : 'bg-emerald-100 text-emerald-900 hover:bg-emerald-200'}`}>
-                    {selectedVendorUser.vendor_status === 'active' ? 'Pausar vendor' : 'Reactivar vendor'}
-                  </button>
                 </div>
-              )}
+                <p className="text-[11px] text-gray-500">Pausar oculta sus tiendas e impide nuevas compras sin eliminar productos ni pedidos.</p>
+              </div>
 
               {/* TIPO DE TIENDA */}
               <div className="pt-3 border-t border-gray-100 space-y-3">
