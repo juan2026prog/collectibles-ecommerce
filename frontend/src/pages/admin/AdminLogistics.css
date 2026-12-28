@@ -1,0 +1,98 @@
+/* Admin logistics: keep all shipment fields visible, even with the sidebar open. */
+.logistics-shipments {
+  container: logistics-shipments / inline-size;
+}
+
+.logistics-shipments-table {
+  table-layout: fixed;
+  overflow-wrap: anywhere;
+}
+
+.logistics-shipments-table :is(th, td) {
+  vertical-align: middle;
+  min-width: 0;
+  white-space: normal;
+}
+
+.logistics-cell-label {
+  display: none;
+}
+
+.logistics-shipment-action-list {
+  justify-content: flex-end;
+}
+
+@container logistics-shipments (max-width: 999px) {
+  .logistics-shipments-table,
+  .logistics-shipments-table > tbody {
+    display: block;
+    width: 100%;
+  }
+
+  /* Preserve the column headings for assistive technology. */
+  .logistics-shipments-table > thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .logistics-shipments-table > colgroup {
+    display: none;
+  }
+
+  .logistics-shipments-table > tbody > tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 0.75rem;
+    padding: 0.75rem;
+  }
+
+  .logistics-shipments-table > tbody > tr > td {
+    display: block;
+    padding: 0.4rem 0.25rem;
+  }
+
+  .logistics-cell-label {
+    display: block;
+    margin-bottom: 0.25rem;
+    color: #64748b;
+    font-size: 0.625rem;
+    line-height: 1rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  .logistics-shipment-actions,
+  .logistics-shipments-empty > td {
+    grid-column: 1 / -1;
+  }
+
+  .logistics-shipment-action-list {
+    justify-content: flex-start;
+  }
+
+  .logistics-shipment-action-list > button {
+    min-width: 2.5rem;
+    min-height: 2.5rem;
+    align-items: center;
+    justify-content: center;
+  }
+}
+
+@container logistics-shipments (min-width: 680px) and (max-width: 999px) {
+  .logistics-shipments-table > tbody > tr {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container logistics-shipments (max-width: 320px) {
+  .logistics-shipments-table > tbody > tr {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
