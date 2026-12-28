@@ -404,3 +404,40 @@ describe('Flex Multiprovider & Logibot Contractual Suite', () => {
     expect(FLEX_PROVIDER_CAPABILITIES.soydelivery.getLabel).toBe(false);
   });
 });
+
+describe('Vendor LogiBot account routing', () => {
+  const config: FlexGlobalConfig = { ...baseFlexConfig, activeProvider: 'logibot' };
+  it('selects explicit platform LogiBot without silently reusing SoyDelivery', async () => {
+    const result = await resolveFlexProviderForSuborder(null, config, 'vendor-1', { logibot: { active: true, account_mode: 'platform' } });
+    expect(result).toMatchObject({ eligible: true, provider: 'logibot', mode: 'platform' });
+  });
+  it('uses only the owning vendor encrypted credentials and refuses missing or mismatched accounts', async () => {
+    const secret = '12345678901234567890123456789012';
+    const ciphertext = await encryptData(JSON.stringify({ storeId: 'vendor-store', apiKey: 'vendor-key' }), secret);
+    const filters: Record<string, string> = {};
+    const chain: any = { select: () => chain, eq: (k: string, v: string) => { filters[k] = v; return chain; },
+      maybeSingle: async () => ({ data: filters.vendor_id === 'vendor-1' && filters.provider === 'logibot'
+        ? { credentials_encrypted: ciphertext, connection_status: 'connected', enabled: true, account_mode: 'byoc' } : null, error: null }) };
+    const db = { from: () => chain };
+    const settings = { logibot: { active: true, account_mode: 'byoc' } };
+    expect(await resolveFlexProviderForSuborder(db, config, 'vendor-1', settings, secret)).toMatchObject({
+      eligible: true, provider: 'logibot', mode: 'byoc', storeId: 'vendor-store',
+    });
+    expect(await resolveFlexProviderForSuborder(db, config, 'vendor-other', settings, secret)).toMatchObject({ eligible: false, mode: 'byoc' });
+    const { resolveVendorLogibotCredentials } = await import('../../../supabase/functions/_shared/logibot');
+    expect(await resolveVendorLogibotCredentials(db, 'vendor-1', secret, 'different-store', true)).toMatchObject({ ok: false, status: 'invalid' });
+  });
+  it('shows own LogiBot only with verified account availability and covered origin and destination', () => {
+    const params = {
+      storeKey: 'v1', vendorData: { shipping_settings: { logibot: { active: true, account_mode: 'byoc' } },
+        logibot_availability: { own_connected: true, has_origin: true, origin_department: 'Montevideo', origin_city: 'Pocitos' } },
+      department: 'Montevideo', cityOrBarrio: 'Pocitos', subtotal: 1000, freeShippingThreshold: 0,
+      settings: { flex_enabled: 'true', flex_active_provider: 'logibot', shipping_logibot_enabled: 'true' },
+      globalProviders: { logibot: true, soydelivery: false },
+      logibotBarrios: [{ barrio_name: 'Pocitos', normalized_name: 'pocitos', mapped_department: 'Montevideo', is_active: true, is_ambiguous: false }],
+    };
+    expect(evaluateFlexAvailabilityForPackage(params)).toMatchObject({ available: true, provider: 'logibot', mode: 'byoc' });
+    expect(evaluateFlexAvailabilityForPackage({ ...params, vendorData: { ...params.vendorData, logibot_availability: null } })).toMatchObject({ available: false });
+    expect(evaluateFlexAvailabilityForPackage({ ...params, cityOrBarrio: 'Sin cobertura' })).toMatchObject({ available: false });
+  });
+});

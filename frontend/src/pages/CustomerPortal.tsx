@@ -2667,7 +2667,7 @@ function CustomerPortalContent() {
                           </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-400 text-[11px]">
-                          <span>Método: <b>{sub.shipping_method === 'soydelivery' || sub.shipping_method === 'delivery' ? 'Envío rápido a domicilio — Flex' : (sub.shipping_method || 'Envío estándar')}</b></span>
+                          <span>Método: <b>{['soydelivery', 'flex', 'delivery'].includes(sub.shipping_method) ? 'Envío rápido a domicilio — Flex' : (sub.shipping_method || 'Envío estándar')}</b></span>
                           {sub.shipping_provider && <span>Transportista: <b>{String(sub.shipping_provider).toLowerCase() === 'soydelivery' ? 'Flex' : sub.shipping_provider}</b></span>}
                           {trackingId && (
                             <span>
@@ -2677,6 +2677,9 @@ function CustomerPortalContent() {
                           )}
 
                         </div>
+                        {String(sub.shipping_provider || '').toLowerCase() === 'logibot' && (
+                          <p className="text-[11px] text-slate-400">LogiBot: la guía identifica el envío. El seguimiento automático en tiempo real aún no está disponible.</p>
+                        )}
                         {sub.tracking_url && (
                           <a href={sub.tracking_url} target="_blank" rel="noopener noreferrer" className="text-primary-400 hover:underline block text-[11px] font-bold mt-1">
                             Seguir paquete en tiempo real →

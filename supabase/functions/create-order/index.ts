@@ -1641,6 +1641,11 @@ function sanitizePayloadForLogging(data: any) {
         }
         const activeFlexProv = flexResolution.provider || "soydelivery";
         shippingProvider = activeFlexProv;
+        if (activeFlexProv === "logibot") {
+          vendorPolicySnapshot = { ...vendorPolicySnapshot, logibot_account: {
+            mode: flexResolution.mode, storeId: flexResolution.storeId || null,
+          } };
+        }
         const flexRate = calculateFlexRate(
           activeFlexProv,
           flexGlobalConfig,

@@ -16,7 +16,7 @@ import {
   type SoyDeliveryScheduleResult,
   type SoyDeliveryZoneId,
 } from "./soydelivery.ts";
-import { matchBarrioFromCache } from "./logibot.ts";
+import { matchBarrioFromCache, resolveVendorLogibotCredentials } from "./logibot.ts";
 
 export type FlexProviderCode = "soydelivery" | "logibot";
 export type ActiveFlexProviderSetting = FlexProviderCode | "none";
@@ -166,6 +166,7 @@ export interface SuborderFlexResolution {
   provider: FlexProviderCode | null;
   mode: "platform" | "byoc";
   reason?: string;
+  storeId?: string;
 }
 
 /**
@@ -186,6 +187,18 @@ export async function resolveFlexProviderForSuborder(
 
   // 1. Check vendor BYOC SoyDelivery first (Section 15: never auto-migrate BYOC to Logibot)
   if (vendorId) {
+    // Explicit LogiBot opt-in takes precedence over legacy SoyDelivery settings.
+    if (globalConfig.activeProvider === "logibot" && vendorShippingSettings?.logibot?.active === true) {
+      if (!globalConfig.providers.logibot.enabled || !globalConfig.providers.logibot.providerActive) {
+        return { eligible: false, provider: null, mode: "platform", reason: "LogiBot no está activo." };
+      }
+      if (vendorShippingSettings.logibot.account_mode === "byoc") {
+        const own = await resolveVendorLogibotCredentials(supabaseClient, vendorId, serviceKeyFallback);
+        if (!own.ok || !own.credentials) return { eligible: false, provider: null, mode: "byoc", reason: own.error };
+        return { eligible: true, provider: "logibot", mode: "byoc", storeId: own.credentials.storeId };
+      }
+      return { eligible: true, provider: "logibot", mode: "platform" };
+    }
     const byocCheck = await resolveSoyDeliveryCredentials(supabaseClient, vendorId, serviceKeyFallback, {
       allowCollectiblesManaged: false,
     });
@@ -197,7 +210,7 @@ export async function resolveFlexProviderForSuborder(
     }
 
     // Vendor without BYOC: must opt into Flex (`soydelivery.active === true`)
-    if (vendorShippingSettings?.soydelivery?.active !== true) {
+    if (vendorShippingSettings?.soydelivery?.active !== true || (globalConfig.activeProvider === "logibot" && vendorShippingSettings?.logibot?.active === false)) {
       return { eligible: false, provider: null, mode: "platform", reason: "El vendedor no tiene Flex habilitado." };
     }
   }

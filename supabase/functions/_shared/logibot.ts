@@ -246,6 +246,33 @@ export async function resolveLogibotCredentials(
   }
 }
 
+export async function resolveVendorLogibotCredentials(
+  supabaseClient: any, vendorId: string, serviceKeyFallback?: string,
+  expectedStoreId?: string, allowDisabled = false
+): Promise<LogibotCredentialResolution> {
+  const { data, error } = await supabaseClient.from("vendor_shipping_connections")
+    .select("credentials_encrypted,connection_status,enabled,account_mode")
+    .eq("vendor_id", vendorId).eq("provider", "logibot").maybeSingle();
+  if (error || !data?.credentials_encrypted || data.account_mode !== "byoc" ||
+      (!allowDisabled && (!data.enabled || data.connection_status !== "connected"))) {
+    return { ok: false, status: "missing", error: "Cuenta propia de LogiBot no disponible." };
+  }
+  const secret = (typeof Deno !== "undefined" ? Deno.env.get("SHIPPING_ENCRYPTION_KEY") : "") ||
+    (serviceKeyFallback ? serviceKeyFallback.substring(0, 32) : "");
+  try {
+    const parsed = JSON.parse(await decryptData(data.credentials_encrypted, secret));
+    const storeId = String(parsed.storeId || "").trim();
+    const apiKey = String(parsed.apiKey || "").trim();
+    if (!storeId || !apiKey || (expectedStoreId && expectedStoreId !== storeId)) {
+      return { ok: false, status: "invalid", error: "La cuenta LogiBot no coincide con la cuenta asignada al envío." };
+    }
+    return { ok: true, status: "active", credentials: { storeId, apiKey,
+      logisticsId: parsed.logisticsId ? String(parsed.logisticsId).trim() : undefined } };
+  } catch {
+    return { ok: false, status: "invalid", error: "No se pudo descifrar la cuenta propia de LogiBot." };
+  }
+}
+
 export async function consumeLogibotRateLimit(
   supabaseClient: any
 ): Promise<{ allowed: boolean; reason?: string; retryAfterSeconds: number; minuteCount?: number; dayCount?: number }> {

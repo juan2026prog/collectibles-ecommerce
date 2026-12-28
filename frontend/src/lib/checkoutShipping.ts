@@ -235,6 +235,7 @@ export function buildShippingQuoteSignature(params: {
       ss: v?.shipping_settings || null,
       da: v?.default_address || null,
       byoc: !!v?.has_soydelivery_byoc,
+      logibot: v?.logibot_availability || null,
     };
   });
 
@@ -359,10 +360,12 @@ export function evaluateFlexAvailabilityForPackage(params: {
   // Pass 0 when not free (e.g., method excluded or below threshold) so calculateShipping never uses global threshold for vendors
   const thresholdForCalc = effectiveFlexFreeEval.isFreeShipping ? effectiveFlexThreshold : 0;
 
-  const hasByoc = !isPlatform && Boolean(vendorData?.has_soydelivery_byoc);
+  const flexGlobal = resolveFlexGlobalStatusFromSettings(settings, globalProviders);
+  const explicitLogibot = !isPlatform && flexGlobal.activeProvider === 'logibot' && vendorData?.shipping_settings?.logibot?.active === true;
+  const hasByoc = !isPlatform && !explicitLogibot && Boolean(vendorData?.has_soydelivery_byoc) && vendorData?.shipping_settings?.soydelivery?.active !== false;
   const vendorFlexEnabled = isPlatform
     ? true
-    : Boolean(vendorData?.shipping_settings?.soydelivery?.active || hasByoc);
+    : Boolean(explicitLogibot || hasByoc || (vendorData?.shipping_settings?.soydelivery?.active && !(flexGlobal.activeProvider === 'logibot' && vendorData?.shipping_settings?.logibot?.active === false)));
 
   if (!vendorFlexEnabled) {
     return { available: false, provider: null, mode: hasByoc ? 'byoc' : 'platform', cost: 0, reason: 'No habilitado por el vendedor.' };
@@ -387,7 +390,6 @@ export function evaluateFlexAvailabilityForPackage(params: {
     return { available: cov.available, provider: cov.available ? 'soydelivery' : null, mode: 'byoc', cost, reason: cov.reason };
   }
 
-  const flexGlobal = resolveFlexGlobalStatusFromSettings(settings, globalProviders);
   if (!flexGlobal.flexEnabled || flexGlobal.activeProvider === 'none') {
     return { available: false, provider: null, mode: 'platform', cost: 0, reason: 'Flex desactivado.' };
   }
@@ -408,6 +410,17 @@ export function evaluateFlexAvailabilityForPackage(params: {
           : 'Fuera de la zona de cobertura Flex.',
       };
     }
+    if (explicitLogibot) {
+      const availability = vendorData?.logibot_availability;
+      if (vendorData?.shipping_settings?.logibot?.account_mode === 'byoc' && availability?.own_connected !== true) {
+        return { available: false, provider: 'logibot', mode: 'byoc', cost: 0, reason: 'Cuenta propia de LogiBot no disponible.' };
+      }
+      const origin = { department: availability?.origin_department, city: availability?.origin_city };
+      const validOrigin = availability?.has_origin === true && origin.department && origin.city &&
+        (matchLogibotBarrioFromCache(origin.department, origin.city, logibotBarrios).matched ||
+          isLocationInSoyDeliveryZone(origin.department, origin.city, parseEnabledSoyDeliveryZones(settings['shipping_soydelivery_zones'])));
+      if (!validOrigin) return { available: false, provider: 'logibot', mode: 'platform', cost: 0, reason: 'Origen del vendedor fuera de cobertura.' };
+    }
     const prices = {
       near: settings['shipping_logibot_price_near'] ? Number(settings['shipping_logibot_price_near']) : 169,
       medium: settings['shipping_logibot_price_medium'] ? Number(settings['shipping_logibot_price_medium']) : 200,
@@ -420,7 +433,7 @@ export function evaluateFlexAvailabilityForPackage(params: {
       : zone
       ? calculateShipping(cityOrBarrio, department, subtotal, 0, prices)
       : prices.near;
-    return { available: true, provider: 'logibot', mode: 'platform', cost };
+    return { available: true, provider: 'logibot', mode: explicitLogibot && vendorData?.shipping_settings?.logibot?.account_mode === 'byoc' ? 'byoc' : 'platform', cost };
   }
 
   // Default: SoyDelivery platform

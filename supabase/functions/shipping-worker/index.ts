@@ -11,7 +11,7 @@ import { validateShipmentBeforeDispatch } from "../_shared/logistics-rules.ts";
 import { verifyAdmin } from "../_shared/auth.ts";
 import { decryptData } from "../_shared/crypto.ts";
 import { resolveSoyDeliveryCredentials } from "../_shared/soydelivery.ts";
-import { resolveLogibotCredentials } from "../_shared/logibot.ts";
+import { resolveLogibotCredentials, resolveVendorLogibotCredentials } from "../_shared/logibot.ts";
 import { loadFlexGlobalConfig } from "../_shared/flex-core.ts";
 
 const PAID_ORDER_STATUSES = new Set(["confirmed", "paid", "processing", "ready_to_ship", "in_transit", "delivered"]);
@@ -261,8 +261,11 @@ serve(async (req) => {
           };
         }
         else if (providerCode === "logibot") {
+          const account = suborder.vendor_policy_snapshot?.logibot_account;
+          const own = account?.mode === "byoc";
+          if (own && (!suborder.vendor_id || !account.storeId)) throw new Error("[NON_RETRYABLE] Cuenta LogiBot propia no asignada.");
           const [lbRes, flexCfg] = await Promise.all([
-            resolveLogibotCredentials(supabase, supabaseKey),
+            own ? resolveVendorLogibotCredentials(supabase, suborder.vendor_id, supabaseKey, account.storeId, true) : resolveLogibotCredentials(supabase, supabaseKey),
             loadFlexGlobalConfig(supabase),
           ]);
           if (!lbRes.ok || !lbRes.credentials) {
@@ -286,6 +289,7 @@ serve(async (req) => {
             serviceType: flexCfg.providers.logibot.serviceType,
             packageSize: flexCfg.providers.logibot.packageSize,
             externalId: stableExternalId,
+            ownLogibotAccount: own,
           };
         }
         else if (providerCode === "skypostal") {
@@ -512,6 +516,8 @@ serve(async (req) => {
             ? (suborder.shipping_paid_by || 'vendor')
             : (isCollectiblesEnvios || isSkyPostal ? 'collectibles' : 'vendor');
 
+          const logibotCostUnknown = providerCode === 'logibot';
+          if (logibotCostUnknown) margin = 0;
           const sanitizedRawResponse = sanitizeProviderPayload(result.rawResponse || null);
 
           // A. Update shipments table
@@ -534,15 +540,15 @@ serve(async (req) => {
               provider_response: sanitizedRawResponse,
               shipping_quote_to_customer: chargedToCustomer,
               shipping_charged_to_customer: chargedToCustomer,
-              shipping_provider_cost_estimated: providerCost,
-              shipping_provider_cost_real: providerCost,
-              shipping_provider_cost: providerCost,
+              shipping_provider_cost_estimated: logibotCostUnknown ? (creds.ownLogibotAccount ? null : suborder.shipping_provider_cost_estimated) : providerCost,
+              shipping_provider_cost_real: logibotCostUnknown ? null : providerCost,
+              shipping_provider_cost: logibotCostUnknown ? 0 : providerCost,
               shipping_margin_estimated: margin,
-              shipping_margin_real: margin,
+              shipping_margin_real: logibotCostUnknown ? null : margin,
               shipping_margin: margin,
               shipping_paid_by: paidBy,
               shipping_billing_mode: billingMode,
-              shipping_invoice_status: 'pending',
+              shipping_invoice_status: creds.ownLogibotAccount ? 'not_informed_byoc' : 'pending',
               updated_at: new Date().toISOString()
             })
             .eq("id", shipment.id);
@@ -561,16 +567,16 @@ serve(async (req) => {
               } : {}),
               shipping_quote_to_customer: chargedToCustomer,
               shipping_charged_to_customer: chargedToCustomer,
-              shipping_provider_cost_estimated: providerCost,
-              shipping_provider_cost_real: providerCost,
-              shipping_provider_cost: providerCost,
+              shipping_provider_cost_estimated: logibotCostUnknown ? (creds.ownLogibotAccount ? null : suborder.shipping_provider_cost_estimated) : providerCost,
+              shipping_provider_cost_real: logibotCostUnknown ? null : providerCost,
+              shipping_provider_cost: logibotCostUnknown ? 0 : providerCost,
               shipping_margin_estimated: margin,
-              shipping_margin_real: margin,
+              shipping_margin_real: logibotCostUnknown ? null : margin,
               shipping_margin: margin,
               shipping_paid_by: paidBy,
               shipping_billing_mode: billingMode,
-              shipping_invoice_status: 'pending',
-              shipping_provider_invoice_status: 'pending',
+              shipping_invoice_status: creds.ownLogibotAccount ? 'not_informed_byoc' : 'pending',
+              shipping_provider_invoice_status: creds.ownLogibotAccount ? 'not_informed_byoc' : 'pending',
               updated_at: new Date().toISOString()
             })
             .eq("id", suborder.id);
