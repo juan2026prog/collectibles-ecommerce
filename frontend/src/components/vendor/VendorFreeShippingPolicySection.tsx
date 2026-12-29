@@ -235,6 +235,15 @@ export default function VendorFreeShippingPolicySection({
     });
   }, [simSubtotal, simMethod, simDepartment, selectedScopeId, storePolicyDraft, vendorShippingSettings, vendorPolicy]);
 
+  if (vendorShippingSettings?.allow_shipping_promotions !== true) {
+    return (
+      <section className="border border-gray-200 rounded-xl p-5 bg-gray-50 space-y-2">
+        <h3 className="text-base font-bold text-gray-900">Política de costos de envío</h3>
+        <p className="text-sm text-gray-700">Cliente paga el envío. Las promociones de envío requieren autorización de Collectibles.</p>
+      </section>
+    );
+  }
+
   const isStoreScope = selectedScopeId !== 'vendor';
   const controlsDisabled = isStoreScope && !activePolicy.use_store_override;
 

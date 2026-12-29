@@ -1502,7 +1502,7 @@ export default function VShipping() {
       {user?.id && (
         <VendorFreeShippingPolicySection
           vendorId={user.id}
-          vendorShippingSettings={shippingData}
+          vendorShippingSettings={{ ...shippingData, allow_shipping_promotions: vendorObj?.shipping_settings?.allow_shipping_promotions === true }}
           onChangeVendorPolicy={(nextPolicy) =>
             setShippingData((prev) => ({ ...prev, free_shipping: nextPolicy }))
           }

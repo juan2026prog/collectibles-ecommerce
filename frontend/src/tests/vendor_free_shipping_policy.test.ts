@@ -35,7 +35,7 @@ describe('Vendor Free Shipping Policy — Canonical Engine & Independence', () =
     const res = evaluateFreeShippingPolicy({
       isPlatformOrder: false,
       platformConfig: PLATFORM_CFG,
-      vendorShippingSettings: { free_shipping: { active: false, min_amount: 0 } },
+      vendorShippingSettings: { allow_shipping_promotions: true, free_shipping: { active: false, min_amount: 0 } },
       eligibleSubtotal: 5000,
       shippingMethod: 'dac_home',
     });
@@ -45,7 +45,7 @@ describe('Vendor Free Shipping Policy — Canonical Engine & Independence', () =
   });
 
   it('3-6. Vendor with free shipping from $2,500 evaluates below, exact, and above accurately', () => {
-    const vendorSettings = { free_shipping: { active: true, min_amount: 2500 } };
+    const vendorSettings = { allow_shipping_promotions: true, free_shipping: { active: true, min_amount: 2500 } };
 
     const below = evaluateFreeShippingPolicy({
       isPlatformOrder: false,
@@ -93,7 +93,7 @@ describe('Vendor Free Shipping Policy — Canonical Engine & Independence', () =
     const confirmed = evaluateFreeShippingPolicy({
       isPlatformOrder: false,
       platformConfig: PLATFORM_CFG,
-      vendorShippingSettings: {
+      vendorShippingSettings: { allow_shipping_promotions: true,
         free_shipping: { mode: 'all_orders', active: true, all_orders_confirmed: true },
       },
       eligibleSubtotal: 100,
@@ -108,7 +108,7 @@ describe('Vendor Free Shipping Policy — Canonical Engine & Independence', () =
     const highVendor = evaluateFreeShippingPolicy({
       isPlatformOrder: false,
       platformConfig: PLATFORM_CFG,
-      vendorShippingSettings: { free_shipping: { active: true, min_amount: 3000 } },
+      vendorShippingSettings: { allow_shipping_promotions: true, free_shipping: { active: true, min_amount: 3000 } },
       eligibleSubtotal: 2000,
       shippingMethod: 'dac_home',
     });
@@ -117,7 +117,7 @@ describe('Vendor Free Shipping Policy — Canonical Engine & Independence', () =
     const lowVendor = evaluateFreeShippingPolicy({
       isPlatformOrder: false,
       platformConfig: PLATFORM_CFG,
-      vendorShippingSettings: { free_shipping: { active: true, min_amount: 1000 } },
+      vendorShippingSettings: { allow_shipping_promotions: true, free_shipping: { active: true, min_amount: 1000 } },
       eligibleSubtotal: 1200,
       shippingMethod: 'dac_home',
     });
@@ -128,14 +128,14 @@ describe('Vendor Free Shipping Policy — Canonical Engine & Independence', () =
     const vendorA = evaluateFreeShippingPolicy({
       isPlatformOrder: false,
       platformConfig: PLATFORM_CFG,
-      vendorShippingSettings: { free_shipping: { active: true, min_amount: 2500 } },
+      vendorShippingSettings: { allow_shipping_promotions: true, free_shipping: { active: true, min_amount: 2500 } },
       eligibleSubtotal: 3000,
       shippingMethod: 'dac_home',
     });
     const vendorB = evaluateFreeShippingPolicy({
       isPlatformOrder: false,
       platformConfig: PLATFORM_CFG,
-      vendorShippingSettings: { free_shipping: { active: false, min_amount: 0 } },
+      vendorShippingSettings: { allow_shipping_promotions: true, free_shipping: { active: false, min_amount: 0 } },
       eligibleSubtotal: 1800,
       shippingMethod: 'dac_home',
     });
@@ -152,7 +152,7 @@ describe('Vendor Free Shipping Policy — Canonical Engine & Independence', () =
   });
 
   it('12. Multiple stores of same vendor support store-level override without leaking', () => {
-    const vendorSettings = { free_shipping: { mode: 'buyer_pays', active: false, min_amount: 0 } };
+    const vendorSettings = { allow_shipping_promotions: true, free_shipping: { mode: 'buyer_pays', active: false, min_amount: 0 } };
     const store1Settings = {
       free_shipping: { mode: 'min_amount', active: true, min_amount: 2000, use_store_override: true },
     };
@@ -169,6 +169,7 @@ describe('Vendor Free Shipping Policy — Canonical Engine & Independence', () =
 
   it('13-17. Method-specific rules: pickup, dac_agency free vs dac_home paid, flex, manual, collectibles_pickup', () => {
     const policy = {
+      allow_shipping_promotions: true,
       free_shipping: {
         mode: 'min_amount',
         active: true,
@@ -240,6 +241,7 @@ describe('Vendor Free Shipping Policy — Canonical Engine & Independence', () =
 
   it('Geographic scope filters Montevideo vs Interior correctly', () => {
     const mvdOnly = {
+      allow_shipping_promotions: true,
       free_shipping: {
         mode: 'min_amount',
         active: true,
@@ -298,7 +300,7 @@ describe('Vendor Free Shipping Policy — Canonical Engine & Independence', () =
     const optedIn = evaluateFreeShippingPolicy({
       isPlatformOrder: false,
       platformConfig: PLATFORM_CFG,
-      vendorShippingSettings: { free_shipping: { active: false } },
+      vendorShippingSettings: { allow_shipping_promotions: true, free_shipping: { active: false } },
       eligibleSubtotal: 2200,
       shippingMethod: 'flex',
       activeCampaign: campaign,
@@ -311,13 +313,27 @@ describe('Vendor Free Shipping Policy — Canonical Engine & Independence', () =
     const notOptedIn = evaluateFreeShippingPolicy({
       isPlatformOrder: false,
       platformConfig: PLATFORM_CFG,
-      vendorShippingSettings: { free_shipping: { active: false } },
+      vendorShippingSettings: { allow_shipping_promotions: true, free_shipping: { active: false } },
       eligibleSubtotal: 2200,
       shippingMethod: 'flex',
       activeCampaign: campaign,
       storeId: 'store-B',
     });
     expect(notOptedIn.isFreeShipping).toBe(false);
+  });
+
+  it('Administrative opt-out dominates store overrides, vendor discounts and Marketplace campaigns', () => {
+    const input = {
+      isPlatformOrder: false, platformConfig: PLATFORM_CFG,
+      vendorShippingSettings: { allow_shipping_promotions: false, free_shipping: { mode:'all_orders', all_orders_confirmed:true } },
+      storeShippingSettings: { free_shipping: { mode:'all_orders', all_orders_confirmed:true, use_store_override:true } },
+      eligibleSubtotal: 99999, shippingMethod:'flex', storeId:'S',
+      activeCampaign: { id:'C', name:'Campaign', organizer:'collectibles', participating_store_ids:['S'], included_methods:'all' as const, min_amount:0, cost_responsible:'collectibles' as const, is_active:true },
+    };
+    expect(evaluateFreeShippingPolicy(input).costResponsible).toBe('customer');
+    expect(evaluateFreeShippingPolicy({ ...input, vendorShippingSettings: {} }).isFreeShipping).toBe(false);
+    expect(evaluateFreeShippingPolicy({ ...input, vendorShippingSettings: { ...input.vendorShippingSettings, allow_shipping_promotions: true } }).isFreeShipping).toBe(true);
+    expect(evaluateFreeShippingPolicy({ ...input, shippingMethod:'pickup' }).reason).toBe('local_pickup');
   });
 
   it('21-24. Codebase invariants: no global-to-vendor OR leak in create-order, Checkout, or ProductShippingBlock', () => {
@@ -340,6 +356,6 @@ describe('Vendor Free Shipping Policy — Canonical Engine & Independence', () =
       path.resolve(process.cwd(), 'src/components/ProductShippingBlock.tsx'),
       'utf8'
     );
-    expect(productBlockSrc).toContain('normalizeFreeShippingPolicy');
+    expect(productBlockSrc).toContain('resolveEffectiveVendorPolicy');
   });
 });

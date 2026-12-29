@@ -4,6 +4,7 @@ import { Shield, ShieldCheck, Store, Star, Share2, Search, RefreshCw, UserCog, C
 import { useToast } from '../../components/admin/Toast';
 import { useConfirmModal } from '../../components/admin/ConfirmModal';
 import CustomerFileModal from '../../components/admin/crm/CustomerFileModal';
+import AdminVendorShippingPolicyPanel from '../../components/admin/AdminVendorShippingPolicyPanel';
 import { STORE_TYPE_OPTIONS, type StoreType } from '../../config/conditionConfig';
 import { BackofficePageHeader, BackofficeSearch, BackofficeTabs, BackofficeCompactRow } from '../../components/backoffice';
 
@@ -37,6 +38,28 @@ export default function AdminUsers() {
     canRequestLicenses: false
   });
   const [vendorModalSaving, setVendorModalSaving] = useState(false);
+  const [vendorTab, setVendorTab] = useState<'general' | 'shipping' | 'promotions' | 'activity'>('general');
+  const [vendorDetailsLoading, setVendorDetailsLoading] = useState(false);
+  const [promotionReason, setPromotionReason] = useState('');
+  const [productPromotions, setProductPromotions] = useState(false);
+
+  async function saveProductPromotions() {
+    if (!selectedVendorUser?.vendor_info || !promotionReason.trim() || vendorModalSaving) return;
+    setVendorModalSaving(true);
+    try {
+      const { data, error } = await supabase.rpc('set_vendor_commercial_controls', {
+        p_vendor_id: selectedVendorUser.id, p_shipping_allowed: null,
+        p_free_shipping_policy: null, p_product_promotions: productPromotions, p_reason: promotionReason.trim(),
+      });
+      if (error) throw error;
+      if (data?.promotions_opt_in !== productPromotions) throw new Error('El servidor no confirmó los cambios.');
+      setSelectedVendorUser((prev: any) => prev ? { ...prev, vendor_info: { ...prev.vendor_info, promotions_opt_in: data.promotions_opt_in } } : prev);
+      setPromotionReason('');
+      toast.success('Permiso de promociones actualizado.');
+    } catch (err: any) {
+      toast.error(err.message || 'Error al guardar promociones.');
+    } finally { setVendorModalSaving(false); }
+  }
 
   useEffect(() => { fetchUsers(); fetchAuditLogs(); }, []);
 
@@ -138,6 +161,9 @@ export default function AdminUsers() {
       ? u.canonical_store_name
       : (u.first_name ? `${u.first_name} ${u.last_name || ''}`.trim() : 'Mi Tienda');
 
+    setVendorTab('general');
+    setPromotionReason('');
+    setVendorDetailsLoading(true);
     setSelectedVendorUser(u);
     setVendorModalForm({
       storeName: defaultStoreName,
@@ -149,11 +175,15 @@ export default function AdminUsers() {
 
     // Fetch real-time values from DB to guarantee accurate state
     try {
-      const { data: vRecord } = await supabase
-        .from('vendors')
-        .select('store_name, store_type, can_request_categories, can_request_brands, can_request_licenses')
-        .eq('id', u.id)
-        .maybeSingle();
+      const [vendorResult, storesResult] = await Promise.all([
+        supabase.from('vendors').select('id, slug, status, store_name, store_type, can_request_categories, can_request_brands, can_request_licenses, shipping_settings, promotions_opt_in').eq('id', u.id).maybeSingle(),
+        supabase.from('vendor_stores').select('id, store_name, shipping_settings').eq('vendor_id', u.id),
+      ]);
+      if (vendorResult.error) throw vendorResult.error;
+      if (storesResult.error) throw storesResult.error;
+      const vRecord = vendorResult.data;
+      setSelectedVendorUser((prev: any) => prev?.id === u.id ? { ...prev, vendor_info: vRecord ? { ...vRecord, vendor_stores: storesResult.data || [] } : null, vendor_status: vRecord?.status || prev.vendor_status } : prev);
+      setProductPromotions(vRecord?.promotions_opt_in === true);
 
       if (vRecord) {
         setVendorModalForm({
@@ -165,8 +195,8 @@ export default function AdminUsers() {
         });
       }
     } catch (e) {
-      // Fallback to local state if fetch fails
-    }
+      toast.error('No se pudo cargar la configuración del vendor.');
+    } finally { setVendorDetailsLoading(false); }
   }
 
   async function handleSaveVendorModal() {
@@ -488,7 +518,7 @@ export default function AdminUsers() {
               filtered.map(u => (
                 <div 
                   key={u.id} 
-                  onClick={() => setSelectedCustomer(u.id)}
+                  onClick={() => u.is_vendor ? openVendorModal(u) : setSelectedCustomer(u.id)}
                   className="bg-white rounded-xl border border-gray-200 p-3 space-y-2 shadow-2xs cursor-pointer hover:border-primary-300 transition-colors"
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -560,7 +590,7 @@ export default function AdminUsers() {
                   </thead>
                   <tbody className="divide-y divide-gray-100">
                     {filtered.map(u => (
-                      <tr key={u.id} className="hover:bg-gray-50/50 transition-colors group cursor-pointer" onClick={() => setSelectedCustomer(u.id)}>
+                      <tr key={u.id} className="hover:bg-gray-50/50 transition-colors group cursor-pointer" onClick={() => u.is_vendor ? openVendorModal(u) : setSelectedCustomer(u.id)}>
                         {/* USUARIO */}
                         <td className="px-6 py-4">
                           <div className="flex items-center gap-3">
@@ -788,19 +818,28 @@ export default function AdminUsers() {
       {/* GESTIONAR VENDOR MODAL */}
       {selectedVendorUser && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in" onClick={() => setSelectedVendorUser(null)}>
-          <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl overflow-hidden" onClick={e => e.stopPropagation()}>
-            <div className="px-6 py-4 border-b border-gray-100 flex justify-between items-center bg-purple-50/50">
+          <div className="bg-white rounded-2xl w-full max-w-5xl max-h-[92dvh] shadow-2xl overflow-hidden flex flex-col" onClick={e => e.stopPropagation()}>
+            <div className="px-4 sm:px-6 py-4 border-b border-gray-100 flex justify-between items-center bg-purple-50/50 shrink-0">
               <div>
                 <h3 className="font-bold text-lg text-gray-900 flex items-center gap-2">
                   <Store className="w-5 h-5 text-purple-600" /> 
                   GESTIONAR VENDOR
                 </h3>
-                <p className="text-xs text-gray-500 mt-0.5">Configura tienda y permisos de catálogo</p>
+                <p className="text-xs text-gray-500 mt-0.5">Gestión integral de la tienda, envíos y permisos comerciales</p>
               </div>
               <button onClick={() => setSelectedVendorUser(null)} className="text-gray-400 hover:text-gray-600 transition-colors text-xl font-bold">&times;</button>
             </div>
 
-            <div className="p-6 space-y-5">
+            <div className="flex flex-wrap gap-1 px-3 sm:px-6 py-2 border-b border-gray-200 shrink-0">
+              {([
+                ['general', 'General'], ['shipping', 'Envíos'], ['promotions','Promociones'], ['activity','Actividad']
+              ] as const).map(([key, label]) => (
+                <button type="button" key={key} disabled={key !== 'general' && !selectedVendorUser.is_vendor}
+                  onClick={() => setVendorTab(key)} className={`px-3 py-2 text-xs font-bold rounded-lg disabled:opacity-40 ${vendorTab === key ? 'bg-purple-100 text-purple-800' : 'text-gray-600 hover:bg-gray-100'}`}>{label}</button>
+              ))}
+            </div>
+            <div className="p-4 sm:p-6 space-y-5 overflow-y-auto min-h-0">
+              {vendorTab === 'general' && <>
               <div className="bg-gray-50 rounded-xl p-3 border border-gray-200/80 space-y-1.5">
                 <div className="flex justify-between items-center">
                   <span className="text-[10px] font-black uppercase text-gray-400 tracking-wider">Usuario</span>
@@ -951,6 +990,29 @@ export default function AdminUsers() {
                   {vendorModalSaving ? 'GUARDANDO...' : 'GUARDAR CAMBIOS'}
                 </button>
               </div>
+              </>}
+              {vendorTab === 'shipping' && (vendorDetailsLoading ? <p className="text-gray-500 text-sm">Cargando configuración...</p> : selectedVendorUser.vendor_info?.shipping_settings !== undefined ? (
+                <AdminVendorShippingPolicyPanel key={selectedVendorUser.id} vendor={selectedVendorUser.vendor_info}
+                  onUpdated={(settings) => setSelectedVendorUser((prev: any) => prev ? { ...prev, vendor_info: { ...prev.vendor_info, shipping_settings: settings } } : prev)}
+                  onNotify={(type, msg) => type === 'success' ? toast.success(msg) : toast.error(msg)}/>
+              ) : <p className="text-red-600 text-sm">No se pudo cargar la política del vendor. Cerrá y volvé a abrir la ficha.</p>)}
+              {vendorTab === 'promotions' && (vendorDetailsLoading ? <p className="text-gray-500 text-sm">Cargando permisos...</p> : selectedVendorUser.vendor_info?.promotions_opt_in !== undefined ? (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between gap-3 bg-gray-50 border rounded-xl p-4">
+                    <div>
+                      <h4 className="text-sm font-bold text-gray-900">Participar en promociones comerciales de Collectibles</h4>
+                      <p className="text-xs text-gray-600">Permite campañas y cupones globales sobre productos. No autoriza promociones de envío.</p>
+                    </div>
+                    <input type="checkbox" aria-label="Autorizar promociones comerciales" checked={productPromotions} onChange={e=>setProductPromotions(e.target.checked)} className="h-5 w-5 accent-purple-600 shrink-0"/>
+                  </div>
+                  <div className="flex justify-between gap-2 text-sm"><span>Promociones de envío</span><strong>{selectedVendorUser.vendor_info.shipping_settings?.allow_shipping_promotions === true ? 'Autorizadas' : 'Deshabilitadas'}</strong></div>
+                  <label className="block text-xs font-bold text-gray-600">Motivo del cambio
+                    <input value={promotionReason} onChange={e=>setPromotionReason(e.target.value)} className="block mt-1 w-full px-3 py-2 border rounded-lg" placeholder="Ej.: autorización comercial"/>
+                  </label>
+                  <button type="button" disabled={vendorModalSaving || !promotionReason.trim()} onClick={saveProductPromotions} className="px-4 py-2 text-sm text-white bg-purple-600 rounded-lg font-bold disabled:opacity-50">Guardar permiso</button>
+                </div>
+              ) : <p className="text-red-600 text-sm">No se pudieron cargar los permisos.</p>)}
+              {vendorTab === 'activity' && <CustomerFileModal key={selectedVendorUser.id} userId={selectedVendorUser.id} embedded onClose={() => setVendorTab('general')}/>}
             </div>
           </div>
         </div>

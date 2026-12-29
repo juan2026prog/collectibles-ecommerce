@@ -3,6 +3,7 @@ import { Truck, History, Save, AlertCircle } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import {
   normalizeFreeShippingPolicy,
+  isVendorShippingPromotionAllowed,
   type FreeShippingMode,
   type FreeShippingPolicyConfig,
 } from '../../lib/freeShippingPolicy';
@@ -21,6 +22,7 @@ export default function AdminVendorShippingPolicyPanel({
   const [policy, setPolicy] = useState<FreeShippingPolicyConfig>(() =>
     normalizeFreeShippingPolicy(vendor?.shipping_settings)
   );
+  const [allowed, setAllowed] = useState(() => isVendorShippingPromotionAllowed(vendor?.shipping_settings));
   const [adminReason, setAdminReason] = useState('');
   const [saving, setSaving] = useState(false);
   const [logs, setLogs] = useState<any[]>([]);
@@ -28,6 +30,7 @@ export default function AdminVendorShippingPolicyPanel({
 
   useEffect(() => {
     setPolicy(normalizeFreeShippingPolicy(vendor?.shipping_settings));
+    setAllowed(isVendorShippingPromotionAllowed(vendor?.shipping_settings));
     if (!vendor?.id) return;
     setLoadingLogs(true);
     Promise.resolve(
@@ -50,48 +53,29 @@ export default function AdminVendorShippingPolicyPanel({
       onNotify?.('error', 'Ingresá un motivo para registrar la intervención administrativa.');
       return;
     }
-    if (policy.mode === 'min_amount' && (!Number.isFinite(policy.min_amount) || policy.min_amount <= 0)) {
+    if (allowed && policy.mode === 'min_amount' && (!Number.isFinite(policy.min_amount) || policy.min_amount <= 0)) {
       onNotify?.('error', 'El monto mínimo debe ser mayor a $0 UYU.');
       return;
     }
-    if (policy.mode === 'all_orders' && !policy.all_orders_confirmed) {
+    if (allowed && policy.mode === 'all_orders' && !policy.all_orders_confirmed) {
       onNotify?.('error', 'Confirmá explícitamente la modalidad de envío gratuito en todas las compras.');
       return;
     }
 
     setSaving(true);
     try {
-      const { data: authData } = await supabase.auth.getUser();
-      const adminId = authData?.user?.id || null;
-      const prevSettings = vendor.shipping_settings || {};
-      const nextFs: FreeShippingPolicyConfig = {
-        ...policy,
-        active: policy.mode !== 'buyer_pays',
-        min_amount: policy.mode === 'min_amount' ? Number(policy.min_amount) : 0,
-        all_orders_confirmed: policy.mode === 'all_orders' ? true : false,
-        updated_at: new Date().toISOString(),
-        updated_by: adminId || undefined,
-        updated_by_role: 'admin',
-      };
-      const nextSettings = {
-        ...prevSettings,
-        free_shipping: nextFs,
-      };
-
-      const { error } = await supabase
-        .from('vendors')
-        .update({ shipping_settings: nextSettings })
-        .eq('id', vendor.id);
-      if (error) throw error;
-
-      await supabase.from('shipping_policy_audit_logs').insert({
-        vendor_id: vendor.id,
-        actor_id: adminId,
-        actor_role: 'admin',
-        previous_policy: prevSettings.free_shipping || {},
-        new_policy: nextFs,
-        reason: adminReason.trim(),
+      const { data, error } = await supabase.rpc('set_vendor_commercial_controls', {
+        p_vendor_id: vendor.id,
+        p_shipping_allowed: allowed,
+        p_free_shipping_policy: allowed ? policy : { ...policy, mode: 'buyer_pays', active: false, min_amount: 0, all_orders_confirmed: false },
+        p_product_promotions: null,
+        p_reason: adminReason.trim(),
       });
+      if (error) throw error;
+      if (!data?.shipping_settings) throw new Error('El servidor no confirmó los cambios.');
+      const nextSettings = data.shipping_settings;
+      setPolicy(normalizeFreeShippingPolicy(nextSettings));
+      setAllowed(isVendorShippingPromotionAllowed(nextSettings));
 
       setAdminReason('');
       onUpdated?.(nextSettings);
@@ -112,7 +96,7 @@ export default function AdminVendorShippingPolicyPanel({
   };
 
   const costResponsibility =
-    policy.mode === 'buyer_pays'
+    !allowed || policy.mode === 'buyer_pays'
       ? 'Cliente (acreditado al vendor para transporte)'
       : 'Tienda / Vendor (envío gratis asumido por el vendor)';
 
@@ -126,7 +110,7 @@ export default function AdminVendorShippingPolicyPanel({
           Política de Envío del Vendor (Independiente de Collectibles)
         </h4>
         <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
-          {policy.mode === 'buyer_pays'
+          {!allowed || policy.mode === 'buyer_pays'
             ? 'Cliente paga envío'
             : policy.mode === 'min_amount'
             ? `Gratis desde $${policy.min_amount.toLocaleString('es-UY')}`
@@ -167,7 +151,7 @@ export default function AdminVendorShippingPolicyPanel({
               <div key={st.id} className="flex items-center justify-between py-1 border-b border-slate-200/60 last:border-0">
                 <span className="font-semibold text-slate-800">{st.store_name}</span>
                 <span className="text-[11px] text-slate-600">
-                  {hasOverride
+                  {!allowed ? 'Cliente paga (bloqueo administrativo)' : hasOverride
                     ? norm.mode === 'buyer_pays'
                       ? 'Excepción tienda: Cliente paga'
                       : norm.mode === 'all_orders'
@@ -181,6 +165,16 @@ export default function AdminVendorShippingPolicyPanel({
         </div>
       )}
 
+      <div className="flex items-center justify-between gap-3 rounded-xl bg-slate-50 border border-slate-200 p-4">
+        <div>
+          <p className="text-sm font-bold text-gray-900">Autorizar promociones de envío</p>
+          <p className="text-xs text-gray-600">Desactivado: el cliente paga el envío, incluso si existe una campaña global o excepción de tienda.</p>
+        </div>
+        <input type="checkbox" aria-label="Autorizar promociones de envío" checked={allowed}
+          onChange={(e) => { setAllowed(e.target.checked); if (!e.target.checked) setPolicy(prev => ({...prev, mode:'buyer_pays', active:false, min_amount:0, all_orders_confirmed:false})); }}
+          className="h-5 w-5 accent-indigo-600 shrink-0" />
+      </div>
+
       {/* Admin edit form */}
       <div className="bg-white border border-gray-200 rounded-xl p-4 space-y-3">
         <div className="flex items-center gap-2 text-xs font-bold text-gray-800">
@@ -191,7 +185,8 @@ export default function AdminVendorShippingPolicyPanel({
           <div>
             <label className="block font-semibold text-gray-600 mb-1">Modalidad</label>
             <select
-              value={policy.mode}
+              value={allowed ? policy.mode : 'buyer_pays'}
+              disabled={!allowed}
               onChange={(e) => {
                 const m = e.target.value as FreeShippingMode;
                 setPolicy((prev) => ({
@@ -210,7 +205,7 @@ export default function AdminVendorShippingPolicyPanel({
             </select>
           </div>
 
-          {policy.mode === 'min_amount' && (
+          {allowed && policy.mode === 'min_amount' && (
             <div>
               <label className="block font-semibold text-gray-600 mb-1">Mínimo ($ UYU)</label>
               <input

@@ -6,7 +6,7 @@ import {
   MessageCircle, Send, Clock, Calendar, CheckCircle2
 } from 'lucide-react';
 
-export default function CustomerFileModal({ userId, onClose }: { userId: string, onClose: () => void }) {
+export default function CustomerFileModal({ userId, onClose, embedded = false }: { userId: string, onClose: () => void, embedded?: boolean }) {
   const [loading, setLoading] = useState(true);
   const [profile, setProfile] = useState<any>(null);
   const [orders, setOrders] = useState<any[]>([]);
@@ -117,8 +117,8 @@ export default function CustomerFileModal({ userId, onClose }: { userId: string,
 
   if (loading) {
     return (
-      <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm">
-        <div className="bg-dark-900 rounded-2xl w-full max-w-5xl h-[80vh] flex items-center justify-center border border-white/10">
+      <div className={embedded ? "flex items-center justify-center min-h-[240px]" : "fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm"}>
+        <div className={embedded ? "flex items-center justify-center min-h-[240px] w-full" : "bg-dark-900 rounded-2xl w-full max-w-5xl h-[80vh] flex items-center justify-center border border-white/10"}>
            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-500" />
         </div>
       </div>
@@ -126,10 +126,10 @@ export default function CustomerFileModal({ userId, onClose }: { userId: string,
   }
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in">
-      <div className="bg-dark-900 rounded-2xl w-full max-w-6xl h-[90vh] shadow-2xl flex flex-col border border-white/10 overflow-hidden" onClick={e => e.stopPropagation()}>
+    <div className={embedded ? "w-full min-w-0" : "fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in"}>
+      <div className={embedded ? "bg-slate-950 text-slate-100 rounded-xl w-full min-w-0 overflow-hidden" : "bg-dark-900 rounded-2xl w-full max-w-6xl h-[90vh] shadow-2xl flex flex-col border border-white/10 overflow-hidden"} onClick={e => e.stopPropagation()}>
         {/* HEADER */}
-        <div className="px-6 py-4 border-b border-white/10 flex justify-between items-center bg-dark-800">
+        {!embedded && <div className="px-6 py-4 border-b border-white/10 flex justify-between items-center bg-dark-800">
           <div className="flex items-center gap-4">
              <div className="w-12 h-12 bg-gradient-to-br from-primary-500 to-primary-700 rounded-full flex items-center justify-center text-white font-black text-xl">
                {(profile?.first_name?.[0] || profile?.email?.[0] || '?').toUpperCase()}
@@ -143,11 +143,11 @@ export default function CustomerFileModal({ userId, onClose }: { userId: string,
              </div>
           </div>
           <button onClick={onClose} className="p-2 text-slate-400 hover:text-white bg-white/5 rounded-lg transition-colors"><X className="w-5 h-5"/></button>
-        </div>
+        </div>}
 
-        <div className="flex-1 overflow-y-auto p-6 flex gap-6">
+        <div className="flex-1 overflow-y-auto p-3 sm:p-6 flex flex-col lg:flex-row gap-6">
           {/* LEFT COL: INFO */}
-          <div className="w-1/3 space-y-6">
+          <div className="w-full lg:w-1/3 min-w-0 space-y-6">
              {/* General Info */}
              <div className="glass p-5 rounded-xl border border-white/5 space-y-4">
                 <h4 className="font-bold text-slate-200 border-b border-white/10 pb-2">Información de Contacto</h4>
