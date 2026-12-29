@@ -71,7 +71,7 @@ Deno.serve(async (req: Request) => {
     const { data: order, error: orderError } = await supabaseAdmin
       .from("orders")
       .select(
-        "id, customer_id, customer_email, customer_phone, total_amount, currency, status, payment_status, reconciliation_status, payment_method, payment_id, payment_processed_at, shipping_address, created_at, order_number"
+        "id, customer_id, customer_email, customer_phone, total_amount, currency, status, payment_status, reconciliation_status, payment_method, payment_id, payment_processed_at, shipping_address, created_at, order_number, handy_invoice_number"
       )
       .eq("id", orderId)
       .single();
@@ -131,53 +131,51 @@ Deno.serve(async (req: Request) => {
       throw new Error("No se pudo validar el acceso a la orden.");
     }
 
-    const { data: existingPayment } = await supabaseAdmin
+    // A Handy link is single-use. Never create another provider transaction for
+    // the same order while a previous link or payment may exist.
+    const { data: existingPayment, error: existingPaymentError } = await supabaseAdmin
       .from("payments")
-      .select("id, payment_url, status, transaction_external_id")
+      .select("id, payment_url, status, transaction_external_id, raw_webhook")
       .eq("order_id", orderId)
       .eq("provider", "handy")
-      .in("status", ["pending", "redirected"])
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
 
-    if (existingPayment?.payment_url) {
-      if (existingPayment.status === "redirected") {
-        // Only require reconciliation if there is actual financial/webhook evidence;
-        // opening Handy and pressing Back without paying allows safely reusing the same link.
-        const { data: handyEvents } = await supabaseAdmin
-          .from("payment_events")
-          .select("id")
-          .eq("order_id", orderId)
-          .limit(1);
-        const hasEventEvidence = Array.isArray(handyEvents) && handyEvents.length > 0;
-        if (hasEventEvidence || order.payment_id || order.reconciliation_status === "pending_reconciliation") {
-          return new Response(
-            JSON.stringify({
-              success: false,
-              code: "RECONCILIATION_REQUIRED",
-              error: "Ya existe un intento de pago iniciado en Handy para esta orden. Si ya pagaste, no vuelvas a pagarlo hasta verificar su estado.",
-            }),
-            { status: 409, headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } }
-          );
-        }
-      }
-      console.log("Reusing existing pending/redirected payment URL for order_id:", orderId);
-      return new Response(
-        JSON.stringify({
+    if (existingPaymentError) throw new Error("No se pudo verificar el intento de pago anterior.");
+
+    if (existingPayment) {
+      const { data: handyEvents, error: handyEventsError } = await supabaseAdmin
+        .from("payment_events")
+        .select("id")
+        .eq("order_id", orderId)
+        .eq("provider", "handy")
+        .in("source", ["webhook", "admin_manual", "reconciliation"])
+        .limit(1);
+      if (handyEventsError) throw new Error("No se pudo verificar la evidencia del pago anterior.");
+
+      const hasWebhook = existingPayment.raw_webhook != null &&
+        (typeof existingPayment.raw_webhook !== "object" ||
+          Object.keys(existingPayment.raw_webhook).length > 0);
+      const hasEventEvidence = Array.isArray(handyEvents) && handyEvents.length > 0;
+
+      // A session_created checkout event only indicates a link was generated.
+      // It is NOT payment evidence and should not block re-opening the same link.
+      if (existingPayment.status === "redirected" && existingPayment.payment_url &&
+          !hasWebhook && !hasEventEvidence && !order.payment_id) {
+        return new Response(JSON.stringify({
           success: true,
           payment_url: existingPayment.payment_url,
           checkout_url: existingPayment.payment_url,
           transaction_external_id: existingPayment.transaction_external_id,
-        }),
-        {
-          status: 200,
-          headers: {
-            ...getCorsHeaders(req),
-            "Content-Type": "application/json",
-          },
-        }
-      );
+        }), { status: 200, headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } });
+      }
+
+      return new Response(JSON.stringify({
+        success: false,
+        code: "RECONCILIATION_REQUIRED",
+        error: "Ya existe un intento Handy para esta orden. Verificá su estado antes de iniciar otro pago; si ya pagaste, no vuelvas a pagar.",
+      }), { status: 409, headers: { ...getCorsHeaders(req), "Content-Type": "application/json" } });
     }
 
     const { data: orderItems, error: orderItemsError } = await supabaseAdmin
@@ -215,50 +213,12 @@ Deno.serve(async (req: Request) => {
     const finalTotalAmount = amount;
     const currencyCode = order.currency?.toUpperCase() === "USD" ? 840 : 858;
 
-    // Helper function to extract numeric invoice number within 32-bit signed int limit (< 2,147,483,647)
-    function resolveHandyInvoiceNumber(order: any): number {
-      // 1. If handy_invoice_number is explicitly stored on order
-      if (order.handy_invoice_number && Number(order.handy_invoice_number) > 0 && Number(order.handy_invoice_number) <= 2147483647) {
-        return Number(order.handy_invoice_number);
-      }
-
-      const orderNumber = order.order_number;
-      if (!orderNumber) return 0;
-      
-      // 2. If it matches (COL|AR)-YYYYMMDD-XXXX format
-      const match = orderNumber.match(/(?:COL|AR)-(\d{4})(\d{2})(\d{2})-(\d{4})/i);
-      if (match) {
-        const year = parseInt(match[1], 10);
-        const month = match[2];
-        const day = match[3];
-        const seq = match[4];
-        
-        // Year offset from 2020: E.g., AR-20260815-0001 -> 608150001 <= 2147483647
-        const yearOffset = year - 2020;
-        const val = Number(`${yearOffset}${month}${day}${seq}`);
-        if (!isNaN(val) && val > 0 && val <= 2147483647) {
-          return val;
-        }
-      }
-      
-      // 3. Fallback: extract all digits and truncate to safe 32-bit int
-      const digits = orderNumber.replace(/\D/g, '');
-      if (digits.length > 8) {
-        // Take last 8 digits
-        const truncated = Number(digits.slice(-8));
-        if (!isNaN(truncated) && truncated > 0 && truncated <= 2147483647) {
-          return truncated;
-        }
-      }
-      const val = Number(digits);
-      if (!isNaN(val) && val > 0 && val <= 2147483647) {
-        return val;
-      }
-      
-      return 68000000 + Math.floor(Math.random() * 900000);
+    // The canonical invoice number was assigned at order creation.
+    // Never fall back to a different, unpersisted number.
+    const invoiceNumber = Number(order.handy_invoice_number);
+    if (!Number.isInteger(invoiceNumber) || invoiceNumber <= 0 || invoiceNumber > 2147483647) {
+      throw new Error("HANDY_INVALID_INVOICE_NUMBER");
     }
-
-    const invoiceNumber = resolveHandyInvoiceNumber(order);
 
     console.log('[HANDY_INVOICE_TRACE]', {
       orderId,
@@ -353,7 +313,7 @@ Deno.serve(async (req: Request) => {
       };
     }
 
-    console.log("Handy payload:", JSON.stringify(requestPayload, null, 2));
+    console.log("Handy request prepared", { orderId, invoiceNumber, currencyCode, totalAmount: finalTotalAmount });
 
     const insertPayload = {
       order_id: orderId,
@@ -390,7 +350,7 @@ Deno.serve(async (req: Request) => {
 
     const handyText = await response.text();
     console.error("Handy status:", response.status);
-    console.error("Handy response:", handyText);
+    // Do not log the checkout URL or customer data.
 
     let responseBody: Record<string, any> = {};
     try {
