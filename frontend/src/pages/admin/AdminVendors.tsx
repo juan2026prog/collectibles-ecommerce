@@ -1,4 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import AdminVendorCommercialSettings from './AdminVendorCommercialSettings';
+import { BackofficeTabs } from '../../components/backoffice';
 import { supabase } from '../../lib/supabase';
 import { Store, CheckCircle, XCircle, Clock, AlertTriangle, Search, ChevronLeft, ChevronRight, MailPlus, Award, Trash2, CreditCard, Loader2 } from 'lucide-react';
 import { useToast } from '../../components/admin/Toast';
@@ -7,6 +10,14 @@ import ResponsiveDataList from '../../components/admin/ResponsiveDataList';
 import AdminVendorShippingPolicyPanel from '../../components/admin/AdminVendorShippingPolicyPanel';
 
 export default function AdminVendors() {
+  const [params, setParams] = useSearchParams();
+  const requestedVendor = params.get('vendor');
+  const authorizeRequested = params.get('authorize') === '1';
+  const requestSequence = useRef(0);
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [detailTab, setDetailTab] = useState('general');
+  const [statusSaving, setStatusSaving] = useState(false);
+  const [authorizeUser, setAuthorizeUser] = useState(false);
   const [vendors, setVendors] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [updatingArgentinaVendorId, setUpdatingArgentinaVendorId] = useState<string | null>(null);
@@ -18,7 +29,6 @@ export default function AdminVendors() {
   const pageSize = 25;
 
   const [stats, setStats] = useState({ totalVendors: 0, activeVendors: 0, gmv: 0, commissions: 0 });
-  const [topVendors, setTopVendors] = useState<any[]>([]);
 
   // Modal / Detail States
   const [selectedVendor, setSelectedVendor] = useState<any | null>(null);
@@ -43,7 +53,7 @@ export default function AdminVendors() {
 
   useEffect(() => {
     fetchVendors();
-  }, [page, searchTerm]);
+  }, [page, searchTerm, statusFilter, requestedVendor, authorizeRequested]);
 
   // Sync selectedVendor details on vendor updates
   useEffect(() => {
@@ -57,10 +67,7 @@ export default function AdminVendors() {
 
   async function fetchStats() {
     try {
-      const [kpisRes, topRes] = await Promise.all([
-        supabase.rpc('get_marketplace_kpis'),
-        supabase.rpc('get_top_vendors', { p_limit: 5 })
-      ]);
+      const kpisRes = await supabase.rpc('get_marketplace_kpis');
 
       if (!kpisRes.error && kpisRes.data && kpisRes.data.length > 0) {
         setStats({
@@ -71,25 +78,23 @@ export default function AdminVendors() {
         });
       }
 
-      if (!topRes.error && topRes.data) {
-        setTopVendors(topRes.data);
-      }
     } catch (err) {
       console.error('Error fetching stats via RPC:', err);
     }
   }
 
   async function fetchVendors() {
+    const sequence = ++requestSequence.current;
     setLoading(true);
     try {
-      const from = (page - 1) * pageSize;
+      const from = requestedVendor ? 0 : (page - 1) * pageSize;
       const to = from + pageSize - 1;
 
       let query = supabase
         .from('vendors')
         .select(`
           id, store_name, slug, logo_url, banner_url, description, status, base_commission_rate, created_at, contact_email, contact_phone, pickup_address, shipping_settings, tax_id, company_name, kyc_status, promotions_opt_in, ships_to_argentina,
-          profiles:profiles(email, first_name, last_name, phone),
+          profiles:profiles!vendors_id_fkey(email, first_name, last_name, phone),
           vendor_stores(
             id, vendor_id, store_name, slug, logo_url, status, is_official, official_badge_text, created_at,
             vendor_store_brands(
@@ -100,10 +105,15 @@ export default function AdminVendors() {
           ml_seller_accounts(id, nickname)
         `, { count: 'exact' });
 
-      if (searchTerm) {
+      if (requestedVendor) {
+        query = query.eq('id', requestedVendor);
+      } else if (searchTerm) {
         query = query.ilike('store_name', `%${searchTerm}%`);
       }
 
+      if (!requestedVendor && statusFilter !== 'all') {
+        query = statusFilter === 'paused' ? query.in('status', ['inactive', 'suspended']) : query.eq('status', statusFilter);
+      }
       const [vendorsRes, metricsRes, countsRes] = await Promise.all([
         query.order('created_at', { ascending: false }).range(from, to),
         supabase.rpc('get_vendor_sales_metrics'),
@@ -165,12 +175,20 @@ export default function AdminVendors() {
         };
       });
 
+      if (sequence !== requestSequence.current) return;
       setVendors(vendorsWithMetrics);
+      if (requestedVendor) {
+        const target = vendorsWithMetrics.find((v: any) => v.id === requestedVendor);
+        setAuthorizeUser(!target && authorizeRequested);
+        if (!target && !authorizeRequested) toast.error("No se encontró el vendedor.");
+        if (target) setSelectedVendor(target);
+      }
       if (vendorsRes.count !== null) setTotalRecords(vendorsRes.count);
     } catch (err) {
       console.error('Error fetching vendors:', err);
+      if (sequence === requestSequence.current) toast.error('No se pudieron cargar los vendedores.');
     }
-    setLoading(false);
+    if (sequence === requestSequence.current) setLoading(false);
   }
 
   async function handleOpenStoreProducts(store: any) {
@@ -210,55 +228,38 @@ export default function AdminVendors() {
     }
   }
 
-  async function updateVendorStatus(vendor: any, newStatus: 'active' | 'inactive' | 'suspended', reasonInput?: string) {
-    const isCollectibles = vendor.slug === 'collectibles' || vendor.store_name?.toLowerCase().includes('collectibles');
-    if (isCollectibles && newStatus !== 'active') {
-      toast.error('Collectibles es la cuenta oficial de la plataforma y no puede ser deshabilitada o suspendida.');
-      return;
+  function closeVendor() {
+    if (requestedVendor) requestSequence.current++;
+    setSelectedVendor(null);
+    setAuthorizeUser(false);
+    setDetailTab('general');
+    if (requestedVendor) {
+      const next = new URLSearchParams(params);
+      next.delete('vendor');
+      next.delete('authorize');
+      setParams(next, { replace: true });
     }
-
-    if (vendor.status === newStatus) return;
-
-    let reason = reasonInput;
-    if (newStatus === 'suspended' && !reason) {
-      reason = window.prompt(`Ingrese el motivo de la suspensión para el vendedor "${vendor.store_name}":`) || '';
-      if (!reason.trim()) {
-        toast.error('Debe ingresar un motivo para suspender a un vendedor.');
-        return;
-      }
-    }
-
+  }
+  function openVendor(vendor: any) {
+    setDetailTab('general');
+    setSelectedVendor(vendor);
+  }
+  async function updateVendorStatus(vendor: any) {
+    if (statusSaving || vendor.slug === 'collectibles' || !['active', 'inactive', 'suspended'].includes(vendor.status)) return;
+    const next = vendor.status === 'active' ? 'suspended' : 'active';
+    const explanation = next === 'suspended' ? 'Se ocultarán sus publicaciones y se impedirán nuevas compras. No se modifica el acceso de su cuenta, stock ni pedidos.' : 'Se recuperarán las publicaciones elegibles. Los borradores y tiendas suspendidas individualmente conservarán su estado.';
+    if (!(await confirm(`${next === 'suspended' ? 'Pausar' : 'Activar'} a ${vendor.store_name}? ${explanation}`, { danger: next === 'suspended' }))) return;
+    setStatusSaving(true);
     try {
-      const prevStatus = vendor.status || 'pending';
-      const { error } = await supabase
-        .from('vendors')
-        .update({ status: newStatus })
-        .eq('id', vendor.id);
-
+      const { data, error } = await supabase.rpc('set_vendor_commercial_status', { p_vendor_id: vendor.id, p_expected_status: vendor.status, p_new_status: next });
       if (error) throw error;
-
-      // Log audit trail
-      const { data: userData } = await supabase.auth.getUser();
-      try {
-        await supabase.from('vendor_status_audit_logs').insert({
-          vendor_id: vendor.id,
-          previous_status: prevStatus,
-          new_status: newStatus,
-          changed_by: userData.user?.id || null,
-          reason: reason || null
-        });
-      } catch (logErr) {
-        console.error("Error writing audit log:", logErr);
-      }
-
-      setVendors(current =>
-        current.map(v => v.id === vendor.id ? { ...v, status: newStatus } : v)
-      );
-      toast.success(`Vendedor "${vendor.store_name}" actualizado a ${newStatus === 'active' ? 'Activo' : newStatus === 'suspended' ? 'Suspendido' : 'Inactivo'}`);
-    } catch (err: any) {
-      console.error('Error updating vendor status:', err);
-      toast.error('Error al actualizar el estado del vendor: ' + err.message);
-    }
+      if (data !== next) throw new Error('El servidor no confirmó el cambio.');
+      setSelectedVendor((prev: any) => prev?.id === vendor.id ? { ...prev, status: next } : prev);
+      setVendors(prev => prev.map(v => v.id === vendor.id ? { ...v, status: next } : v));
+      await Promise.all([fetchVendors(), fetchStats()]);
+      toast.success(next === 'active' ? 'Vendedor reactivado' : 'Vendedor pausado');
+    } catch (err: any) { toast.error(err.message || 'No se pudo cambiar el estado comercial.'); }
+    finally { setStatusSaving(false); }
   }
 
   async function toggleVendorArgentinaOptIn(vendor: any) {
@@ -333,6 +334,7 @@ export default function AdminVendors() {
   }
 
   async function deleteVendor(vendorId: string) {
+    if (vendors.find(v => v.id === vendorId)?.slug === 'collectibles') return;
     if (!(await confirm('¿Estás completamente seguro de que deseas eliminar permanentemente a este vendedor? Esta acción borrará todas sus tiendas, productos y configuraciones asociadas de forma irreversible.'))) return;
 
     try {
@@ -344,6 +346,8 @@ export default function AdminVendors() {
       if (error) throw error;
 
       setVendors(current => current.filter(v => v.id !== vendorId));
+      closeVendor();
+      void fetchStats();
       toast.success('Vendedor eliminado con éxito');
     } catch (err: any) {
       console.error('Error deleting vendor:', err);
@@ -528,12 +532,12 @@ export default function AdminVendors() {
   }
 
   return (
-    <div className="max-w-7xl mx-auto animate-fade-in space-y-6 pb-20">
-      <div className="flex justify-between items-end">
+    <div className="w-full min-w-0 animate-fade-in space-y-4 pb-12">
+      <div className="flex flex-wrap gap-3 justify-between items-center">
         <div>
           <h1 className="text-2xl font-black text-gray-900 flex items-center gap-2">
             <Store className="w-6 h-6 text-teal-600" />
-            Marketplace Vendors
+            Vendedores
           </h1>
           <p className="text-gray-500 mt-1">
             Gestiona los vendedores de la plataforma.
@@ -544,50 +548,31 @@ export default function AdminVendors() {
           className="btn-primary flex items-center gap-2"
         >
           <MailPlus className="w-5 h-5" />
-          Invitar Vendor
+          Invitar vendedor
         </button>
       </div>
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <div className="bg-white p-6 rounded-xl border border-gray-200 shadow-sm">
-          <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">Total Vendors</p>
-          <p className="text-3xl font-black text-gray-900">{stats.totalVendors}</p>
+          <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">Total vendedores</p>
+          <p className="text-xl sm:text-2xl xl:text-3xl break-words font-black text-gray-900">{stats.totalVendors}</p>
         </div>
         <div className="bg-white p-6 rounded-xl border border-gray-200 shadow-sm">
-          <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">Vendors Activos</p>
-          <p className="text-3xl font-black text-teal-600">{stats.activeVendors}</p>
+          <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">Vendedores activos</p>
+          <p className="text-xl sm:text-2xl xl:text-3xl break-words font-black text-teal-600">{stats.activeVendors}</p>
         </div>
         <div className="bg-white p-6 rounded-xl border border-gray-200 shadow-sm">
-          <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">GMV (Bruto Vendedores)</p>
-          <p className="text-3xl font-black text-gray-900">${stats.gmv.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+          <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">Ventas brutas</p>
+          <p className="text-xl sm:text-2xl xl:text-3xl break-words font-black text-gray-900">${stats.gmv.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
         </div>
         <div className="bg-white p-6 rounded-xl border border-gray-200 shadow-sm relative overflow-hidden">
           <div className="absolute top-0 right-0 p-4 opacity-5 pointer-events-none">
             <Store className="w-24 h-24 text-indigo-500 -rotate-12" />
           </div>
           <p className="text-[10px] font-black text-indigo-400 uppercase tracking-widest mb-1 relative z-10">Comisiones Ganadas</p>
-          <p className="text-3xl font-black text-indigo-600 relative z-10">${stats.commissions.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+          <p className="text-xl sm:text-2xl xl:text-3xl break-words font-black text-indigo-600 relative z-10">${stats.commissions.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
         </div>
       </div>
-
-      {topVendors.length > 0 && (
-        <div className="bg-white p-6 rounded-xl border border-gray-200 shadow-sm">
-          <h2 className="text-sm font-black text-gray-900 uppercase tracking-widest mb-4">Top 5 Vendors por GMV</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-            {topVendors.map((tv, idx) => (
-              <div key={tv.vendor_id} className="flex flex-col p-4 bg-gray-50 rounded-lg border border-gray-100">
-                <div className="flex items-center gap-2 mb-2">
-                  <span className="text-xs font-black text-gray-400">#{idx + 1}</span>
-                  <span className="text-sm font-bold text-gray-900 truncate">{tv.store_name}</span>
-                </div>
-                <div className="mt-auto">
-                  <span className="text-lg font-black text-emerald-600">${Number(tv.gmv).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
 
       <div className="bg-white border border-gray-200 rounded-xl shadow-sm overflow-hidden flex flex-col">
         <div className="p-4 border-b border-gray-200 bg-gray-50 flex flex-col sm:flex-row gap-4 justify-between items-center">
@@ -601,6 +586,9 @@ export default function AdminVendors() {
               className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-teal-500 focus:border-teal-500"
             />
           </div>
+          <select aria-label="Filtrar por estado" value={statusFilter} onChange={e => {setStatusFilter(e.target.value);setPage(1);}} className="w-full sm:w-auto rounded-lg border border-gray-300 px-3 py-2 text-sm">
+            <option value="all">Todos los estados</option><option value="active">Activos</option><option value="paused">Pausados</option><option value="pending">Pendientes</option>
+          </select>
         </div>
 
         <div className="overflow-x-auto">
@@ -633,19 +621,11 @@ export default function AdminVendors() {
                       v.status === 'suspended' ? 'bg-amber-50 text-amber-800 border border-amber-200' :
                       'bg-slate-100 text-slate-700 border border-slate-200'
                     }`}>
-                      {v.status === 'active' ? 'Activo' : v.status === 'suspended' ? 'Suspendido' : 'Inactivo'}
+                      {v.status === 'active' ? 'Activo' : ['suspended', 'inactive'].includes(v.status) ? 'Pausado' : v.status === 'pending' ? 'Pendiente' : 'Otro estado'}
                     </span>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2 text-xs border-t border-b border-gray-100 py-2">
-                    <div>
-                      <span className="text-gray-400 block text-[10px] uppercase font-semibold">Email</span>
-                      <span className="font-medium text-gray-800 truncate block">{v.profiles?.email || '—'}</span>
-                    </div>
-                    <div>
-                      <span className="text-gray-400 block text-[10px] uppercase font-semibold">Teléfono</span>
-                      <span className="font-medium text-gray-800 truncate block">{v.contact_phone || v.profiles?.phone || '—'}</span>
-                    </div>
                     <div>
                       <span className="text-gray-400 block text-[10px] uppercase font-semibold">GMV Confirmado</span>
                       <span className="font-bold text-emerald-600 text-sm">${Number(v.metrics?.confirmed_gmv || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
@@ -663,18 +643,12 @@ export default function AdminVendors() {
 
                     <div className="flex items-center gap-2">
                       <button
-                        onClick={() => setSelectedVendor(v)}
+                        onClick={() => openVendor(v)}
                         className="px-3 py-1.5 bg-teal-50 hover:bg-teal-100 text-teal-800 font-bold rounded-lg text-xs transition-colors min-h-[36px]"
                       >
-                        Detalles
+                        Gestionar
                       </button>
-                      <button
-                        onClick={() => deleteVendor(v.id)}
-                        className="p-2 text-red-500 hover:text-red-700 bg-red-50 rounded-lg min-h-[36px] min-w-[36px] flex items-center justify-center"
-                        title="Eliminar vendor"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+
                     </div>
                   </div>
                 </div>
@@ -682,49 +656,20 @@ export default function AdminVendors() {
             }}
             renderTableHeader={() => (
               <tr className="border-b border-gray-200 text-gray-600">
-                <th className="p-4 font-bold text-[10px] uppercase tracking-wider">Vendor / Empresa</th>
-                <th className="p-4 font-bold text-[10px] uppercase tracking-wider">Email Principal</th>
-                <th className="p-4 font-bold text-[10px] uppercase tracking-wider">Teléfono</th>
-                <th className="p-4 font-bold text-[10px] uppercase tracking-wider">Estado</th>
-                <th className="p-4 font-bold text-[10px] uppercase tracking-wider">KYC</th>
-                <th className="p-4 font-bold text-[10px] uppercase tracking-wider">Tiendas</th>
-                <th className="p-4 font-bold text-[10px] uppercase tracking-wider">GMV Confirmado</th>
-                <th className="p-4 font-bold text-[10px] uppercase tracking-wider text-center">Productos</th>
-                <th className="p-4 font-bold text-[10px] uppercase tracking-wider text-center">Mercado Libre</th>
-                <th className="p-4 font-bold text-[10px] uppercase tracking-wider text-center">Argentina</th>
-                <th className="p-4 font-bold text-[10px] uppercase tracking-wider">Fecha Alta</th>
-                <th className="p-4 font-bold text-[10px] uppercase tracking-wider text-right">Acciones</th>
+                <th className="px-3 py-3">Vendedor</th><th className="px-3 py-3">Estado</th>
+                <th className="px-3 py-3 text-right">Productos</th><th className="px-3 py-3 text-right">Ventas</th>
+                <th className="px-3 py-3 text-right">Acciones</th>
               </tr>
             )}
-            renderTableRow={(v) => {
-              const storeNames = v.vendor_stores?.map((s: any) => s.store_name).join(', ') || 'Ninguna';
-              const prodCount = v.product_count || 0;
-              const mlConnected = (v.ml_seller_accounts?.length || 0) > 0;
-              return (
-                <tr key={v.id} className="hover:bg-gray-50 transition-colors">
-                  <td className="p-4 font-bold text-gray-900">{v.store_name}</td>
-                  <td className="p-4 text-xs font-semibold text-gray-500">{v.profiles?.email || '—'}</td>
-                  <td className="p-4 text-xs font-semibold text-gray-500">{v.contact_phone || v.profiles?.phone || '—'}</td>
-                  <td className="p-4">
-                    <span className={`inline-flex px-2.5 py-1 rounded-full text-xs font-bold ${
-                      v.status === 'active' ? 'bg-teal-50 text-teal-800 border border-teal-200' : 'bg-slate-100 text-slate-700'
-                    }`}>
-                      {v.status || 'active'}
-                    </span>
-                  </td>
-                  <td className="p-4 text-xs font-bold">{v.kyc_status || 'Pendiente'}</td>
-                  <td className="p-4 text-xs font-semibold">{v.vendor_stores?.length || 0} tiendas</td>
-                  <td className="p-4 font-bold text-emerald-600">${Number(v.metrics?.confirmed_gmv || 0).toLocaleString()}</td>
-                  <td className="p-4 text-center font-bold">{prodCount}</td>
-                  <td className="p-4 text-center text-xs">{mlConnected ? 'Sí' : 'No'}</td>
-                  <td className="p-4 text-center text-xs">{v.ships_to_argentina ? 'Sí' : 'No'}</td>
-                  <td className="p-4 text-xs text-gray-500">{v.created_at ? new Date(v.created_at).toLocaleDateString('es') : '—'}</td>
-                  <td className="p-4 text-right">
-                    <button onClick={() => setSelectedVendor(v)} className="px-3 py-1.5 text-xs font-bold text-teal-700 bg-teal-50 rounded-lg">Detalles</button>
-                  </td>
-                </tr>
-              );
-            }}
+            renderTableRow={(v) => (
+              <tr key={v.id} className="hover:bg-gray-50">
+                <td className="px-3 py-3 min-w-0"><div className="font-bold text-gray-900 break-words">{v.store_name}</div><div className="text-xs text-gray-500 break-words">{(v.ml_seller_accounts?.length || 0) > 0 ? 'Mercado Libre vinculado' : 'Sin Mercado Libre'}</div></td>
+                <td className="px-3 py-3"><span className={`inline-flex px-2 py-1 rounded-full text-xs font-bold ${v.status === 'active' ? 'bg-teal-50 text-teal-800' : 'bg-amber-50 text-amber-800'}`}>{v.status === 'active' ? 'Activo' : ['inactive','suspended'].includes(v.status) ? 'Pausado' : v.status === 'pending' ? 'Pendiente' : 'Otro estado'}</span></td>
+                <td className="px-3 py-3 text-right font-bold">{v.product_count || 0}</td>
+                <td className="px-3 py-3 text-right font-bold text-emerald-700">${Number(v.metrics?.confirmed_gmv || 0).toLocaleString('es-UY')}</td>
+                <td className="px-3 py-3 text-right"><button onClick={() => openVendor(v)} className="px-3 py-2 text-xs font-bold text-teal-700 bg-teal-50 rounded-lg">Gestionar</button></td>
+              </tr>
+            )}
           />
         </div>
 
@@ -754,18 +699,30 @@ export default function AdminVendors() {
         )}
       </div>
 
+      {authorizeUser && requestedVendor && <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60">
+        <div className="w-full max-w-3xl bg-white rounded-xl max-h-[90dvh] overflow-y-auto">
+          <div className="p-4 flex justify-between items-center border-b"><h2 className="text-lg font-bold">Autorizar vendedor</h2><button onClick={closeVendor} aria-label="Cerrar">×</button></div>
+          <AdminVendorCommercialSettings key={requestedVendor} userId={requestedVendor} onUpdated={() => {void fetchVendors();void fetchStats();}} onClose={closeVendor}/>
+        </div>
+      </div>}
       {/* Vendor Detail Modal */}
       {selectedVendor && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm overflow-y-auto">
-          <div className="bg-white rounded-2xl w-full max-w-5xl shadow-2xl overflow-hidden my-8" onClick={e => e.stopPropagation()}>
+          <div className="bg-white rounded-2xl w-full max-w-5xl max-h-[94dvh] shadow-2xl overflow-hidden flex flex-col" onClick={e => e.stopPropagation()}>
             <div className="px-6 py-4 border-b border-gray-100 flex justify-between items-center bg-gray-50/50">
               <h3 className="font-bold text-xl text-gray-900 flex items-center gap-2">
-                <Store className="w-5 h-5 text-teal-600" /> Detalle del Vendor: {selectedVendor.store_name}
+                <Store className="w-5 h-5 text-teal-600" /> Vendedor: {selectedVendor.store_name}
               </h3>
-              <button onClick={() => setSelectedVendor(null)} className="text-gray-400 hover:text-gray-600 text-2xl font-bold">&times;</button>
+              <button onClick={closeVendor} className="text-gray-400 hover:text-gray-600 text-2xl font-bold">&times;</button>
             </div>
             
-            <div className="p-6 space-y-8 max-h-[80vh] overflow-y-auto">
+            <div className="px-4 sm:px-6 py-3 border-b flex flex-wrap items-center gap-3 justify-between">
+              <span className="text-sm font-medium">{selectedVendor.status === 'active' ? 'Tienda activa' : ['inactive','suspended'].includes(selectedVendor.status) ? 'Tienda pausada' : 'Pendiente de revisión'}</span>
+              {selectedVendor.slug !== 'collectibles' && ['active','inactive','suspended'].includes(selectedVendor.status) && <button disabled={statusSaving} onClick={() => updateVendorStatus(selectedVendor)} className={`px-4 py-2 rounded-lg text-xs font-bold disabled:opacity-50 ${selectedVendor.status === 'active' ? 'bg-amber-100 text-amber-900' : 'bg-emerald-600 text-white'}`}>{statusSaving ? 'Procesando...' : selectedVendor.status === 'active' ? 'Pausar vendedor' : 'Reactivar vendedor'}</button>}
+            </div>
+            <div className="px-4 sm:px-6 py-2"><BackofficeTabs tabs={[{key:'general',label:'Resumen'},{key:'stores',label:'Tiendas y productos'},{key:'finance',label:'Finanzas'},{key:'shipping',label:'Logística'},{key:'settings',label:'Configuración'}]} activeTab={detailTab} onChange={setDetailTab}/></div>
+            <div className="p-4 sm:p-6 space-y-6 min-h-0 overflow-y-auto flex-1">
+              {detailTab === 'general' && <>
               {/* Datos del Vendor */}
               <div>
                 <h4 className="font-bold text-sm text-gray-900 uppercase tracking-wider border-b pb-2 mb-4">Datos del Vendor</h4>
@@ -793,13 +750,15 @@ export default function AdminVendors() {
                   <div>
                     <span className="text-xs text-gray-400 font-bold block mb-1">Estado</span>
                     <span className={`inline-flex px-2 py-0.5 rounded text-xs font-bold uppercase ${selectedVendor.status === 'active' ? 'bg-teal-100 text-teal-800' : 'bg-gray-100 text-gray-800'}`}>
-                      {selectedVendor.status === 'active' ? 'Activo' : 'Suspendido'}
+                      {selectedVendor.status === 'active' ? 'Activo' : ['suspended','inactive'].includes(selectedVendor.status) ? 'Pausado' : 'Pendiente'}
                     </span>
                   </div>
                   <div>
                     <span className="text-xs text-gray-400 font-bold block mb-1">Comisión base</span>
                     <span className="font-semibold text-gray-805">{selectedVendor.base_commission_rate}%</span>
                   </div>
+                  <div><span className="text-xs text-gray-400 font-bold block mb-1">Documentación</span><span>{selectedVendor.kyc_status === 'approved' ? 'Aprobada' : selectedVendor.kyc_status === 'rejected' ? 'Rechazada' : 'Pendiente'}</span></div>
+                  <div><span className="text-xs text-gray-400 font-bold block mb-1">Fecha de alta</span><span>{selectedVendor.created_at ? new Date(selectedVendor.created_at).toLocaleDateString('es-UY') : '—'}</span></div>
                   <div>
                     <span className="text-xs text-gray-400 font-bold block mb-1">Promociones Opt-In</span>
                     <span className="font-semibold text-gray-805">{selectedVendor.promotions_opt_in ? 'Sí' : 'No'}</span>
@@ -811,6 +770,9 @@ export default function AdminVendors() {
                 </div>
               </div>
 
+              </>}
+              {detailTab === 'finance' && <>
+              <div className="flex items-center gap-3 flex-wrap"><span className="font-semibold text-sm">Comisión base: {selectedVendor.base_commission_rate}%</span><button className="btn-secondary text-xs" onClick={() => { const value = window.prompt('Nueva comisión (%)', String(selectedVendor.base_commission_rate)); if (value !== null && value.trim() && Number.isFinite(Number(value))) void updateVendorCommission(selectedVendor.id, Number(value)); }}>Editar comisión</button></div>
               {/* Métricas de Ventas Reales */}
               <div>
                 <h4 className="font-bold text-sm text-gray-900 uppercase tracking-wider border-b pb-2 mb-4 flex items-center gap-2">
@@ -868,6 +830,8 @@ export default function AdminVendors() {
                 </div>
               </div>
 
+              </>}
+              {detailTab === 'general' && <>
               {/* Usuarios Asociados */}
               <div>
                 <h4 className="font-bold text-sm text-gray-900 uppercase tracking-wider border-b pb-2 mb-4">Usuarios Asociados</h4>
@@ -885,9 +849,7 @@ export default function AdminVendors() {
                         <td className="px-4 py-3 font-semibold text-gray-805">{selectedVendor.profiles?.email}</td>
                         <td className="px-4 py-3 text-gray-500">Vendedor Principal</td>
                         <td className="px-4 py-3">
-                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${selectedVendor.status === 'active' ? 'bg-teal-100 text-teal-800' : 'bg-gray-100 text-gray-800'}`}>
-                            {selectedVendor.status === 'active' ? 'Activo' : 'Inactivo'}
-                          </span>
+                          <span className="text-gray-500">Consultar en Usuarios</span>
                         </td>
                       </tr>
                     </tbody>
@@ -895,6 +857,8 @@ export default function AdminVendors() {
                 </div>
               </div>
 
+              </>}
+              {detailTab === 'stores' && <>
               {/* Tiendas del Vendor */}
               <div>
                 <h4 className="font-bold text-sm text-gray-900 uppercase tracking-wider border-b pb-2 mb-4">Tiendas del Vendor</h4>
@@ -1004,6 +968,8 @@ export default function AdminVendors() {
                 </div>
               </div>
 
+              </>}
+              {detailTab === 'shipping' && <>
               {/* Política de Envío y Envío Gratuito */}
               <AdminVendorShippingPolicyPanel
                 vendor={selectedVendor}
@@ -1015,10 +981,14 @@ export default function AdminVendors() {
                 }}
                 onNotify={(type, msg) => (type === 'success' ? toast.success(msg) : toast.error(msg))}
               />
+              <div className="text-sm flex justify-between items-center border rounded-lg p-3"><span>Envíos a Argentina: {selectedVendor.ships_to_argentina ? 'Habilitados' : 'Deshabilitados'}</span>{selectedVendor.slug !== 'collectibles' && <button disabled={updatingArgentinaVendorId === selectedVendor.id} onClick={() => toggleVendorArgentinaOptIn(selectedVendor)} className="btn-secondary text-xs">{selectedVendor.ships_to_argentina ? 'Deshabilitar' : 'Habilitar'}</button>}</div>
+              </>}
+              {detailTab === 'settings' && <AdminVendorCommercialSettings key={selectedVendor.id} userId={selectedVendor.id} onUpdated={() => {void fetchVendors();void fetchStats();}} onClose={() => setDetailTab('general')} />}
+
             </div>
             
             <div className="px-6 py-4 border-t border-gray-100 bg-gray-50 flex justify-end">
-              <button onClick={() => setSelectedVendor(null)} className="btn-secondary text-sm font-bold">Cerrar</button>
+              <div className="flex flex-wrap gap-2 justify-between w-full">{selectedVendor.slug !== 'collectibles' && <button onClick={() => deleteVendor(selectedVendor.id)} className="px-3 py-2 text-xs text-red-700 font-semibold border border-red-200 rounded-lg">Eliminar vendedor</button>}<button onClick={closeVendor} className="btn-secondary text-sm font-bold">Cerrar</button></div>
             </div>
           </div>
         </div>

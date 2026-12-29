@@ -21,7 +21,7 @@ export default function AdminMarketplace() {
   const { features } = useFeatures();
   const currentTab = searchParams.get('tab') || 'vendors';
 
-  const [stats, setStats] = useState({ gmv: 0, topVendor: 'Ninguno', commissions: 0, salesCount: 0 });
+  const [stats, setStats] = useState({ gmv: 0, topVendor: 'Ninguno', ranking: [] as any[], commissions: 0, salesCount: 0 });
   const [loadingStats, setLoadingStats] = useState(true);
 
   useEffect(() => {
@@ -30,7 +30,7 @@ export default function AdminMarketplace() {
       try {
         const [kpisRes, topRes] = await Promise.all([
           supabase.rpc('get_marketplace_kpis'),
-          supabase.rpc('get_top_vendors', { p_limit: 1 })
+          supabase.rpc('get_top_vendors', { p_limit: 5 })
         ]);
         
         let topVendorName = 'Ninguno';
@@ -45,6 +45,7 @@ export default function AdminMarketplace() {
           gmv: kpisRes.data?.[0]?.total_gmv || 0,
           commissions: kpisRes.data?.[0]?.total_commissions || 0,
           topVendor: topVendorName,
+          ranking: topRes.data || [],
           salesCount: salesCount
         });
       } catch (err) {
@@ -62,19 +63,16 @@ export default function AdminMarketplace() {
     navigate(`/admin/marketplace?tab=${tab}`, { replace: true });
   };
 
-  const tabs = [
-    { key: 'vendors', label: 'Vendors' },
-    { key: 'onboarding', label: 'Revisión Onboarding' },
-    { key: 'kyc', label: 'KYC' },
-    { key: 'stores', label: 'Tiendas Oficiales' },
-    { key: 'taxonomias', label: 'Taxonomías' },
-    { key: 'logistica', label: 'Logística' },
-    { key: 'liquidaciones', label: 'Liquidaciones' },
-    { key: 'conexiones', label: 'Conexiones' },
-    { key: 'legal', label: 'Términos & Legal' },
-    { key: 'analytics', label: 'Analytics' },
+  // Preserve existing deep links while grouping their screens by responsibility.
+  const groups = [
+    { key: 'vendors', label: 'Vendedores', children: [{ key: 'vendors', label: 'Vendedores' }, { key: 'stores', label: 'Tiendas oficiales' }] },
+    { key: 'onboarding', label: 'Solicitudes', children: [{ key: 'onboarding', label: 'Registro y aprobación' }, { key: 'kyc', label: 'Documentación (KYC)' }] },
+    { key: 'liquidaciones', label: 'Liquidaciones', children: [{ key: 'liquidaciones', label: 'Liquidaciones' }] },
+    { key: 'taxonomias', label: 'Configuración', children: [{ key: 'taxonomias', label: 'Catálogo' }, { key: 'logistica', label: 'Logística' }, { key: 'conexiones', label: 'Integraciones' }, { key: 'legal', label: 'Términos y legal' }] },
+    { key: 'analytics', label: 'Estadísticas', children: [{ key: 'analytics', label: 'Estadísticas' }] }
   ];
-
+  const activeGroup = groups.find(g => g.children.some(t => t.key === currentTab)) || groups[0];
+  const tabs = groups.map(({key,label}) => ({key,label}));
   if (!features.marketplaceEnabled) {
     return (
       <div className="flex items-center justify-center h-64 text-gray-500">
@@ -92,11 +90,12 @@ export default function AdminMarketplace() {
 
       <BackofficeTabs
         tabs={tabs}
-        activeTab={currentTab}
+        activeTab={activeGroup.key}
         onChange={setTab}
       />
 
-      <div className="mt-6">
+      {activeGroup.children.length > 1 && <BackofficeTabs tabs={activeGroup.children} activeTab={currentTab} onChange={setTab} />}
+      <div className="mt-4 min-w-0">
         {currentTab === 'vendors' && <AdminVendors />}
         {currentTab === 'onboarding' && <AdminVendorsOnboarding />}
         {currentTab === 'kyc' && <AdminVendorKyc />}
@@ -127,24 +126,6 @@ export default function AdminMarketplace() {
         {currentTab === 'legal' && <AdminLegalDocuments />}
         {currentTab === 'conexiones' && (
           <div className="space-y-8">
-            <section className="bg-white rounded-xl border border-gray-200 p-5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <Link2 className="w-5 h-5 text-[#f00856] shrink-0" />
-                <div>
-                  <h2 className="text-base font-bold text-gray-900">Conexiones Logísticas de Vendedores</h2>
-                  <p className="text-xs text-gray-500">
-                    Centralizado en Logística &gt; Configuración &gt; Logística por vendor.
-                  </p>
-                </div>
-              </div>
-              <Link
-                to="/admin/logistics?tab=settings"
-                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shrink-0 self-start sm:self-auto"
-              >
-                Abrir en Logística <ExternalLink className="w-3.5 h-3.5" />
-              </Link>
-            </section>
-            
             <section className="border-t border-gray-200 pt-8">
               <h2 className="text-xl font-bold text-gray-900 mb-4 flex items-center gap-2">
                 <Store className="w-5 h-5 text-gray-500" />
@@ -183,6 +164,10 @@ export default function AdminMarketplace() {
               </div>
             </div>
             
+            <div className="bg-white rounded-xl border border-gray-200 p-5">
+              <h2 className="text-base font-bold text-gray-900 mb-3">Vendedores por ventas confirmadas</h2>
+              {loadingStats ? <p>Cargando...</p> : stats.ranking.length === 0 ? <p className="text-sm text-gray-500">Sin datos.</p> : stats.ranking.map((v, index) => <div key={v.vendor_id} className="flex items-center justify-between border-t py-3 gap-3"><span className="min-w-0 break-words">{index + 1}. {v.store_name}</span><strong className="text-emerald-700 shrink-0">${Number(v.gmv).toLocaleString('es-UY')}</strong></div>)}
+            </div>
             <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
               <h2 className="text-xl font-bold text-gray-900 mb-4">Buy Box Analytics</h2>
               <AdminBuyBox />
