@@ -1,3 +1,5 @@
+import { appendSpecializedHomeCategories, navigationCategories } from '../config/categoryModules';
+import { useCategoryModules } from '../hooks/useCategoryModules';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, Truck, Shield, Package, ShoppingCart, Sparkles, Radio, GraduationCap, Archive, Scale } from 'lucide-react';
 import { useState, useEffect, useMemo, lazy, Suspense, useRef } from 'react';
@@ -199,13 +201,13 @@ function parseHomeCategories(json?: string, allCategories: any[] = []): any[] {
   try {
     if (!json) {
       return allCategories
-        .filter(c => c.is_active !== false)
+        .filter(c => c.is_active !== false && !c.parent_id)
         .slice(0, 5);
     }
     const parsed = JSON.parse(json);
     if (!Array.isArray(parsed) || parsed.length === 0) {
       return allCategories
-        .filter(c => c.is_active !== false)
+        .filter(c => c.is_active !== false && !c.parent_id)
         .slice(0, 5);
     }
     const activeConfigs = parsed
@@ -234,7 +236,7 @@ function parseHomeCategories(json?: string, allCategories: any[] = []): any[] {
       .filter(Boolean);
   } catch {
     return allCategories
-      .filter(c => c.is_active !== false)
+      .filter(c => c.is_active !== false && !c.parent_id)
       .slice(0, 5);
   }
 }
@@ -243,6 +245,7 @@ export default function Home() {
   const { settings } = useSiteSettings();
   const { banners, loading: bannersLoading } = useBanners();
   const { categories, loading: catsLoading } = useCategories();
+  const categoryModules = useCategoryModules();
   const { country } = useLocale();
 
   const { products: featured, loading: featuredLoading } = useProductCards({ featured: true, limit: 10, skipCount: true });
@@ -267,10 +270,10 @@ export default function Home() {
   }, [featured]);
 
 
-  const displayedCategories = useMemo(() =>
-    parseHomeCategories(settings['home_categories_config_json'], categories),
-    [settings['home_categories_config_json'], categories]
-  );
+  const displayedCategories = useMemo(() => {
+    const visible = navigationCategories(categories,Object.fromEntries(categories.map(c=>[c.id,c.published_products_count || 0])),categories,categoryModules.modules);
+    return appendSpecializedHomeCategories<any>(parseHomeCategories(settings['home_categories_config_json'],visible),visible,categoryModules.modules);
+  }, [settings['home_categories_config_json'], categories, categoryModules.modules]);
 
   const categoriesContainerRef = useRef<HTMLDivElement>(null);
   const [showLeftCats, setShowLeftCats] = useState(false);

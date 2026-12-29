@@ -1,3 +1,4 @@
+import CategoryModuleSettings from '../../components/admin/CategoryModuleSettings';
 import { invalidateInternationalSettingsCache } from '../../hooks/useInternationalSettings';
 import { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -480,7 +481,7 @@ export default function AdminSettings() {
   const { updateFeatureToggle } = useFeatures();
 
   useEffect(() => {
-    if (currentTab === 'modules' && !isSuperAdmin) setSearchParams({ tab: 'general' }, { replace: true });
+    if ((currentTab === 'modules' || currentTab === 'categories') && !isSuperAdmin) setSearchParams({ tab: 'general' }, { replace: true });
   }, [currentTab, isSuperAdmin, setSearchParams]);
 
   const [registeringPush, setRegisteringPush] = useState(false);
@@ -1063,6 +1064,7 @@ export default function AdminSettings() {
             className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2.5 text-sm font-bold text-gray-900 dark:text-white shadow-2xs focus:ring-2 focus:ring-[#f00856] outline-none min-h-[44px] cursor-pointer"
           >
             <option value="general">Store Details / General</option>
+            {isSuperAdmin && <option value="categories">Categorías de Collectibles</option>}
             {isSuperAdmin && <option value="modules">Módulos & Plugins (On/Off)</option>}
             <option value="internacional">Compras Internacionales (Publicación y Cupos)</option>
             <option value="appearance">Theme Builder & Identidad</option>
@@ -1078,6 +1080,7 @@ export default function AdminSettings() {
         <div className="hidden sm:grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2 bg-gray-50 dark:bg-slate-900/60 p-2 rounded-2xl border border-gray-200 dark:border-slate-800">
           {[
             { key: 'general', label: 'General', icon: Store },
+            ...(isSuperAdmin ? [{ key: 'categories', label: 'Categorías', icon: Tag }] : []),
             ...(isSuperAdmin ? [{ key: 'modules', label: 'Módulos & Plugins', icon: Sliders }] : []),
             { key: 'internacional', label: 'Internacional', icon: Globe },
             { key: 'appearance', label: 'Theme Builder', icon: LayoutTemplate },
@@ -1110,6 +1113,10 @@ export default function AdminSettings() {
           })}
         </div>
       </div>
+
+      {currentTab === 'categories' && isSuperAdmin && (
+        <div className="max-w-2xl"><CategoryModuleSettings collectibles /></div>
+      )}
 
       {/* General Settings */}
       {currentTab === 'general' && (

@@ -1,3 +1,4 @@
+import CategoryModuleSettings from '../../components/admin/CategoryModuleSettings';
 import { useState, useEffect } from 'react';
 import { supabase } from '../../lib/supabase';
 import { Shield, ShieldCheck, Store, Star, Share2, Search, RefreshCw, UserCog, Clock, ChevronDown, Trash2, Lock, Unlock, CheckCircle2, XCircle } from 'lucide-react';
@@ -878,6 +879,8 @@ export default function AdminUsers() {
                 </div>
                 <p className="text-[11px] text-gray-500">Pausar oculta sus tiendas e impide nuevas compras sin eliminar productos ni pedidos.</p>
               </div>
+
+              {selectedVendorUser?.vendor_info && <CategoryModuleSettings key={selectedVendorUser.id} vendorId={selectedVendorUser.id} storeType={vendorModalForm.storeType} />}
 
               {/* TIPO DE TIENDA */}
               <div className="pt-3 border-t border-gray-100 space-y-3">

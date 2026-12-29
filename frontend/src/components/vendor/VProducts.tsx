@@ -1,3 +1,6 @@
+import CategoryTreePicker from '../../components/CategoryTreePicker';
+import { useCategoryModules } from '../../hooks/useCategoryModules';
+import { selectableCategories, orderedCategoryOptions } from '../../config/categoryModules';
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { supabase } from '../../lib/supabase';
 import { Plus, Pencil, Trash2, Search, Eye, X, Upload, Download, Save, AlertCircle, AlertTriangle, Check, Loader2, ImageIcon, ChevronUp, ChevronDown, Trash, Copy } from 'lucide-react';
@@ -144,11 +147,14 @@ export default function VProducts() {
   const [filterBrand, setFilterBrand] = useState<string>('');
   
   const [categories, setCategories] = useState<any[]>([]);
+  const [originalCategoryIds, setOriginalCategoryIds] = useState<string[]>([]);
   const [brands, setBrands] = useState<any[]>([]);
   const [tags, setTags] = useState<any[]>([]);
   const [activeStores, setActiveStores] = useState<any[]>([]);
   const [storeBrands, setStoreBrands] = useState<any[]>([]);
   const [vendorStoreType, setVendorStoreType] = useState<StoreType>('standard');
+  const moduleSettings = useCategoryModules(user?.id);
+  const allowedCategories = selectableCategories(categories, moduleSettings.modules, vendorStoreType, moduleSettings.overrides);
   
   const [form, setForm] = useState({
     title: '', slug: '', description: '', short_description: '',
@@ -310,7 +316,7 @@ export default function VProducts() {
 
   async function fetchMeta() {
     const [{ data: cats }, { data: brs }, { data: lics }, { data: tgs }, { data: strs }, { data: stBrs }] = await Promise.all([
-      supabase.from('categories').select('id, name, slug, status, parent_id').or(`owner_vendor_id.eq.${user?.id},status.eq.approved`).order('sort_order'),
+      supabase.from('categories').select('id, name, slug, status, parent_id, sort_order, is_active').or(`owner_vendor_id.eq.${user?.id},status.eq.approved`).order('sort_order'),
       supabase.from('brands').select('id, name, status, brand_type, is_vendor_selectable').eq('status', 'approved').order('name'),
       supabase.from('licenses').select('id, name, slug').eq('is_active', true).order('name'),
       supabase.from('tags').select('id, name').order('name'),
@@ -355,6 +361,7 @@ export default function VProducts() {
 
   function openCreate() {
     setEditing(null);
+    setOriginalCategoryIds([]);
     setForm({ 
       title: '', slug: '', description: '', short_description: '', base_price: '', compare_at_price: '', 
       sku: `${Date.now()}`, stock: '10', status: 'published', badge: '', is_featured: false, is_active: true, 
@@ -384,6 +391,7 @@ export default function VProducts() {
        supabase.from('product_tags').select('tags(id, name)').eq('product_id', product.id)
     ]);
 
+    setOriginalCategoryIds([...new Set([product.category?.id || (product as any).category_id, ...(pCats?.map(c => c.category_id) || [])].filter(Boolean))] as string[]);
     const existingCardDetails = (product as any).metadata?.card_details || {};
 
     const { data: prodWeightRow } = await supabase
@@ -435,7 +443,7 @@ export default function VProducts() {
         rarity: existingCardDetails.rarity || '',
         language: existingCardDetails.language || 'Español'
       },
-      categories: pCats?.map(c => c.category_id) || [],
+      categories: [...new Set([product.category?.id || (product as any).category_id, ...(pCats?.map(c => c.category_id) || [])].filter(Boolean))] as string[],
       tags: (pTags as any)?.map((t:any) => t.tags.name) || [],
       brands: product.brand?.id ? [product.brand.id] : [],
       gallery: product.images?.slice(1) || []
@@ -445,6 +453,15 @@ export default function VProducts() {
 
   async function handleSave() {
     setValidationErrors([]);
+    if (moduleSettings.loading || moduleSettings.error) { toast.error('La configuración de categorías no está disponible.'); return; }
+    const previousPrimary = originalCategoryIds[0];
+    if (editing && previousPrimary && previousPrimary !== form.categories[0] && form.categories.includes(previousPrimary) && !allowedCategories.some(c => c.id === previousPrimary)) {
+      toast.error('Conservá la categoría principal existente o quitála explícitamente antes de cambiar la principal. El módulo está deshabilitado.'); return;
+    }
+    if (form.categories.some(id => !allowedCategories.some(c => c.id === id) && !(editing && originalCategoryIds.includes(id)))) {
+      toast.error('Hay categorías que no están habilitadas para esta tienda.'); return;
+    }
+
     setTextDuplicateWarning(null);
 
     // 1. Run central validation engine
@@ -546,7 +563,7 @@ export default function VProducts() {
         : null;
       const updatedMetadata: Record<string, any> = {
         ...currentMetadata,
-        ...(vendorStoreType === 'tcg' ? { card_details: form.card_details } : {})
+        ...((isSportsCardCategory(form.categories[0], categories) || isTCGCategory(form.categories[0], categories)) ? { card_details: form.card_details } : {})
       };
       if (parsedDacType !== null && Number.isInteger(parsedDacType) && parsedDacType >= 1 && parsedDacType <= 9) {
         updatedMetadata.dac_package_type = parsedDacType;
@@ -650,19 +667,22 @@ export default function VProducts() {
         if (varErr) throw varErr;
       }
 
-      // Junctions
-      await Promise.all([
-        supabase.from('product_categories').delete().eq('product_id', productId),
-        supabase.from('product_tags').delete().eq('product_id', productId)
-      ]);
-
-      if (form.categories.length > 0) {
-        const { error: insCatErr } = await supabase.from('product_categories').upsert(
-          form.categories.map(cid => ({ product_id: productId, category_id: cid })),
-          { onConflict: 'product_id,category_id', ignoreDuplicates: true }
-        );
-        if (insCatErr) throw insCatErr;
+      // Preserve existing links, including categories from disabled modules.
+      const { data: currentLinks, error: currentLinksError } = await supabase.from('product_categories').select('category_id').eq('product_id', productId);
+      if (currentLinksError) throw currentLinksError;
+      const currentIds = new Set((currentLinks || []).map(c => c.category_id));
+      const addedIds = form.categories.filter(id => !currentIds.has(id));
+      const removedIds = [...currentIds].filter(id => !form.categories.includes(id));
+      if (addedIds.length) {
+        const { error } = await supabase.from('product_categories').upsert(addedIds.map(category_id => ({product_id:productId,category_id})),{onConflict:'product_id,category_id',ignoreDuplicates:true});
+        if (error) throw error;
       }
+      if (removedIds.length) {
+        const { error } = await supabase.from('product_categories').delete().eq('product_id',productId).in('category_id',removedIds);
+        if (error) throw error;
+      }
+      const { error: delTagsError } = await supabase.from('product_tags').delete().eq('product_id',productId);
+      if (delTagsError) throw delTagsError;
 
       // Handle Tags (Ensure they exist)
       if (form.tags.length > 0) {
@@ -774,20 +794,13 @@ export default function VProducts() {
       
       // Handle special fields
       if (field === 'category_id') {
-        const { error } = await supabase.from('product_categories').delete().eq('product_id', id);
-        if (error) throw error;
-        
-        if (value) {
-          const { error: insErr } = await supabase.from('product_categories').insert({ product_id: id, category_id: value });
-          if (insErr) throw insErr;
-          
-          const productUpdates: any = { category_id: value };
-          const { error: updErr } = await supabase.from('products').update(productUpdates).eq('id', id).select().single();
-          if (updErr) throw updErr;
-        } else {
-          const { error: updErr2 } = await supabase.from('products').update({ category_id: null }).eq('id', id).select().single();
-          if (updErr2) throw updErr2;
-        }
+        if (moduleSettings.loading || moduleSettings.error || !value || !allowedCategories.some(c=>c.id===value)) throw new Error('Seleccioná una categoría habilitada.');
+        const { error: updateError } = await supabase.from('products').update({category_id:value}).eq('id',id).select().single();
+        if (updateError) throw updateError;
+        const { error: insertError } = await supabase.from('product_categories').upsert({product_id:id,category_id:value},{onConflict:'product_id,category_id',ignoreDuplicates:true});
+        if (insertError) throw insertError;
+        const { error: deleteError } = await supabase.from('product_categories').delete().eq('product_id',id).neq('category_id',value);
+        if (deleteError) throw deleteError;
       } else if (field === 'stock') {
         const { data: vars } = await supabase.from('product_variants').select('id').eq('product_id', id).limit(1);
         if (vars && vars.length > 0) {
@@ -1137,9 +1150,13 @@ export default function VProducts() {
     try {
        for (const id of selectedProducts) {
           if (field === 'category_id') {
-             await supabase.from('product_categories').delete().eq('product_id', id);
-             await supabase.from('product_categories').insert({ product_id: id, category_id: value });
-             await supabase.from('products').update({ category_id: value }).eq('id', id);
+             if (moduleSettings.loading || moduleSettings.error || !allowedCategories.some(c=>c.id===value)) throw new Error('Seleccioná una categoría habilitada.');
+             const {error: updateError} = await supabase.from('products').update({category_id:value}).eq('id',id).select().single();
+             if (updateError) throw updateError;
+             const {error: insertError} = await supabase.from('product_categories').upsert({product_id:id,category_id:value},{onConflict:'product_id,category_id',ignoreDuplicates:true});
+             if (insertError) throw insertError;
+             const {error: deleteError} = await supabase.from('product_categories').delete().eq('product_id',id).neq('category_id',value);
+             if (deleteError) throw deleteError;
           } else {
              await supabase.from('products').update({ [field]: value }).eq('id', id);
           }
@@ -1356,7 +1373,7 @@ export default function VProducts() {
                <div className="flex gap-2 text-xs font-bold text-gray-500">
                   <select className="border-gray-200 border rounded px-2 py-1 text-xs outline-none bg-white" value={filterCategory} onChange={e => { setFilterCategory(e.target.value); setCurrentPage(1); }}>
                     <option value="">Todas las categorías</option>
-                    {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    {orderedCategoryOptions(categories).map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
                   </select>
                   <select className="border-gray-200 border rounded px-2 py-1 text-xs outline-none bg-white" value={filterBrand} onChange={e => { setFilterBrand(e.target.value); setCurrentPage(1); }}>
                     <option value="">Todas las marcas</option>
@@ -1372,7 +1389,7 @@ export default function VProducts() {
                  <BulkPriceBar selectedProductIds={selectedProducts} vendorId={user?.id} onComplete={fetchProducts} />
                  <select className="border-blue-200 border rounded text-xs p-1 text-blue-700 bg-white" onChange={(e) => { handleBulkUpdate('category_id', e.target.value); e.target.value = ''; }}>
                    <option value="">Cambiar Categoría</option>
-                   {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                   {orderedCategoryOptions(allowedCategories,categories).map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
                  </select>
                  <select className="border-blue-200 border rounded text-xs p-1 text-blue-700 bg-white" onChange={(e) => { handleBulkUpdate('brand_id', e.target.value); e.target.value = ''; }}>
                    <option value="">Cambiar Marca</option>
@@ -1573,8 +1590,8 @@ export default function VProducts() {
                          onBlur={() => setInlineEdit(null)}
                          onClick={e => e.stopPropagation()}
                        >
-                         <option value="">- Sin Categoría -</option>
-                         {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                         <option value="">Seleccionar categoría</option>
+                         {orderedCategoryOptions(allowedCategories,categories).map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
                        </select>
                      ) : (
                        primaryCat?.name || '-'
@@ -1918,7 +1935,7 @@ export default function VProducts() {
                           })()}
 
                          {/* 🃏 CARD DETAILS (TCG STORE & SPECIALIZED CATEGORIES) */}
-                         {vendorStoreType === 'tcg' && (
+                         {(
                             <CardDetailsFormSection
                               categoryId={form.categories[0] || form.category_id}
                               categories={categories}
@@ -2069,17 +2086,11 @@ export default function VProducts() {
                                     {getFieldError('categories')}
                                  </p>
                               )}
-                              <div className={`border rounded-md max-h-48 overflow-y-auto p-2 bg-gray-50/30 ${getFieldError('categories') ? 'border-red-400 ring-1 ring-red-200' : ''}`}>
-                                 {categories.map(cat => (
-                                    <label key={cat.id} className="flex items-center gap-2 py-1 px-1 hover:bg-white rounded transition-colors cursor-pointer text-xs">
-                                       <input type="checkbox" checked={form.categories.includes(cat.id)} onChange={() => {
-                                         toggleCategory(cat.id);
-                                         if (validationErrors.some(e => e.field === 'categories')) setValidationErrors(prev => prev.filter(e => e.field !== 'categories'));
-                                       }} className="rounded border-gray-300 text-blue-600" />
-                                       {cat.name}
-                                    </label>
-                                 ))}
-                              </div>
+ <CategoryTreePicker categories={categories} allowed={allowedCategories} selected={form.categories} disabled={moduleSettings.loading || moduleSettings.error} onChange={ids => {
+                                   setForm(prev => ({...prev, categories: ids, category_id: ids[0] || ''}));
+                                   setValidationErrors(prev => prev.filter(e => e.field !== 'categories'));
+                                 }}/>
+                             {moduleSettings.error && <p className="text-xs text-red-600">No se pudo cargar la configuración de categorías. Recargá la página.</p>}
                                {vendorPermissions.can_request_categories ? (
                                  <div className="flex gap-2">
                                    <input 

@@ -1,3 +1,4 @@
+import CategoryNavigationTree from '../components/CategoryNavigationTree';
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useParams, Link, useSearchParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
@@ -141,11 +142,12 @@ export default function VendorStorefront() {
         const { data, error } = await supabase
           .from('categories')
           .select(`
-            id, name, slug, parent_id,
+            id, name, slug, parent_id, status, is_active,
             product_categories!inner(
               product:products!inner(id)
             )
           `)
+          .eq('is_active', true).eq('status', 'approved')
           .eq('product_categories.product.vendor_store_id', store.id)
           .eq('product_categories.product.is_active', true)
           .eq('product_categories.product.status', 'published');
@@ -179,22 +181,17 @@ export default function VendorStorefront() {
       activeMap.set(c.id, { ...c, count: c.count });
     });
 
-    // Make sure all parent categories of active categories are also included
-    vendorCategories.forEach(c => {
-      if (c.parent_id) {
-        let parent = activeMap.get(c.parent_id);
-        if (!parent) {
-          const originalParent = allCategories.find(ac => ac.id === c.parent_id);
-          if (originalParent) {
-            activeMap.set(c.parent_id, {
-              id: originalParent.id,
-              name: originalParent.name,
-              slug: originalParent.slug,
-              parent_id: originalParent.parent_id,
-              count: 0
-            });
-          }
-        }
+    // Include every ancestor so deeply nested cards remain navigable.
+    const allById = new Map(allCategories.map(c=>[c.id,c]));
+    vendorCategories.forEach(c=>{
+      let id = c.parent_id;
+      const visited = new Set<string>();
+      while(id && !visited.has(id)) {
+        visited.add(id);
+        const parent = allById.get(id);
+        if (!parent) break;
+        if (!activeMap.has(id)) activeMap.set(id,{...parent,count:0});
+        id = parent.parent_id;
       }
     });
 
@@ -207,10 +204,11 @@ export default function VendorStorefront() {
       counts[c.id] = c.count;
     });
 
-    const getRollupCount = (catId: string) => {
+    const getRollupCount = (catId: string, visited = new Set<string>()): number => {
+      if (visited.has(catId)) return 0;
       const direct = counts[catId] || 0;
       const children = visibleCategories.filter(c => c.parent_id === catId);
-      const childrenSum = children.reduce((sum, child) => sum + child.count, 0);
+      const childrenSum = children.reduce((sum, child) => sum + getRollupCount(child.id,new Set([...visited,catId])), 0);
       return direct + childrenSum;
     };
 
@@ -398,82 +396,8 @@ export default function VendorStorefront() {
             <span className="text-[10px] font-mono shrink-0 ml-2">[{totalProducts}]</span>
           </button>
 
-          {categoriesLoading ? (
-            [...Array(4)].map((_, i) => <div key={i} className="h-6 bg-white/5 rounded animate-pulse" />)
-          ) : (
-            (() => {
-              const parentCategories = visibleCategories.filter(c => c.parent_id === null);
-              return parentCategories.map(parent => {
-                const subcategories = visibleCategories.filter(sub => sub.parent_id === parent.id);
-                const isParentActive = categorySlug === parent.slug;
-                const isAnySubActive = subcategories.some(sub => categorySlug === sub.slug);
-                const isExpanded = expandedCategoryId === parent.id;
-                const count = categoryCounts[parent.id] || 0;
-
-                return (
-                  <div key={parent.id} className="flex flex-col">
-                    <button
-                      onClick={() => {
-                        setExpandedCategoryId(prev => prev === parent.id ? null : parent.id);
-                        handleCategorySelect(parent.slug);
-                      }}
-                      className={`w-full flex items-center justify-between text-left py-1 text-xs transition-all ${
-                        isParentActive || isAnySubActive
-                          ? 'text-white font-bold'
-                          : 'text-slate-400 hover:text-white font-medium'
-                      }`}
-                    >
-                      <div className="flex items-center gap-1 min-w-0 pr-2">
-                        <span className="truncate">{parent.name}</span>
-                        {subcategories.length > 0 && (
-                          <ChevronRight 
-                            className={`w-3 h-3 text-slate-500 shrink-0 transition-transform duration-200 ${
-                              isExpanded ? 'rotate-90 text-white' : ''
-                            }`} 
-                          />
-                        )}
-                      </div>
-                      <span className={`text-[10px] font-mono shrink-0 ml-2 ${isParentActive || isAnySubActive ? 'text-[#f00856]' : 'text-slate-500'}`} style={(isParentActive || isAnySubActive) && isOfficial ? { color: accentColor } : undefined}>
-                        [{count}]
-                      </span>
-                    </button>
- 
-                    <div className={`category-accordion-wrapper ${isExpanded ? 'category-accordion-wrapper--open' : ''}`}>
-                      <div className="category-accordion-content">
-                        {isExpanded && subcategories.length > 0 && (
-                          <div className="pl-3 flex flex-col gap-1 border-l border-white/5 ml-1.5 mt-0.5 mb-1">
-                            {subcategories.map((sub, index) => {
-                              const isSubActive = categorySlug === sub.slug;
-                              return (
-                                <button
-                                  key={sub.id}
-                                  onClick={() => handleCategorySelect(sub.slug)}
-                                  className={`subcategory-stagger-item w-full flex items-center justify-between text-left text-xs py-0.5 transition-all ${
-                                    isSubActive
-                                      ? 'text-[#f00856] font-bold'
-                                      : 'text-slate-400 hover:text-white font-medium'
-                                  }`}
-                                  style={{ 
-                                    animationDelay: `${index * 15}ms`,
-                                    color: isSubActive && isOfficial ? accentColor : undefined
-                                  }}
-                                >
-                                  <span className="text-[11px] truncate pr-2">{sub.name}</span>
-                                  <span className="text-[10px] font-mono shrink-0 text-slate-500">
-                                    [{sub.count}]
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              });
-            })()
-          )}
+          {categoriesLoading ? [...Array(4)].map((_,i)=><div key={i} className="h-6 bg-white/5 rounded animate-pulse"/>)
+            : <CategoryNavigationTree categories={visibleCategories} counts={categoryCounts} selectedSlug={categorySlug} expandedId={expandedCategoryId} onSelect={handleCategorySelect} onExpand={setExpandedCategoryId} accentColor={isOfficial?accentColor:undefined}/>}
         </div>
       </div>
 

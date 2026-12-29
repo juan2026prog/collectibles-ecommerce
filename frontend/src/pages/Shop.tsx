@@ -1,3 +1,4 @@
+import CategoryNavigationTree from '../components/CategoryNavigationTree';
 import { Link, useSearchParams, useNavigate, useParams, useLocation } from 'react-router-dom';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { ChevronRight, ChevronLeft, SlidersHorizontal, X, Search, Store, ExternalLink, Loader2 } from 'lucide-react';
@@ -270,6 +271,8 @@ export default function Shop({ isInternational }: { isInternational?: boolean } 
     : (currentBrand && mappings.length > 0
         ? categories.filter(c => mappings.some(m => m.category_id === c.id && m.brand_id === currentBrand.id) || c.id === currentCategory?.id)
         : categories);
+
+  const navigationTaxonomy = visibleCategories;
 
   const effectiveCatsLoading = isInternational ? intlCatsLoading : catsLoading;
 
@@ -685,108 +688,7 @@ export default function Shop({ isInternational }: { isInternational?: boolean } 
 
           {effectiveCatsLoading
             ? [...Array(5)].map((_, i) => <div key={i} className="h-6 bg-white/5 rounded animate-pulse" />)
-            : (() => {
-                const parentCategories = visibleCategories.filter(c => c.parent_id === null && c.status === 'approved' && (categoryFacets[c.id] || 0) > 0);
-                return parentCategories.map(parent => {
-                  const children = visibleCategories.filter(
-                    sub => sub.parent_id === parent.id && sub.status === 'approved' && (categoryFacets[sub.id] || 0) > 0
-                  );
-                  const isParentActive = categorySlug === parent.slug;
-                  const isAnySubActive = children.some(sub => categorySlug === sub.slug || visibleCategories.some(grand => grand.parent_id === sub.id && categorySlug === grand.slug));
-                  const isExpanded = expandedCategoryId === parent.id || isParentActive || isAnySubActive;
-
-                  return (
-                    <div key={parent.id} className="flex flex-col">
-                      {/* Parent Row */}
-                      <button
-                        onClick={() => {
-                          setExpandedCategoryId(prev => prev === parent.id ? null : parent.id);
-                          handleCategorySelect(parent.slug);
-                        }}
-                        className={`w-full flex items-center justify-between text-left py-1 text-xs transition-all ${
-                          isParentActive || isAnySubActive
-                            ? 'text-white font-bold'
-                            : 'text-slate-400 hover:text-white font-medium'
-                        }`}
-                      >
-                        <div className="flex items-center gap-1 min-w-0 pr-2">
-                          <span className="truncate">{parent.name}</span>
-                          {children.length > 0 && (
-                            <ChevronRight 
-                              className={`w-3 h-3 text-slate-500 shrink-0 transition-transform duration-200 ${
-                                isExpanded ? 'rotate-90 text-white' : ''
-                              }`} 
-                            />
-                          )}
-                        </div>
-                        <span className={`text-[10px] font-mono shrink-0 ml-2 ${isParentActive || isAnySubActive ? 'text-[#f00856]' : 'text-slate-500'}`}>
-                          [{categoryFacets[parent.id] ?? 0}]
-                        </span>
-                      </button>
-
-                      {/* Accordion container */}
-                      <div className={`category-accordion-wrapper ${isExpanded ? 'category-accordion-wrapper--open' : ''}`}>
-                        <div className="category-accordion-content">
-                          {isExpanded && children.length > 0 && (
-                            <div className="pl-3 flex flex-col gap-1 border-l border-white/5 ml-1.5 mt-0.5 mb-1">
-                              {children.map((sub, index) => {
-                                const isSubActive = categorySlug === sub.slug;
-                                const grandchildren = visibleCategories.filter(g => g.parent_id === sub.id && g.status === 'approved' && (categoryFacets[g.id] || 0) > 0);
-                                const isAnyGrandActive = grandchildren.some(g => categorySlug === g.slug);
-
-                                return (
-                                  <div key={sub.id} className="flex flex-col">
-                                    <button
-                                      onClick={() => handleCategorySelect(sub.slug)}
-                                      className={`subcategory-stagger-item w-full flex items-center justify-between text-left text-xs py-0.5 transition-all ${
-                                        isSubActive || isAnyGrandActive
-                                          ? 'text-[#f00856] font-bold'
-                                          : 'text-slate-400 hover:text-white font-medium'
-                                      }`}
-                                      style={{ animationDelay: `${index * 15}ms` }}
-                                    >
-                                      <span className="text-[11px] truncate pr-2">{sub.name}</span>
-                                      <span className="text-[10px] font-mono shrink-0">
-                                        [{categoryFacets[sub.id] ?? 0}]
-                                      </span>
-                                    </button>
-
-                                    {/* Grandchildren (e.g. Comics -> Marvel) */}
-                                    {grandchildren.length > 0 && (
-                                      <div className="pl-2 border-l border-[#f00856]/20 ml-1.5 my-0.5 flex flex-col gap-0.5">
-                                        {grandchildren.map(grand => {
-                                          const isGrandActive = categorySlug === grand.slug;
-                                          return (
-                                            <button
-                                              key={grand.id}
-                                              onClick={() => handleCategorySelect(grand.slug)}
-                                              className={`w-full flex items-center justify-between text-left text-[11px] py-0.5 transition-all ${
-                                                isGrandActive
-                                                  ? 'text-[#f00856] font-bold'
-                                                  : 'text-slate-400 hover:text-white font-normal'
-                                              }`}
-                                            >
-                                              <span className="truncate pr-2">{grand.name}</span>
-                                              <span className="text-[9px] font-mono shrink-0">
-                                                [{categoryFacets[grand.id] ?? 0}]
-                                              </span>
-                                            </button>
-                                          );
-                                        })}
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                });
-              })()
-          }
+            : <CategoryNavigationTree categories={navigationTaxonomy.filter(c=>c.status==='approved')} counts={categoryFacets} selectedSlug={categorySlug} expandedId={expandedCategoryId} onSelect={handleCategorySelect} onExpand={setExpandedCategoryId}/>}
         </div>
       </div>
 

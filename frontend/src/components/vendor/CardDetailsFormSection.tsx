@@ -45,12 +45,12 @@ export const CardDetailsFormSection: React.FC<CardDetailsFormSectionProps> = ({
               {isSports ? 'SPORTS CARDS — DETALLES DE LA CARTA' : 'TCG — DETALLES DEL JUEGO DE CARTAS'}
             </h4>
             <p className="text-[10px] text-emerald-200/80">
-              Atributos dinámicos especializados para tiendas y coleccionistas TCG.
+              Atributos especializados según la categoría del producto.
             </p>
           </div>
         </div>
         <span className="text-[10px] font-black uppercase tracking-wider bg-emerald-500/30 border border-emerald-400/40 text-emerald-100 px-2.5 py-1 rounded-full">
-          TCG Store Enabled
+          Categoría especializada
         </span>
       </div>
 

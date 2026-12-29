@@ -1,3 +1,4 @@
+import CategoryModuleSettings from '../../components/admin/CategoryModuleSettings';
 import { uploadPublicMedia } from '../../lib/persistentMediaUpload';
 import { useState, useEffect } from 'react';
 import { supabase } from '../../lib/supabase';
@@ -24,7 +25,7 @@ export default function AdminCategories() {
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<any>(null);
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('list');
-  const [form, setForm] = useState({ name: '', slug: '', image_url: '', sort_order: 0, ml_category_id: '', parent_id: '', is_active: true, subtitle: '', badge: '', mobile_image_url: '' });
+  const [form, setForm] = useState({ name: '', slug: '', image_url: '', sort_order: 0, ml_category_id: '', parent_id: '', is_active: true, status: 'approved', subtitle: '', badge: '', mobile_image_url: '' });
 
   const [uploadingImage, setUploadingImage] = useState(false);
   const [showMediaPicker, setShowMediaPicker] = useState(false);
@@ -124,8 +125,8 @@ export default function AdminCategories() {
     };
   }
 
-  function openCreate() { setEditing(null); setForm({ name: '', slug: '', image_url: '', sort_order: 0, ml_category_id: '', parent_id: '', is_active: true, subtitle: '', badge: '', mobile_image_url: '' }); setShowForm(true); }
-  function openEdit(c: any) { setEditing(c); setForm({ name: c.name, slug: c.slug, image_url: c.image_url || '', sort_order: c.sort_order, ml_category_id: c.metadata?.ml_category_id || '', parent_id: c.parent_id || '', is_active: c.is_active ?? true, subtitle: c.metadata?.subtitle || '', badge: c.metadata?.badge || '', mobile_image_url: c.metadata?.mobile_image_url || '' }); setShowForm(true); }
+  function openCreate() { setEditing(null); setForm({ name: '', slug: '', image_url: '', sort_order: 0, ml_category_id: '', parent_id: '', is_active: true, status: 'approved', subtitle: '', badge: '', mobile_image_url: '' }); setShowForm(true); }
+  function openEdit(c: any) { setEditing(c); setForm({ name: c.name, slug: c.slug, image_url: c.image_url || '', sort_order: c.sort_order, ml_category_id: c.metadata?.ml_category_id || '', parent_id: c.parent_id || '', is_active: c.is_active ?? true, status: c.status || 'pending_review', subtitle: c.metadata?.subtitle || '', badge: c.metadata?.badge || '', mobile_image_url: c.metadata?.mobile_image_url || '' }); setShowForm(true); }
 
   async function handleSave() {
     const payload = { 
@@ -135,6 +136,7 @@ export default function AdminCategories() {
       sort_order: form.sort_order,
       parent_id: form.parent_id || null,
       is_active: form.is_active,
+      status: form.status,
       metadata: { 
         ml_category_id: form.ml_category_id || null,
         subtitle: form.subtitle || null,
@@ -142,8 +144,8 @@ export default function AdminCategories() {
         mobile_image_url: form.mobile_image_url || null
       }
     };
-    if (editing) await supabase.from('categories').update(payload).eq('id', editing.id);
-    else await supabase.from('categories').insert(payload);
+    const {error} = editing ? await supabase.from('categories').update(payload).eq('id', editing.id) : await supabase.from('categories').insert(payload);
+    if (error) { toast.error(error.message); return; }
     setShowForm(false); 
     fetch();
     toast.success(editing ? 'Categoría actualizada' : 'Categoría creada');
@@ -151,7 +153,8 @@ export default function AdminCategories() {
 
   async function handleDelete(id: string) {
     if (!(await confirm('¿Eliminar esta categoría permanentemente?', { danger: true }))) return;
-    await supabase.from('categories').delete().eq('id', id);
+    const {error} = await supabase.from('categories').delete().eq('id', id);
+    if (error) { toast.error(error.message); return; }
     fetch();
     toast.success('Categoría eliminada');
   }
@@ -195,6 +198,7 @@ export default function AdminCategories() {
         </div>
       </div>
 
+      <div className="mb-5"><CategoryModuleSettings /></div>
       {viewMode === 'list' ? (
         <div className="bg-white rounded-xl border border-gray-200 overflow-hidden shadow-sm">
           <table className="min-w-full divide-y divide-gray-200">
@@ -470,12 +474,18 @@ export default function AdminCategories() {
                   <p className="text-xs text-gray-500">Si desmarcas esta opción, la categoría no se mostrará a los clientes.</p>
                 </div>
               </div>
+              <label className="block text-xs font-bold text-gray-700">Estado de aprobación
+                <select className="form-input w-full mt-1" value={form.status} onChange={e=>setForm({...form,status:e.target.value})}>
+                  <option value="approved">Aprobada</option><option value="pending_review">Pendiente de revisión</option>
+                  {form.status !== 'approved' && form.status !== 'pending_review' && <option value={form.status}>{form.status}</option>}
+                </select>
+              </label>
               <div className="bg-yellow-50 p-4 rounded-xl border border-yellow-200">
                  <label className="block text-xs font-black text-yellow-800 uppercase tracking-widest mb-1.5">Categoría Padre</label>
                  <select className="form-input w-full border-yellow-300 focus:ring-yellow-500 focus:border-yellow-500" value={form.parent_id} onChange={e => setForm({...form, parent_id: e.target.value})}>
                     <option value="">(Ninguna - Es categoría raíz)</option>
-                    {categories.filter(c => c.id !== editing?.id && c.level === 0).map(c => (
-                       <option key={c.id} value={c.id}>{c.name}</option>
+                    {categories.filter(c => c.id !== editing?.id && !editing?.subcategoryIds?.includes(c.id)).map(c => (
+                       <option key={c.id} value={c.id}>{'— '.repeat(c.level || 0)}{c.name}</option>
                     ))}
                  </select>
               </div>
