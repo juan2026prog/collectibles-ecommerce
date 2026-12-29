@@ -1,15 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { useSearchParams, useNavigate } from 'react-router-dom';
-import { Store, ShieldCheck, CreditCard, Link2, Trophy, Tag, Truck, Award, Sliders, AlertTriangle, FileText, Sparkles } from 'lucide-react';
+import { useSearchParams, useNavigate, Link } from 'react-router-dom';
+import { Store, ShieldCheck, CreditCard, Link2, Trophy, Tag, Truck, Award, Sliders, AlertTriangle, FileText, Sparkles, ExternalLink } from 'lucide-react';
 import AdminVendors from './AdminVendors';
 import AdminVendorKyc from './AdminVendorKyc';
 import AdminVendorsOnboarding from '../../components/admin/AdminVendorsOnboarding';
 import AdminVendorPayouts from './AdminVendorPayouts';
-import AdminLogisticsConnections from './AdminLogisticsConnections';
 import AdminMercadoLibre from './AdminMercadoLibre';
 import AdminBuyBox from './AdminBuyBox';
 import AdminCatalogCenter from './AdminCatalogCenter';
-import AdminLogisticsLabels from '../../components/admin/AdminLogisticsLabels';
 import AdminOfficialStores from './AdminOfficialStores';
 import AdminLegalDocuments from '../../components/admin/AdminLegalDocuments';
 import { useFeatures } from '../../contexts/FeatureToggleContext';
@@ -104,17 +102,47 @@ export default function AdminMarketplace() {
         {currentTab === 'kyc' && <AdminVendorKyc />}
         {currentTab === 'stores' && <AdminOfficialStores />}
         {currentTab === 'taxonomias' && <AdminCatalogCenter />}
-        {currentTab === 'logistica' && <AdminLogisticsLabels />}
+        {currentTab === 'logistica' && (
+          <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-pink-50 text-[#f00856] flex items-center justify-center shrink-0">
+                <Truck className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-black text-gray-900 text-base">Logística y Etiquetas Centralizadas</h3>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  La gestión de etiquetas, políticas comerciales y transportistas de vendedores se centralizó en el módulo de Logística.
+                </p>
+              </div>
+            </div>
+            <Link
+              to="/admin/logistics?tab=settings"
+              className="px-4 py-2.5 bg-[#f00856] hover:bg-[#d6074c] text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shrink-0 self-start sm:self-auto"
+            >
+              Ir a Logística & Envíos <ExternalLink className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+        )}
         {currentTab === 'liquidaciones' && <AdminVendorPayouts />}
         {currentTab === 'legal' && <AdminLegalDocuments />}
         {currentTab === 'conexiones' && (
-          <div className="space-y-12">
-            <section>
-              <h2 className="text-xl font-bold text-gray-900 mb-4 flex items-center gap-2">
-                <Link2 className="w-5 h-5 text-gray-500" />
-                Conexiones Logísticas
-              </h2>
-              <AdminLogisticsConnections />
+          <div className="space-y-8">
+            <section className="bg-white rounded-xl border border-gray-200 p-5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <Link2 className="w-5 h-5 text-[#f00856] shrink-0" />
+                <div>
+                  <h2 className="text-base font-bold text-gray-900">Conexiones Logísticas de Vendedores</h2>
+                  <p className="text-xs text-gray-500">
+                    Centralizado en Logística &gt; Configuración &gt; Logística por vendor.
+                  </p>
+                </div>
+              </div>
+              <Link
+                to="/admin/logistics?tab=settings"
+                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shrink-0 self-start sm:self-auto"
+              >
+                Abrir en Logística <ExternalLink className="w-3.5 h-3.5" />
+              </Link>
             </section>
             
             <section className="border-t border-gray-200 pt-8">
