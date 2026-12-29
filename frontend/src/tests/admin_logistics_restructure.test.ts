@@ -75,6 +75,16 @@ describe('AdminLogistics Restructure — Core Logic', () => {
     expect(health.successRateLabel).toBe('Sin actividad');
   });
 
+  it('does not infer API success from historical shipments without requests', () => {
+    const carrier = REGISTERED_CARRIERS.find(c => c.code === 'logibot')!;
+    const health = evaluateCarrierHealth({ carrier, isEnabled: true, monitor: { status: 'active', request_count: 0 },
+      shipments: [{ provider_key: 'logibot', shipping_status: 'delivered' }], queue: [],
+      aggregate: { shipmentsCount: 500, queuedCount: 21, failedQueueCount: 3 } });
+    expect(health.successRateLabel).toBe('Sin actividad');
+    expect(health.shipmentsCount).toBe(500);
+    expect(health.queuedCount).toBe(21);
+    expect(classifyShipmentKpiBucket({ shipping_status: 'queued' }, { status: 'retry_scheduled' })).toBe('incidents');
+  });
   it('formats Spanish status and delivery modality labels', () => {
     expect(getShippingStatusLabel('in_transit')).toBe('En tránsito');
     expect(getShippingStatusLabel('pending_real_tracking')).toBe('Esperando tracking');

@@ -42,6 +42,8 @@ export default function AdminLogistics() {
   const [loadingData, setLoadingData] = useState(false);
   const [shipments, setShipments] = useState<any[]>([]);
   const [queue, setQueue] = useState<any[]>([]);
+  const [summary, setSummary] = useState<any>(null);
+  const [refreshVersion, setRefreshVersion] = useState(0);
   const [monitors, setMonitors] = useState<any[]>([]);
   const [providerEnabledMap, setProviderEnabledMap] = useState<Record<string, boolean>>({});
   const [vendorConnectionsCountByProvider, setVendorConnectionsCountByProvider] = useState<
@@ -55,21 +57,8 @@ export default function AdminLogistics() {
   const loadOperationalData = useCallback(async () => {
     setLoadingData(true);
     try {
-      const [shipRes, queueRes, monRes, provRes, siteRes, vendorConnRes] = await Promise.all([
-        supabase
-          .from('shipments')
-          .select(`
-            *,
-            order:orders(id, order_number, customer_email),
-            suborder:order_suborders(
-              id, suborder_number, vendor_id, shipping_method, shipping_provider,
-              pickup_type, collectibles_reception_status, vendor_store_name,
-              order_items(quantity, products(title))
-            )
-          `)
-          .order('created_at', { ascending: false })
-          .limit(300),
-        supabase.from('shipping_queue').select('*'),
+      const [shipRes, monRes, provRes, siteRes, vendorConnRes] = await Promise.all([
+        supabase.rpc('admin_logistics_page', { p_filters: {}, p_page: 1 }),
         supabase.from('shipping_monitor').select('*').order('provider_code'),
         supabase.from('shipping_providers').select('code, is_active, status'),
         supabase
@@ -84,12 +73,15 @@ export default function AdminLogistics() {
         supabase
           .from('vendor_shipping_connections')
           .select('provider, connection_status')
-          .eq('connection_status', 'connected'),
+          .eq('connection_status', 'connected').eq('enabled', true),
       ]);
 
-      if (shipRes.error) throw shipRes.error;
-      setShipments(shipRes.data || []);
-      setQueue(queueRes.data || []);
+      for (const res of [shipRes, monRes, provRes, siteRes, vendorConnRes]) if (res.error) throw res.error;
+      const page = shipRes.data as any;
+      setSummary(page);
+      setShipments(page.shipments || []);
+      setQueue(page.queue || []);
+      setRefreshVersion(v => v + 1);
       setMonitors(monRes.data || []);
 
       // Determine enabled state per carrier accurately
@@ -103,10 +95,8 @@ export default function AdminLogistics() {
 
       const flexEnabled = siteMap['flex_enabled'] !== 'false';
       const activeFlex = siteMap['flex_active_provider'] || 'soydelivery';
-      enabledMap['logibot'] = flexEnabled && (activeFlex === 'logibot' || siteMap['shipping_logibot_enabled'] === 'true');
-      enabledMap['soydelivery'] =
-        (flexEnabled && activeFlex === 'soydelivery') ||
-        siteMap['shipping_soydelivery_enabled'] !== 'false';
+      enabledMap['logibot'] = flexEnabled && activeFlex === 'logibot' && siteMap['shipping_logibot_enabled'] !== 'false' && !!enabledMap['logibot'];
+      enabledMap['soydelivery'] = flexEnabled && activeFlex === 'soydelivery' && siteMap['shipping_soydelivery_enabled'] !== 'false' && !!enabledMap['soydelivery'];
 
       // Count vendor BYOC connections per provider
       const connCounts: Record<string, number> = {};
@@ -118,9 +108,11 @@ export default function AdminLogistics() {
 
       // Distriblogic is BYOC-driven
       enabledMap['distrilogic'] = (connCounts['distrilogic'] || 0) > 0;
+      for (const code of ['logibot', 'soydelivery', 'dac']) enabledMap[code] = !!enabledMap[code] || (connCounts[code] || 0) > 0;
       setProviderEnabledMap(enabledMap);
     } catch (err: any) {
       console.error('Error loading logistics data:', err?.message);
+      setSummary(null);
     } finally {
       setLoadingData(false);
     }
@@ -131,7 +123,7 @@ export default function AdminLogistics() {
   }, [loadOperationalData]);
 
   const carrierHealthList: DynamicCarrierHealth[] = useMemo(() => {
-    return REGISTERED_CARRIERS.filter((c) => c.integrationState !== 'NO_IMPLEMENTADO').map(
+    return REGISTERED_CARRIERS.filter((c) => c.integrationState === 'IMPLEMENTADO').map(
       (carrier) => {
         const monitor = monitors.find(
           (m) => String(m.provider_code || '').toLowerCase() === carrier.code
@@ -142,10 +134,11 @@ export default function AdminLogistics() {
           monitor,
           shipments,
           queue,
+          aggregate: { ...summary?.carrierStats?.[carrier.code], ...summary?.queueStats?.[carrier.code] },
         });
       }
     );
-  }, [monitors, providerEnabledMap, shipments, queue]);
+  }, [monitors, providerEnabledMap, shipments, queue, summary]);
 
   const tabs: Array<{ key: LogisticsTabKey; label: string; icon: React.ReactNode }> = [
     { key: 'operations', label: 'Operaciones', icon: <Activity className="w-4 h-4 shrink-0" /> },
@@ -195,9 +188,7 @@ export default function AdminLogistics() {
       {/* Tab Content */}
       {activeTab === 'operations' && (
         <AdminLogisticsOperationsTab
-          shipments={shipments}
-          queue={queue}
-          monitors={monitors}
+          refreshVersion={refreshVersion}
           carrierHealthList={carrierHealthList}
           loading={loadingData}
           onRefresh={loadOperationalData}

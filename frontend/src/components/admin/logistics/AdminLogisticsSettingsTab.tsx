@@ -15,6 +15,7 @@ import {
   Truck,
 } from 'lucide-react';
 import { supabase } from '../../../lib/supabase';
+import { updateCachedSettings } from '../../../hooks/useSiteSettings';
 import AdminVendorShippingPolicyPanel from '../AdminVendorShippingPolicyPanel';
 import AdminLogisticsLabels from '../AdminLogisticsLabels';
 import AdminLogisticsConnections from '../../../pages/admin/AdminLogisticsConnections';
@@ -49,6 +50,7 @@ export default function AdminLogisticsSettingsTab({ toast }: AdminLogisticsSetti
     DEFAULT_COMMERCIAL_SHIPPING_POLICY
   );
   const [savingPolicy, setSavingPolicy] = useState(false);
+  const [policyLoaded, setPolicyLoaded] = useState(false);
 
   // 8.2 Vendors
   const [vendors, setVendors] = useState<any[]>([]);
@@ -70,31 +72,21 @@ export default function AdminLogisticsSettingsTab({ toast }: AdminLogisticsSetti
   const [savingWeights, setSavingWeights] = useState(false);
 
   // 8.5 Automations
-  const [autoGuideGen, setAutoGuideGen] = useState(true);
-  const [autoTrackingSync, setAutoTrackingSync] = useState(true);
-  const [autoRetries, setAutoRetries] = useState(true);
-  const [operationalAlertsEnabled, setOperationalAlertsEnabled] = useState(true);
-  const [buyerNotificationsEnabled, setBuyerNotificationsEnabled] = useState(true);
-  const [savingAutomations, setSavingAutomations] = useState(false);
   const [processingQueue, setProcessingQueue] = useState(false);
 
   useEffect(() => {
     async function loadSettings() {
-      const { data } = await supabase.from('site_settings').select('key, value');
+      const { data } = await supabase.from('site_settings').select('key, value').in('key', ['free_shipping_enabled','free_shipping_threshold','shipping_label_format','shipping_weights_config']);
       if (data) {
         const map: Record<string, string> = {};
         for (const r of data) map[r.key] = r.value || '';
 
-        if (map['shipping_commercial_policy']) {
-          try {
-            setCommercialPolicy({
-              ...DEFAULT_COMMERCIAL_SHIPPING_POLICY,
-              ...JSON.parse(map['shipping_commercial_policy']),
-            });
-          } catch {
-            // keep default
-          }
-        }
+        const threshold = Number(map['free_shipping_threshold'] || 0);
+        setCommercialPolicy(p => ({ ...p,
+          global_free_shipping_enabled: map['free_shipping_enabled'] !== 'false' && threshold > 0,
+          global_free_shipping_threshold: threshold,
+        }));
+        setPolicyLoaded(true);
         if (map['shipping_label_format'] === 'a4' || map['shipping_label_format'] === 'zebra') {
           setLabelFormat(map['shipping_label_format']);
         }
@@ -105,20 +97,6 @@ export default function AdminLogisticsSettingsTab({ toast }: AdminLogisticsSetti
             setPackagingProfile(resolvePackagingProfileFromSettings(parsed));
           } catch {
             // keep default
-          }
-        }
-        if (map['shipping_automations_config']) {
-          try {
-            const auto = JSON.parse(map['shipping_automations_config']);
-            if (auto.autoGuideGen !== undefined) setAutoGuideGen(Boolean(auto.autoGuideGen));
-            if (auto.autoTrackingSync !== undefined) setAutoTrackingSync(Boolean(auto.autoTrackingSync));
-            if (auto.autoRetries !== undefined) setAutoRetries(Boolean(auto.autoRetries));
-            if (auto.operationalAlertsEnabled !== undefined)
-              setOperationalAlertsEnabled(Boolean(auto.operationalAlertsEnabled));
-            if (auto.buyerNotificationsEnabled !== undefined)
-              setBuyerNotificationsEnabled(Boolean(auto.buyerNotificationsEnabled));
-          } catch {
-            // ignore
           }
         }
       }
@@ -149,15 +127,14 @@ export default function AdminLogisticsSettingsTab({ toast }: AdminLogisticsSetti
   async function saveCommercialPolicy() {
     setSavingPolicy(true);
     try {
-      const { error } = await supabase.from('site_settings').upsert(
-        {
-          key: 'shipping_commercial_policy',
-          value: JSON.stringify(commercialPolicy),
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'key' }
-      );
+      if (!policyLoaded) throw new Error('No se cargó la política actual.');
+      const { error } = await supabase.rpc('admin_save_platform_shipping_promotion', {
+        p_enabled: commercialPolicy.global_free_shipping_enabled,
+        p_threshold: commercialPolicy.global_free_shipping_threshold,
+      });
       if (error) throw error;
+      updateCachedSettings({ free_shipping_enabled: String(commercialPolicy.global_free_shipping_enabled),
+        free_shipping_threshold: String(commercialPolicy.global_free_shipping_threshold) });
       toast.success('Política comercial de envíos guardada.');
     } catch (err: any) {
       toast.error(err.message);
@@ -210,33 +187,6 @@ export default function AdminLogisticsSettingsTab({ toast }: AdminLogisticsSetti
     }
   }
 
-  async function saveAutomations() {
-    setSavingAutomations(true);
-    try {
-      const payload = {
-        autoGuideGen,
-        autoTrackingSync,
-        autoRetries,
-        operationalAlertsEnabled,
-        buyerNotificationsEnabled,
-      };
-      const { error } = await supabase.from('site_settings').upsert(
-        {
-          key: 'shipping_automations_config',
-          value: JSON.stringify(payload),
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'key' }
-      );
-      if (error) throw error;
-      toast.success('Configuración de automatizaciones guardada.');
-    } catch (err: any) {
-      toast.error(err.message);
-    } finally {
-      setSavingAutomations(false);
-    }
-  }
-
   const filteredVendors = vendors.filter((v) =>
     String(v.store_name || '').toLowerCase().includes(vendorSearch.trim().toLowerCase())
   );
@@ -276,16 +226,16 @@ export default function AdminLogisticsSettingsTab({ toast }: AdminLogisticsSetti
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 pb-4">
             <div>
               <h3 className="font-black text-gray-900 text-base">
-                Política Comercial de Envíos (Global)
+                Envíos gratis de Collectibles
               </h3>
               <p className="text-gray-500 mt-0.5">
-                Por defecto el comprador paga el envío y las promociones no se aplican automáticamente. No altera pedidos históricos.
+                El comprador paga el envío salvo cuando aplica esta promoción de la tienda propia. Los vendors tienen su propia política. No altera pedidos históricos.
               </p>
             </div>
             <button
               type="button"
               onClick={saveCommercialPolicy}
-              disabled={savingPolicy}
+              disabled={savingPolicy || !policyLoaded}
               className="px-4 py-2 bg-[#f00856] hover:bg-[#d6074c] text-white rounded-xl font-bold flex items-center gap-1.5"
             >
               <Save className="w-4 h-4" />
@@ -293,62 +243,8 @@ export default function AdminLogisticsSettingsTab({ toast }: AdminLogisticsSetti
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div>
-              <label className="block font-bold text-gray-700 mb-1">
-                Responsable del envío por defecto
-              </label>
-              <select
-                value={commercialPolicy.default_payer}
-                onChange={(e) =>
-                  setCommercialPolicy((p) => ({
-                    ...p,
-                    default_payer: e.target.value as any,
-                  }))
-                }
-                className="w-full border rounded-lg px-3 py-2 bg-white font-semibold"
-              >
-                <option value="buyer">El comprador paga el envío (Predeterminado)</option>
-                <option value="seller">El vendedor asume el envío</option>
-                <option value="collectibles">Collectibles subsidia el envío</option>
-              </select>
-            </div>
-
-            <div className="p-3 bg-gray-50 rounded-xl border border-gray-200 flex items-center justify-between">
-              <div>
-                <div className="font-bold text-gray-800">Promociones automáticas</div>
-                <div className="text-[11px] text-gray-500">Aplicar envíos gratis globales</div>
-              </div>
-              <input
-                type="checkbox"
-                checked={commercialPolicy.auto_promotions_enabled}
-                onChange={(e) =>
-                  setCommercialPolicy((p) => ({ ...p, auto_promotions_enabled: e.target.checked }))
-                }
-              />
-            </div>
-
-            <div className="p-3 bg-gray-50 rounded-xl border border-gray-200 flex items-center justify-between">
-              <div>
-                <div className="font-bold text-gray-800">Autorización a vendors</div>
-                <div className="text-[11px] text-gray-500">
-                  Requiere permiso del Super Admin para promociones
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={commercialPolicy.vendors_require_admin_approval}
-                onChange={(e) =>
-                  setCommercialPolicy((p) => ({
-                    ...p,
-                    vendors_require_admin_approval: e.target.checked,
-                  }))
-                }
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-gray-100">
+          {!policyLoaded && <p role="alert">No se pudo cargar la política actual; no se permite guardar.</p>}
+          <div className="max-w-xl">
             <div className="p-4 border border-gray-200 rounded-xl space-y-3">
               <label className="flex items-center gap-2 font-bold text-gray-900">
                 <input
@@ -361,7 +257,7 @@ export default function AdminLogisticsSettingsTab({ toast }: AdminLogisticsSetti
                     }))
                   }
                 />
-                Habilitar envío gratis por monto mínimo global
+                Habilitar envío gratis por monto mínimo
               </label>
               <div>
                 <label className="block font-semibold text-gray-600 mb-1">
@@ -383,55 +279,6 @@ export default function AdminLogisticsSettingsTab({ toast }: AdminLogisticsSetti
               </div>
             </div>
 
-            <div className="p-4 border border-gray-200 rounded-xl space-y-3">
-              <label className="flex items-center gap-2 font-bold text-gray-900">
-                <input
-                  type="checkbox"
-                  checked={commercialPolicy.partial_subsidy_enabled}
-                  onChange={(e) =>
-                    setCommercialPolicy((p) => ({
-                      ...p,
-                      partial_subsidy_enabled: e.target.checked,
-                    }))
-                  }
-                />
-                Habilitar subsidio parcial de envío
-              </label>
-              <div>
-                <label className="block font-semibold text-gray-600 mb-1">
-                  Porcentaje subsidiado (%)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  disabled={!commercialPolicy.partial_subsidy_enabled}
-                  value={commercialPolicy.partial_subsidy_percent}
-                  onChange={(e) =>
-                    setCommercialPolicy((p) => ({
-                      ...p,
-                      partial_subsidy_percent: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
-                    }))
-                  }
-                  className="w-full border rounded-lg px-3 py-2 disabled:opacity-50"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div>
-            <label className="block font-bold text-gray-700 mb-1">
-              Excepciones por vendedor / modalidad / transportista (notas operativas)
-            </label>
-            <textarea
-              rows={2}
-              value={commercialPolicy.vendor_exceptions_note}
-              onChange={(e) =>
-                setCommercialPolicy((p) => ({ ...p, vendor_exceptions_note: e.target.value }))
-              }
-              placeholder="Ej: Campañas puntuales o acuerdos particulares por vendor..."
-              className="w-full border rounded-lg px-3 py-2"
-            />
           </div>
         </div>
       )}
@@ -744,38 +591,8 @@ export default function AdminLogisticsSettingsTab({ toast }: AdminLogisticsSetti
                 Control de generación automática de guías, tracking, reintentos y ejecución manual segura.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={saveAutomations}
-              disabled={savingAutomations}
-              className="px-4 py-2 bg-[#f00856] hover:bg-[#d6074c] text-white rounded-xl font-bold flex items-center gap-1.5"
-            >
-              <Save className="w-4 h-4" />
-              {savingAutomations ? 'Guardando...' : 'Guardar automatizaciones'}
-            </button>
           </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {[
-              { label: 'Generación automática de guías al confirmar pago', val: autoGuideGen, set: setAutoGuideGen },
-              { label: 'Actualización automática de tracking vía webhooks/cron', val: autoTrackingSync, set: setAutoTrackingSync },
-              { label: 'Reintentos automáticos en cola logística', val: autoRetries, set: setAutoRetries },
-              { label: 'Alertas operativas ante errores reales de API', val: operationalAlertsEnabled, set: setOperationalAlertsEnabled },
-              { label: 'Notificaciones de estado y retiro al comprador', val: buyerNotificationsEnabled, set: setBuyerNotificationsEnabled },
-            ].map((item, idx) => (
-              <label
-                key={idx}
-                className="p-3.5 border border-gray-200 rounded-xl flex items-center justify-between cursor-pointer hover:bg-gray-50"
-              >
-                <span className="font-bold text-gray-800">{item.label}</span>
-                <input
-                  type="checkbox"
-                  checked={item.val}
-                  onChange={(e) => item.set(e.target.checked)}
-                />
-              </label>
-            ))}
-          </div>
+          <p className="text-gray-600">Las automatizaciones de guías, sincronización, reintentos y notificaciones se gestionan en sus procesos de backend. No hay interruptores globales implementados; esta pantalla permite ejecutar la cola manualmente sin cambiar esas reglas.</p>
 
           <div className="p-4 bg-blue-50/50 border border-blue-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>

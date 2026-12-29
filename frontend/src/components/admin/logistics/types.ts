@@ -113,7 +113,7 @@ export function classifyShipmentKpiBucket(
     status === 'failed' ||
     status === 'incident' ||
     qStatus === 'failed' ||
-    qStatus === 'retrying'
+    qStatus === 'retrying' || qStatus === 'retry_scheduled'
   ) {
     return 'incidents';
   }
@@ -251,8 +251,9 @@ export function evaluateCarrierHealth(params: {
   monitor?: any;
   shipments: any[];
   queue: any[];
+  aggregate?: { shipmentsCount?: number; queuedCount?: number; failedQueueCount?: number };
 }): DynamicCarrierHealth {
-  const { carrier, isEnabled, monitor, shipments, queue } = params;
+  const { carrier, isEnabled, monitor, shipments, queue, aggregate } = params;
   const code = carrier.code.toLowerCase();
 
   const carrierShipments = shipments.filter(
@@ -287,7 +288,7 @@ export function evaluateCarrierHealth(params: {
     connectionState = 'Error de conexión';
   } else if (monitor.status === 'degraded' || (requestCount > 0 && errorCount / requestCount > 0.3)) {
     connectionState = 'Degradado';
-  } else if (requestCount === 0 && carrierShipments.length === 0) {
+  } else if (requestCount === 0) {
     connectionState = 'Sin actividad';
   } else if (monitor.status === 'active') {
     connectionState = 'Operativo';
@@ -296,10 +297,6 @@ export function evaluateCarrierHealth(params: {
   let successRateLabel = 'Sin actividad';
   if (requestCount > 0) {
     const rate = Math.max(0, Math.round(((requestCount - errorCount) / requestCount) * 1000) / 10);
-    successRateLabel = `${rate}%`;
-  } else if (carrierShipments.length > 0) {
-    const okCount = carrierShipments.filter((s) => s.shipping_status !== 'failed').length;
-    const rate = Math.round((okCount / carrierShipments.length) * 1000) / 10;
     successRateLabel = `${rate}%`;
   }
 
@@ -315,9 +312,9 @@ export function evaluateCarrierHealth(params: {
     latencyMs,
     lastPingAt,
     lastError,
-    shipmentsCount: carrierShipments.length,
-    queuedCount,
-    failedQueueCount,
+    shipmentsCount: aggregate?.shipmentsCount ?? carrierShipments.length,
+    queuedCount: aggregate?.queuedCount ?? queuedCount,
+    failedQueueCount: aggregate?.failedQueueCount ?? failedQueueCount,
   };
 }
 
