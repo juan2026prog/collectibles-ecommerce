@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Truck, Store, Clock } from 'lucide-react';
 import { getNextDispatchDate } from '../lib/dispatchCalculator';
 import { computeFlexScheduleFromSettings, resolveFlexGlobalStatusFromSettings } from '../lib/flexSchedule';
-import { normalizeFreeShippingPolicy } from '../lib/freeShippingPolicy';
+import { resolveEffectiveVendorPolicy } from '../lib/freeShippingPolicy';
 import { supabase } from '../lib/supabase';
 
 interface ShippingSettings {
@@ -140,7 +140,7 @@ export default function ProductShippingBlock({
     Number.isFinite(rawPlatformThreshold) &&
     rawPlatformThreshold > 0;
   const vendorNormalizedPolicy = !isPlatformProduct
-    ? normalizeFreeShippingPolicy(vendorShippingSettings)
+    ? resolveEffectiveVendorPolicy(vendorShippingSettings).policy
     : null;
 
   const freeShippingBannerText = isPlatformProduct

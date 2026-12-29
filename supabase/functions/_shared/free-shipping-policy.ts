@@ -156,10 +156,18 @@ export function normalizeFreeShippingPolicy(rawShippingSettings?: any): FreeShip
   };
 }
 
+/** An explicit administrative grant is required. Missing or invalid values fail closed. */
+export function isVendorShippingPromotionAllowed(vendorShippingSettings?: any): boolean {
+  return vendorShippingSettings?.allow_shipping_promotions === true;
+}
+
 export function resolveEffectiveVendorPolicy(
   vendorShippingSettings?: any,
   storeShippingSettings?: any
 ): { policy: FreeShippingPolicyConfig; source: 'vendor' | 'store' } {
+  if (!isVendorShippingPromotionAllowed(vendorShippingSettings)) {
+    return { policy: { ...DEFAULT_FREE_SHIPPING_POLICY }, source: 'vendor' };
+  }
   const storeRaw = storeShippingSettings?.free_shipping;
   if (storeRaw && typeof storeRaw === 'object' && storeRaw.use_store_override === true) {
     return {
@@ -273,6 +281,21 @@ export function evaluateFreeShippingPolicy(input: FreeShippingEvaluationInput): 
         subtotal_evaluated: subtotal,
         qualified,
       },
+    };
+  }
+
+  // Administrative opt-out dominates store overrides and Marketplace campaigns.
+  if (!isVendorShippingPromotionAllowed(input.vendorShippingSettings)) {
+    return {
+      isFreeShipping: false,
+      mode: 'buyer_pays',
+      thresholdAmount: 0,
+      remainingAmount: 0,
+      progressPercent: 0,
+      reason: 'disabled',
+      costResponsible: 'customer',
+      policySource: 'vendor',
+      policySnapshot: { source: 'vendor', mode: 'buyer_pays', active: false, admin_authorized: false, qualified: false },
     };
   }
 
