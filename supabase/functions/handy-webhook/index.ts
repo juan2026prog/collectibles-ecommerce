@@ -12,6 +12,11 @@ Deno.serve(async (req: Request) => {
     return new Response(null, { status: 204, headers: responseHeaders });
   }
 
+  if (req.method !== "POST") {
+    return new Response(JSON.stringify({ received: false, error: "Method not allowed" }), {
+      status: 405, headers: responseHeaders,
+    });
+  }
   try {
     const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
     const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -35,7 +40,7 @@ Deno.serve(async (req: Request) => {
 
     const webhookData = extractHandyWebhookData(payload);
     if (!webhookData.transactionExternalId) {
-      console.warn("[Handy Webhook] Missing TransactionExternalId", payload);
+      console.warn("[Handy Webhook] Missing TransactionExternalId");
       return new Response(JSON.stringify({ received: true, skipped: true }), {
         status: 200,
         headers: responseHeaders,
@@ -44,7 +49,7 @@ Deno.serve(async (req: Request) => {
 
     const { data: payment, error: paymentError } = await supabaseAdmin
       .from("payments")
-      .select("id, order_id, status, amount, currency, transaction_external_id")
+      .select("id, order_id, status, amount, currency, transaction_external_id, raw_webhook")
       .eq("provider", "handy")
       .eq("transaction_external_id", webhookData.transactionExternalId)
       .single();
@@ -54,6 +59,18 @@ Deno.serve(async (req: Request) => {
       return new Response(JSON.stringify({ received: true, skipped: true }), {
         status: 200,
         headers: responseHeaders,
+      });
+    }
+
+    // An out-of-order status cannot erase a previously observed successful
+    // payment while it is awaiting manual confirmation.
+    const previousWebhook = payment.raw_webhook && typeof payment.raw_webhook === "object"
+      ? extractHandyWebhookData(payment.raw_webhook)
+      : null;
+    if (previousWebhook?.mappedStatus === "approved" && payment.status === "pending" &&
+        webhookData.mappedStatus !== "approved" && webhookData.mappedStatus !== "refunded") {
+      return new Response(JSON.stringify({ received: true, ignored_stale_status: true }), {
+        status: 200, headers: responseHeaders,
       });
     }
 
@@ -68,8 +85,8 @@ Deno.serve(async (req: Request) => {
               .select("id")
               .eq("order_id", payment.order_id)
               .eq("provider", "handy")
-              .eq("provider_event_id", incomingTxId)
-              .maybeSingle()
+              .in("provider_event_id", [incomingTxId, `${incomingTxId}:handy:approved`])
+              .limit(1).maybeSingle()
           : { data: null };
 
         if (existingEvent || !incomingTxId) {
@@ -190,13 +207,19 @@ Deno.serve(async (req: Request) => {
       updated_at: new Date().toISOString(),
     };
 
-    await supabaseAdmin
+    const { error: paymentUpdateError } = await supabaseAdmin
       .from("payments")
       .update(paymentUpdate)
       .eq("id", payment.id);
+    if (paymentUpdateError) throw new Error("No se pudo guardar la notificación Handy.");
 
     const nowStr = new Date().toISOString();
-    const providerEventId = webhookData.providerTransactionId || webhookData.transactionExternalId || `handy-wh-${Date.now()}`;
+    const providerReference = webhookData.providerTransactionId || webhookData.transactionExternalId || `handy-wh-${Date.now()}`;
+    // The unique event index also covers the order and provider. Keep the
+    // actual approval reference, but distinguish pending/rejected/refund
+    // transitions so a preceding pending notification cannot suppress approval.
+    const providerEventId = webhookData.mappedStatus === "approved"
+      ? providerReference : `${providerReference}:handy:${webhookData.mappedStatus}`;
     const externalPaymentId = (webhookData.instrumentData?.Name && webhookData.instrumentData?.IssuerName)
       ? `${webhookData.instrumentData.IssuerName} ${webhookData.instrumentData.Name}`
       : (webhookData.providerTransactionId || payment.transaction_external_id);
@@ -206,6 +229,7 @@ Deno.serve(async (req: Request) => {
       .from("payment_attempts")
       .select("id, metadata")
       .eq("order_id", payment.order_id)
+      .eq("provider", "handy")
       .order("attempt_number", { ascending: false })
       .limit(1)
       .maybeSingle();
@@ -255,8 +279,37 @@ Deno.serve(async (req: Request) => {
             : `Webhook de Handy rechazado por validación financiera: ${financialValidationError}`),
       occurred_at: nowStr,
     });
-    if (eventInsertError) {
-      console.warn("[Handy Webhook] Note on payment_event insert:", eventInsertError.message);
+    if (eventInsertError && eventInsertError.code !== "23505") {
+      throw new Error("No se pudo guardar el evento de pago Handy.");
+    }
+    if (eventInsertError?.code === "23505" && webhookData.mappedStatus === "approved") {
+      // Legacy pending notifications used the bare reference. Preserve
+      // append-only history and record a distinct approved transition.
+      const { data: priorApproval, error: approvalLookupError } = await supabaseAdmin
+        .from("payment_events").select("id")
+        .eq("order_id", payment.order_id).eq("provider", "handy")
+        .eq("event_type", "webhook_approved")
+        .in("provider_event_id", [providerReference, `${providerReference}:handy:approved`])
+        .limit(1).maybeSingle();
+      if (approvalLookupError) throw new Error("No se pudo verificar el evento de aprobación Handy.");
+      if (!priorApproval) {
+        const { error: transitionError } = await supabaseAdmin.from("payment_events").insert({
+          order_id: payment.order_id,
+          payment_attempt_id: attempt?.id,
+          provider: "handy",
+          event_type: "webhook_approved",
+          normalized_status: normalizedAttemptStatus,
+          provider_status: webhookData.rawStatus || webhookData.mappedStatus,
+          provider_event_id: `${providerReference}:handy:approved`,
+          source: "webhook",
+          payload_sanitized: payload,
+          processing_result: canAutoConfirm ? "Aprobación automática Handy." : "Notificación de Handy pendiente de verificación administrativa.",
+          occurred_at: nowStr,
+        });
+        if (transitionError && transitionError.code !== "23505") {
+          throw new Error("No se pudo guardar la transición de aprobación Handy.");
+        }
+      }
     }
 
     if (canAutoConfirm) {
@@ -268,15 +321,37 @@ Deno.serve(async (req: Request) => {
         webhookData.providerTransactionId || webhookData.transactionExternalId,
       );
     } else if (webhookData.mappedStatus === "approved") {
-      // Order remains awaiting confirmation / pending_reconciliation
-      await supabaseAdmin
+      // Preserve a financial review state even if the stock reservation had
+      // already expired. Do not mark the order paid or restore its stock.
+      const { data: reviewOrder, error: reviewError } = await supabaseAdmin
         .from("orders")
         .update({
-          payment_status: "pending",
+          payment_status: "manual_verification_required",
           reconciliation_status: "pending_reconciliation",
           updated_at: nowStr,
         })
-        .eq("id", payment.order_id);
+        .eq("id", payment.order_id)
+        .is("payment_processed_at", null)
+        .not("payment_status", "in", "(approved,paid,accredited,refunded)")
+        .select("order_number,status")
+        .maybeSingle();
+      if (reviewError) throw new Error("No se pudo registrar la conciliación pendiente Handy.");
+      if (reviewOrder) {
+        const title = "Handy: conciliar pago del pedido " + (reviewOrder.order_number || payment.order_id);
+        const { data: priorAlert, error: lookupError } = await supabaseAdmin
+          .from("admin_alerts").select("id").eq("title", title).limit(1).maybeSingle();
+        if (lookupError) throw new Error("No se pudo consultar la alerta de conciliación Handy.");
+        if (!priorAlert) {
+          const { error: alertError } = await supabaseAdmin.from("admin_alerts").insert({
+            type: "warning",
+            title,
+            description: financialValidationPassed
+              ? "Handy informó un pago exitoso. Verificar el cobro en el portal antes de confirmar. Si la reserva venció, revisar stock. No generar un segundo cobro."
+              : "Handy informó un pago con datos financieros inconsistentes. Verificar el cobro antes de confirmar; no generar un segundo cobro.",
+          });
+          if (alertError) throw new Error("No se pudo crear la alerta de conciliación Handy.");
+        }
+      }
     } else if (webhookData.mappedStatus === "refunded") {
       await supabaseAdmin
         .from("orders")
