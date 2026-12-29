@@ -89,6 +89,12 @@ export default function AdminLogisticsCarriersTab({
   onRefresh,
   toast,
 }: AdminLogisticsCarriersTabProps) {
+  const [canViewDevelopment, setCanViewDevelopment] = useState(false);
+  useEffect(() => {
+    let active = true;
+    supabase.rpc('is_super_admin').then(({ data, error }) => { if (active) setCanViewDevelopment(!error && data === true); });
+    return () => { active = false; };
+  }, []);
   const [loading, setLoading] = useState(true);
   const [configuringCarrier, setConfiguringCarrier] = useState<CarrierDefinition | null>(null);
   const [openSubsections, setOpenSubsections] = useState<Record<string, boolean>>({
@@ -562,8 +568,8 @@ export default function AdminLogisticsCarriersTab({
     []
   );
   const devCarriers = useMemo(
-    () => REGISTERED_CARRIERS.filter((c) => c.integrationState === 'EN_INTEGRACION'),
-    []
+    () => canViewDevelopment ? REGISTERED_CARRIERS.filter((c) => c.integrationState === 'EN_INTEGRACION') : [],
+    [canViewDevelopment]
   );
 
   const filteredLbBarrios = useMemo(() => {
@@ -685,7 +691,7 @@ export default function AdminLogisticsCarriersTab({
                     <div>
                       <span className="text-gray-400 block">Integración</span>
                       <strong className="text-gray-800">
-                        {isEnabled ? 'IMPLEMENTADO' : 'DESACTIVADO'}
+                        {carrier.integrationState}
                       </strong>
                     </div>
                     <div>
@@ -753,6 +759,7 @@ export default function AdminLogisticsCarriersTab({
                     type="button"
                     disabled={testingUes}
                     onClick={async () => {
+                      if (!canViewDevelopment) return;
                       setTestingUes(true);
                       try {
                         const { data, error } = await supabase.functions.invoke('ues-create-shipment', {

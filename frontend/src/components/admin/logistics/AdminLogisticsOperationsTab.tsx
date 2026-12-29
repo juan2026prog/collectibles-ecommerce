@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -22,7 +22,6 @@ import {
 } from 'lucide-react';
 import { supabase } from '../../../lib/supabase';
 import {
-  classifyShipmentKpiBucket,
   DynamicCarrierHealth,
   getDeliveryModalityLabel,
   getShippingStatusLabel,
@@ -32,9 +31,7 @@ import {
 } from './types';
 
 interface AdminLogisticsOperationsTabProps {
-  shipments: any[];
-  queue: any[];
-  monitors: any[];
+  refreshVersion: number;
   carrierHealthList: DynamicCarrierHealth[];
   loading: boolean;
   onRefresh: () => void;
@@ -49,10 +46,9 @@ interface AdminLogisticsOperationsTabProps {
 const PAGE_SIZE = 20;
 
 export default function AdminLogisticsOperationsTab({
-  shipments,
-  queue,
+  refreshVersion,
   carrierHealthList,
-  loading,
+  loading: loadingHealth,
   onRefresh,
   onOpenLabelModal,
   onNavigateToCarriers,
@@ -78,6 +74,40 @@ export default function AdminLogisticsOperationsTab({
   const [showDiagnosticModal, setShowDiagnosticModal] = useState(false);
   const [processingQueue, setProcessingQueue] = useState(false);
 
+  const [pageData, setPageData] = useState<any>(null);
+  const [pageLoading, setPageLoading] = useState(true);
+  const [pageError, setPageError] = useState('');
+  const loading = pageLoading || loadingHealth;
+  const shipments: any[] = pageLoading ? [] : pageData?.shipments || [];
+  const queue: any[] = pageData?.queue || [];
+  useEffect(() => {
+    let cancelled = false;
+    setPageLoading(true);
+    setPageError('');
+    const timer = setTimeout(async () => {
+      try {
+        const { data, error } = await supabase.rpc('admin_logistics_page', {
+          p_page: currentPage,
+          p_filters: { kpi: selectedKpi, search: filterOrderNumber, tracking: filterTracking,
+            vendor: filterVendor, courier: filterCourier, status: filterStatus,
+            modality: filterModality, date: filterDateRange },
+        });
+        if (error) throw error;
+        if (cancelled) return;
+        const page = data as any;
+        setPageData(page);
+        const last = Math.max(1, Math.ceil(page.filteredTotal / PAGE_SIZE));
+        if (currentPage > last) setCurrentPage(last);
+      } catch (err: any) {
+        if (!cancelled) { setPageError(err.message || 'Error al consultar envíos'); setPageData(null); }
+      } finally {
+        if (!cancelled) setPageLoading(false);
+      }
+    }, 180);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [currentPage, selectedKpi, filterOrderNumber, filterTracking, filterVendor, filterCourier,
+      filterStatus, filterModality, filterDateRange, refreshVersion]);
+
   const queueByShipmentId = useMemo(() => {
     const map: Record<string, any> = {};
     for (const q of queue) {
@@ -88,129 +118,14 @@ export default function AdminLogisticsOperationsTab({
     return map;
   }, [queue]);
 
-  // Compute 6 mutually-exclusive KPI counts
-  const kpiCounts = useMemo(() => {
-    const counts: Record<Exclude<OperationalKpiKey, 'all'>, number> = {
-      to_dispatch: 0,
-      awaiting_tracking: 0,
-      in_transit: 0,
-      delivered: 0,
-      incidents: 0,
-      ready_for_pickup: 0,
-    };
-    for (const s of shipments) {
-      const bucket = classifyShipmentKpiBucket(s, queueByShipmentId[s.id]);
-      counts[bucket] += 1;
-    }
-    return counts;
-  }, [shipments, queueByShipmentId]);
-
-  const uniqueVendors = useMemo(() => {
-    const set = new Set<string>();
-    for (const s of shipments) {
-      set.add(s.suborder?.vendor_store_name || 'Collectibles');
-    }
-    return Array.from(set).sort();
-  }, [shipments]);
-
-  const uniqueCouriers = useMemo(() => {
-    const set = new Set<string>();
-    for (const s of shipments) {
-      if (s.provider_key) set.add(String(s.provider_key).toLowerCase());
-    }
-    return Array.from(set).sort();
-  }, [shipments]);
-
-  const uniqueModalities = useMemo(() => {
-    const set = new Set<string>();
-    for (const s of shipments) {
-      set.add(getDeliveryModalityLabel(s.suborder?.shipping_method, s.suborder?.pickup_type));
-    }
-    return Array.from(set).sort();
-  }, [shipments]);
-
-  const filteredShipments = useMemo(() => {
-    return shipments.filter((s) => {
-      const qItem = queueByShipmentId[s.id];
-
-      if (selectedKpi !== 'all') {
-        const bucket = classifyShipmentKpiBucket(s, qItem);
-        if (bucket !== selectedKpi) return false;
-      }
-
-      if (filterOrderNumber.trim()) {
-        const q = filterOrderNumber.trim().toLowerCase();
-        const orderNum = String(s.order?.order_number || s.order_id || '').toLowerCase();
-        const subNum = String(s.suborder?.suborder_number || '').toLowerCase();
-        const ref = String(s.internal_reference || '').toLowerCase();
-        const buyer = String(s.customer_name || s.order?.customer_email || '').toLowerCase();
-        if (
-          !orderNum.includes(q) &&
-          !subNum.includes(q) &&
-          !ref.includes(q) &&
-          !buyer.includes(q)
-        ) {
-          return false;
-        }
-      }
-
-      if (filterTracking.trim()) {
-        const t = filterTracking.trim().toLowerCase();
-        const tracking = String(s.tracking_code || '').toLowerCase();
-        if (!tracking.includes(t)) return false;
-      }
-
-      if (filterVendor !== 'all') {
-        const vName = s.suborder?.vendor_store_name || 'Collectibles';
-        if (vName !== filterVendor) return false;
-      }
-
-      if (filterCourier !== 'all') {
-        if (String(s.provider_key || '').toLowerCase() !== filterCourier) return false;
-      }
-
-      if (filterStatus !== 'all') {
-        if (String(s.shipping_status || '').toLowerCase() !== filterStatus) return false;
-      }
-
-      if (filterModality !== 'all') {
-        const mod = getDeliveryModalityLabel(s.suborder?.shipping_method, s.suborder?.pickup_type);
-        if (mod !== filterModality) return false;
-      }
-
-      if (filterDateRange !== 'all') {
-        const created = new Date(s.created_at);
-        const now = new Date();
-        if (filterDateRange === 'today') {
-          if (created.toDateString() !== now.toDateString()) return false;
-        } else if (filterDateRange === 'week') {
-          if (created < new Date(now.getTime() - 7 * 86400000)) return false;
-        } else if (filterDateRange === 'month') {
-          if (created < new Date(now.getTime() - 30 * 86400000)) return false;
-        }
-      }
-
-      return true;
-    });
-  }, [
-    shipments,
-    queueByShipmentId,
-    selectedKpi,
-    filterOrderNumber,
-    filterTracking,
-    filterVendor,
-    filterCourier,
-    filterStatus,
-    filterModality,
-    filterDateRange,
-  ]);
-
-  const totalPages = Math.max(1, Math.ceil(filteredShipments.length / PAGE_SIZE));
+  const kpiCounts = { to_dispatch: 0, awaiting_tracking: 0, in_transit: 0, delivered: 0, incidents: 0, ready_for_pickup: 0, ...pageData?.kpis };
+  const uniqueVendors: string[] = pageData?.vendors || [];
+  const uniqueCouriers: string[] = pageData?.couriers || [];
+  const uniqueModalities: string[] = pageData?.modalities || [];
+  const filteredTotal = pageData?.filteredTotal || 0;
+  const totalPages = Math.max(1, Math.ceil(filteredTotal / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
-  const paginatedShipments = useMemo(() => {
-    const start = (safePage - 1) * PAGE_SIZE;
-    return filteredShipments.slice(start, start + PAGE_SIZE);
-  }, [filteredShipments, safePage]);
+  const paginatedShipments = shipments;
 
   // Operational alerts: only real issues on active/enabled implemented carriers or shipments
   const operationalAlerts = useMemo(() => {
@@ -227,12 +142,12 @@ export default function AdminLogisticsOperationsTab({
     if (kpiCounts.incidents > 0) {
       alerts.push(`Hay ${kpiCounts.incidents} envío(s) con incidencias o reintentos pendientes.`);
     }
-    const slaBreached = shipments.filter((s) => getSlaStatus(s).breached).length;
+    const slaBreached = pageData?.slaBreached || 0;
     if (slaBreached > 0) {
       alerts.push(`${slaBreached} envío(s) superaron el SLA de 4 horas sin tracking.`);
     }
     return alerts;
-  }, [carrierHealthList, kpiCounts.incidents, shipments]);
+  }, [carrierHealthList, kpiCounts.incidents, pageData?.slaBreached]);
 
   async function openShipmentDetail(shipment: any) {
     setSelectedShipment(shipment);
@@ -423,6 +338,7 @@ Intentos Cola: ${qItem?.attempts || 0}
   return (
     <div className="space-y-5 animate-fade-in">
       {/* Operational Alerts (only real incidents on active carriers) */}
+      {pageError && <div role="alert" className="p-3 bg-rose-50 text-rose-700 rounded-lg">No se pudieron cargar los envíos: {pageError}</div>}
       {operationalAlerts.length > 0 && (
         <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="space-y-1">
@@ -676,7 +592,7 @@ Intentos Cola: ${qItem?.attempts || 0}
           <div className="flex items-center justify-between pt-2 border-t border-gray-100 text-xs">
             <span className="text-gray-600 font-medium flex items-center gap-1.5">
               <Filter className="w-3.5 h-3.5 text-[#f00856]" />
-              Mostrando <strong>{filteredShipments.length}</strong> de {shipments.length} envíos
+              Mostrando <strong>{filteredTotal}</strong> de {pageData?.total || 0} envíos
             </span>
             <button
               type="button"
@@ -894,15 +810,15 @@ Intentos Cola: ${qItem?.attempts || 0}
         </div>
 
         {/* Pagination */}
-        {filteredShipments.length > PAGE_SIZE && (
+        {filteredTotal > PAGE_SIZE && (
           <div className="px-4 py-3 border-t border-gray-100 bg-gray-50 flex items-center justify-between text-xs text-gray-600">
             <span>
-              Página <strong>{safePage}</strong> de <strong>{totalPages}</strong> ({filteredShipments.length} envíos)
+              Página <strong>{safePage}</strong> de <strong>{totalPages}</strong> ({filteredTotal} envíos)
             </span>
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                disabled={safePage <= 1}
+                disabled={loading || safePage <= 1}
                 onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
                 className="p-1.5 rounded-lg border border-gray-200 bg-white disabled:opacity-40 hover:bg-gray-100"
               >
@@ -910,7 +826,7 @@ Intentos Cola: ${qItem?.attempts || 0}
               </button>
               <button
                 type="button"
-                disabled={safePage >= totalPages}
+                disabled={loading || safePage >= totalPages}
                 onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                 className="p-1.5 rounded-lg border border-gray-200 bg-white disabled:opacity-40 hover:bg-gray-100"
               >
