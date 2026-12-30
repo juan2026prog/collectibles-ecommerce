@@ -65,7 +65,7 @@ export async function resolveCategoryForMlItem(
 
     if (mappings?.length) {
       // 1. Product exception
-      const prodExc = mappings.find((m: any) => m.is_exception && m.product_id === productId);
+      const prodExc = mappings.find((m: any) => m.is_exception && m.product_id === productId && (!m.vendor_id || m.vendor_id === vendorId));
       if (prodExc?.internal_category_id) {
         return {
           categoryId: prodExc.internal_category_id,

@@ -22,6 +22,7 @@ export const ML_SYNC_V2_ACTIONS = new Set([
   "save_draft_overrides",
   "publish_selected_v2",
   "list_linked_v2",
+  "list_activity_v2",
   "bulk_update_linked",
   "revert_price_batch",
   "sync_link_action",
@@ -80,11 +81,16 @@ export async function handleMlSyncV2Action(params: {
 
   // ── 1. MANAGE CATEGORY MAPPINGS (Admin global, Vendor read/exception) ──
   if (action === "manage_category_mappings") {
+    const account = await resolveAuthorizedSellerContext(supabase, {
+      userId: user.id, isAdmin, requestedSellerId: body.seller_id || null,
+    });
     const op = body.operation || "list";
     if (op === "list") {
-      const { data: mappings, error } = await supabase
-        .from("ml_category_mapping")
-        .select("*")
+      let mappingQuery = supabase.from("ml_category_mapping").select("*");
+      mappingQuery = account.vendorId
+        ? mappingQuery.or(`vendor_id.is.null,vendor_id.eq.${account.vendorId}`)
+        : mappingQuery.is("vendor_id", null);
+      const { data: mappings, error } = await mappingQuery
         .order("priority", { ascending: false })
         .order("created_at", { ascending: false });
       if (error) throw error;
@@ -93,6 +99,7 @@ export async function handleMlSyncV2Action(params: {
       const { data: rawCats } = await supabase
         .from("ml_raw_items")
         .select("ml_category_id, ml_category_path")
+        .eq("seller_id", account.sellerId)
         .not("ml_category_id", "is", null)
         .limit(1000);
 
@@ -134,16 +141,13 @@ export async function handleMlSyncV2Action(params: {
         is_active: body.is_active !== false,
         is_exception: Boolean(body.is_exception),
         product_id: body.product_id || null,
-        vendor_id: isAdmin ? (body.vendor_id || null) : user.id,
+        vendor_id: account.vendorId,
         updated_at: new Date().toISOString(),
       };
       if (op === "update" && body.id) {
-        const { data, error } = await supabase
-          .from("ml_category_mapping")
-          .update(payload)
-          .eq("id", body.id)
-          .select()
-          .single();
+        let updateQuery = supabase.from("ml_category_mapping").update(payload).eq("id", body.id);
+        updateQuery = account.vendorId ? updateQuery.eq("vendor_id", account.vendorId) : updateQuery.is("vendor_id", null);
+        const { data, error } = await updateQuery.select().single();
         if (error) throw error;
         return { success: true, mapping: data };
       } else {
@@ -159,7 +163,9 @@ export async function handleMlSyncV2Action(params: {
 
     if (op === "delete") {
       if (!isAdmin) throw new Error("Solo administradores pueden eliminar reglas.");
-      const { error } = await supabase.from("ml_category_mapping").delete().eq("id", body.id);
+      let deleteQuery = supabase.from("ml_category_mapping").delete().eq("id", body.id);
+      deleteQuery = account.vendorId ? deleteQuery.eq("vendor_id", account.vendorId) : deleteQuery.is("vendor_id", null);
+      const { error } = await deleteQuery;
       if (error) throw error;
       return { success: true };
     }
@@ -388,6 +394,17 @@ export async function handleMlSyncV2Action(params: {
     requestedStoreId: body.store_id || null,
   });
 
+  if (action === "list_activity_v2") {
+    const [jobs, logs, audit] = await Promise.all([
+      supabase.from("ml_import_jobs").select("*").eq("seller_id", ctx.sellerId).order("created_at", { ascending: false }).limit(15),
+      supabase.from("ml_import_logs").select("*").eq("seller_id", ctx.sellerId).order("created_at", { ascending: false }).limit(25),
+      supabase.from("ml_price_audit_log").select("*").eq("seller_id", ctx.sellerId).order("created_at", { ascending: false }).limit(25),
+    ]);
+    const error = jobs.error || logs.error || audit.error;
+    if (error) throw error;
+    return { success: true, seller_id: ctx.sellerId, jobs: jobs.data || [], logs: logs.data || [], audit: audit.data || [] };
+  }
+
   // ── 3. LIST PUBLICATIONS INDEX (Paginated, server-side search/filters) ──
   if (action === "list_publications_index") {
     const page = Math.max(1, Number(body.page || 1));
@@ -438,6 +455,18 @@ export async function handleMlSyncV2Action(params: {
       }
     }
 
+    const skus = [...new Set((items || []).map((i: any) => i.sku).filter(Boolean))];
+    const duplicateSkus = new Set<string>();
+    if (skus.length) {
+      const { data: peers, error: peerError } = await supabase.from("ml_raw_items")
+        .select("sku, ml_item_id").eq("seller_id", ctx.sellerId).in("sku", skus);
+      if (peerError) throw peerError;
+      const seen = new Set<string>();
+      for (const peer of peers || []) {
+        if (seen.has(peer.sku)) duplicateSkus.add(peer.sku);
+        seen.add(peer.sku);
+      }
+    }
     return {
       success: true,
       seller_id: ctx.sellerId,
@@ -446,6 +475,7 @@ export async function handleMlSyncV2Action(params: {
       total: count || 0,
       items: (items || []).map((it: any) => ({
         ...it,
+        possible_duplicate: duplicateSkus.has(it.sku),
         link: linksByMlId.get(it.ml_item_id) || null,
       })),
     };
@@ -660,11 +690,15 @@ export async function handleMlSyncV2Action(params: {
 
     const { data: rows, error } = await supabase
       .from("ml_raw_items")
-      .select("id, ml_item_id, draft_overrides, price")
+      .select("id, ml_item_id, draft_overrides, price, currency_id")
       .eq("seller_id", ctx.sellerId)
       .in("ml_item_id", mlItemIds);
     if (error) throw error;
 
+    if ((rows || []).length !== new Set(mlItemIds).size) throw new Error("La selección contiene publicaciones de otra cuenta o inexistentes.");
+    if (overrides.price_rule && (rows || []).some((r: any) => r.currency_id !== "UYU")) {
+      throw new Error("La regla de precio requiere moneda UYU. Ingresá un precio web en UYU para cada publicación en otra moneda.");
+    }
     let updatedCount = 0;
     for (const r of rows || []) {
       const merged = { ...(r.draft_overrides || {}), ...overrides };
@@ -697,6 +731,7 @@ export async function handleMlSyncV2Action(params: {
       .in("ml_item_id", mlItemIds);
     if (error) throw error;
 
+    if ((rawRows || []).length !== new Set(mlItemIds).size) throw new Error("La selección contiene publicaciones de otra cuenta o inexistentes.");
     const results: any[] = [];
     const batchId = crypto.randomUUID();
 
@@ -721,6 +756,10 @@ export async function handleMlSyncV2Action(params: {
         const title = String(d.title || raw.title || "Producto ML").trim();
         const description = String(d.description || raw.raw_payload?.description || title).trim();
         const mlPrice = Number(raw.price || 0);
+        const foreignCurrency = raw.currency_id !== "UYU";
+        if (foreignCurrency && (!Number.isFinite(Number(d.web_price)) || Number(d.web_price) <= 0 || d.price_rule || d.sync_price)) {
+          throw new Error("Publicación en otra moneda: ingresá un precio web explícito en UYU y desactivá la sincronización de precio.");
+        }
         const webPrice = d.web_price
           ? Number(d.web_price)
           : d.price_rule
@@ -764,7 +803,7 @@ export async function handleMlSyncV2Action(params: {
             .eq("id", linkExistingProductId)
             .single();
           if (epErr || !existingProd) throw new Error("El producto existente seleccionado no fue encontrado.");
-          if (ctx.vendorId && existingProd.vendor_id && existingProd.vendor_id !== ctx.vendorId) {
+          if (existingProd.vendor_id !== ctx.vendorId) {
             throw new Error("Acceso denegado: no podés vincular publicaciones a productos privados de otro vendedor.");
           }
           targetProductId = existingProd.id;
@@ -854,7 +893,7 @@ export async function handleMlSyncV2Action(params: {
                 .join(" / ") || "Variante",
               varSku: mv.seller_custom_field || raw.sku || `${raw.ml_item_id}-${mv.id}`,
               varQty: Number(mv.available_quantity ?? stockQty),
-              varPriceAdj: mv.price ? Number(mv.price) - mlPrice : 0,
+              varPriceAdj: !foreignCurrency && mv.price ? Number(mv.price) - mlPrice : 0,
               varMlPrice: Number(mv.price || mlPrice),
             }))
           : [{
@@ -940,6 +979,7 @@ export async function handleMlSyncV2Action(params: {
             sync_stock: syncStock,
             sync_price: syncPrice,
             ml_price: v.varMlPrice,
+            ml_currency: raw.currency_id,
             ml_status: raw.ml_status || "active",
             price_rule_mode: d.price_rule?.mode || "independent",
             price_rule_value: Number(d.price_rule?.value || 0),
@@ -1005,7 +1045,7 @@ export async function handleMlSyncV2Action(params: {
       .from("ml_catalog_links")
       .select(
         `
-        id, ml_item_id, ml_variation_id, ml_sku, ml_price, ml_status,
+        id, seller_id, ml_item_id, ml_variation_id, ml_sku, ml_price, ml_currency, ml_status,
         vendor_product_id, vendor_product_variant_id,
         sync_stock, sync_price, price_rule_mode, price_rule_value, price_rule_direction,
         price_rounding, manual_price_locked, manual_category_locked,
@@ -1046,11 +1086,20 @@ export async function handleMlSyncV2Action(params: {
 
     const { data: links, error } = await supabase
       .from("ml_catalog_links")
-      .select("id, product_id, variant_id, vendor_product_id, ml_item_id, ml_price, manual_price_locked, product:products(id, base_price, vendor_id), vendor_product:vendor_products(id, price, vendor_id)")
+      .select("id, product_id, variant_id, vendor_product_id, ml_item_id, ml_price, ml_currency, manual_price_locked, product:products(id, base_price, vendor_id), vendor_product:vendor_products(id, price, vendor_id)")
       .eq("seller_id", ctx.sellerId)
       .in("id", linkIds);
     if (error) throw error;
 
+    if ((links || []).length !== new Set(linkIds).size) throw new Error("La selección contiene vínculos de otra cuenta o inexistentes.");
+    for (const link of links || []) {
+      if (link.vendor_product_id ? link.vendor_product?.vendor_id !== ctx.vendorId : link.product?.vendor_id !== ctx.vendorId) {
+        throw new Error("El vínculo tiene un propietario incompatible con la cuenta seleccionada.");
+      }
+      if ((updates.price_rule || updates.sync_price === true) && link.ml_currency !== "UYU") {
+        throw new Error("No se puede aplicar sincronización o regla automática de precio a una moneda diferente de UYU.");
+      }
+    }
     const batchId = crypto.randomUUID();
     const results: any[] = [];
 
@@ -1072,7 +1121,7 @@ export async function handleMlSyncV2Action(params: {
       }
 
       const isVendorOffer = Boolean(l.vendor_product_id);
-      const canEditMasterProduct = !isVendorOffer && (isAdmin || !l.product?.vendor_id || l.product.vendor_id === ctx.vendorId);
+      const canEditMasterProduct = !isVendorOffer && l.product?.vendor_id === ctx.vendorId;
 
       const vpPatch: any = {};
       const prodPatch: any = {};
@@ -1150,6 +1199,7 @@ export async function handleMlSyncV2Action(params: {
       .from("ml_price_audit_log")
       .select("*")
       .eq("batch_id", batchId)
+      .eq("seller_id", ctx.sellerId)
       .is("reverted_at", null);
     if (!isAdmin) {
       query = query.eq("vendor_id", user.id);
@@ -1163,16 +1213,16 @@ export async function handleMlSyncV2Action(params: {
     for (const log of logs || []) {
       if (log.old_price === null) continue;
       if (log.vendor_product_id) {
-        const { data: vp } = await supabase.from("vendor_products").select("price").eq("id", log.vendor_product_id).maybeSingle();
-        if (!vp || Number(vp.price) !== Number(log.new_price)) {
+        const { data: vp } = await supabase.from("vendor_products").select("price, vendor_id").eq("id", log.vendor_product_id).maybeSingle();
+        if (!vp || vp.vendor_id !== ctx.vendorId || Number(vp.price) !== Number(log.new_price)) {
           skippedModified++;
           continue;
         }
         const { error: uErr } = await supabase.from("vendor_products").update({ price: log.old_price }).eq("id", log.vendor_product_id);
         if (uErr) throw uErr;
       } else if (log.product_id) {
-        const { data: p } = await supabase.from("products").select("base_price").eq("id", log.product_id).maybeSingle();
-        if (!p || Number(p.base_price) !== Number(log.new_price)) {
+        const { data: p } = await supabase.from("products").select("base_price, vendor_id").eq("id", log.product_id).maybeSingle();
+        if (!p || p.vendor_id !== ctx.vendorId || Number(p.base_price) !== Number(log.new_price)) {
           skippedModified++;
           continue;
         }
@@ -1198,12 +1248,18 @@ export async function handleMlSyncV2Action(params: {
 
     const { data: link, error } = await supabase
       .from("ml_catalog_links")
-      .select("*, variant:product_variants(id, inventory_count)")
+      .select("*, product:products(id, vendor_id), vendor_product:vendor_products(id, vendor_id), variant:product_variants(id, inventory_count), vendor_variant:vendor_product_variants(id, inventory_count, vendor_product_id)")
       .eq("id", linkId)
       .eq("seller_id", ctx.sellerId)
       .single();
     if (error || !link) throw new Error("Vínculo no encontrado o no autorizado.");
 
+    if (link.vendor_product_id ? link.vendor_product?.vendor_id !== ctx.vendorId : link.product?.vendor_id !== ctx.vendorId) {
+      throw new Error("El vínculo tiene un propietario incompatible con la cuenta seleccionada.");
+    }
+    if (link.vendor_product_id && link.vendor_variant?.vendor_product_id !== link.vendor_product_id && op !== "unlink") {
+      throw new Error("La variante de la oferta no pertenece al vendedor seleccionado.");
+    }
     if (op === "unlink") {
       await supabase.from("ml_catalog_links").delete().eq("id", link.id);
       await supabase
@@ -1221,12 +1277,14 @@ export async function handleMlSyncV2Action(params: {
       const mlRes = await fetchFn(`https://api.mercadolibre.com/items/${link.ml_item_id}`, { headers });
       const mlItem = await mlRes.json();
       if (!mlRes.ok) throw new Error(mlItem.message || "Error consultando ML");
+      if (String(mlItem.seller_id) !== ctx.sellerId) throw new Error("La publicación pertenece a otra cuenta.");
 
       const qty = Number(mlItem.available_quantity || 0);
       await supabase
         .from("ml_catalog_links")
         .update({
           ml_price: Number(mlItem.price || 0),
+          ml_currency: mlItem.currency_id || link.ml_currency,
           ml_status: mlItem.status || "active",
           last_synced_at: new Date().toISOString(),
           last_sync_status: "synced",
@@ -1234,17 +1292,18 @@ export async function handleMlSyncV2Action(params: {
         })
         .eq("id", link.id);
 
-      if (op === "pull_stock_from_ml" && link.variant_id) {
-        await supabase
-          .from("product_variants")
+      if (op === "pull_stock_from_ml") {
+        const variantId = link.vendor_product_id ? link.vendor_product_variant_id : link.variant_id;
+        if (variantId) await supabase
+          .from(link.vendor_product_id ? "vendor_product_variants" : "product_variants")
           .update({ inventory_count: qty, skip_ml_sync: true })
-          .eq("id", link.variant_id);
+          .eq("id", variantId);
       }
       return { success: true, ml_price: mlItem.price, available_quantity: qty, ml_status: mlItem.status };
     }
 
     if (op === "push_stock_to_ml") {
-      const qty = Number(link.variant?.inventory_count ?? 0);
+      const qty = Number((link.vendor_product_id ? link.vendor_variant : link.variant)?.inventory_count ?? 0);
       const putRes = await fetchFn(`https://api.mercadolibre.com/items/${link.ml_item_id}`, {
         method: "PUT",
         headers,

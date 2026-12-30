@@ -7,6 +7,7 @@ export async function callMlSyncV2<T = any>(body: Record<string, any>): Promise<
 
   const res = await fetch(`${supabaseUrl}/functions/v1/mercadolibre-sync`, {
     method: 'POST',
+    cache: 'no-store',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,

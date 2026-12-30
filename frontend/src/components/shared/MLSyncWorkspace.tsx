@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -57,6 +57,11 @@ export default function MLSyncWorkspace({
   const [activeTab, setActiveTab] = useState<MainTab>('publications');
   const [accounts, setAccounts] = useState<SafeMlAccount[]>([]);
   const [selectedSellerId, setSelectedSellerId] = useState<string>('');
+  // A generation also invalidates A → B → A requests, not just a different seller ID.
+  const scope = useRef({ sellerId: '', generation: 0 });
+  const generation = scope.current.generation;
+  const isCurrent = () => scope.current.generation === generation && scope.current.sellerId === selectedSellerId;
+  const requestSeq = useRef({ publications: 0, linked: 0, activity: 0, mappings: 0 });
   const [stores, setStores] = useState<Array<{ id: string; store_name: string; status: string }>>([]);
   const [selectedStoreId, setSelectedStoreId] = useState<string>('');
   const [categories, setCategories] = useState<Array<{ id: string; name: string; slug: string; parent_id: string | null }>>([]);
@@ -122,7 +127,22 @@ export default function MLSyncWorkspace({
     [accounts, selectedSellerId]
   );
 
+  function changeSeller(sellerId: string, defaultStoreId = '') {
+    scope.current = { sellerId, generation: scope.current.generation + 1 };
+    setSelectedSellerId(sellerId);
+    setSelectedStoreId(defaultStoreId);
+    setPubItems([]); setPubTotal(0); setPubPage(1); setSelectedPubIds(new Set());
+    setLinkedItems([]); setLinkedTotal(0); setLinkedPage(1); setSelectedLinkIds(new Set());
+    setPubSearch(''); setLinkedSearch(''); setUrlImportInput('');
+    setLastPriceBatchId(null); setActivityLogs([]); setPriceAuditLogs([]); setImportJobs([]);
+    setCatMappings([]); setUnmappedCats([]); setRecoveryStats(null);
+    setPubLoading(false); setLinkedLoading(false); setActivityLoading(false);
+    setSyncingRecent(false); setPublishing(false); setSavingCfg(false);
+  }
+
   useEffect(() => {
+    setAccounts([]); setStores([]);
+    changeSeller('');
     loadInitialData();
   }, [user?.id, mode]);
 
@@ -135,9 +155,7 @@ export default function MLSyncWorkspace({
     setCfgPriceVal(String(pr.value ?? 0));
     setCfgPriceDir(pr.direction || 'ml_to_web');
     setCfgRounding((pr.rounding as PriceRounding) || 'none');
-    if (activeAccount.default_store_id) {
-      setSelectedStoreId(activeAccount.default_store_id);
-    }
+
   }, [activeAccount?.id]);
 
   useEffect(() => {
@@ -146,32 +164,37 @@ export default function MLSyncWorkspace({
     if (activeTab === 'synced') loadLinked();
     if (activeTab === 'settings') loadCategoryMappings();
     if (activeTab === 'activity') loadActivity();
-  }, [selectedSellerId, activeTab, pubPage, pubMlStatus, pubImportState, linkedPage]);
+  }, [selectedSellerId, activeTab, pubPage, pubMlStatus, pubImportState, linkedPage, selectedStoreId]);
 
   async function loadInitialData() {
+    const initialGeneration = scope.current.generation;
     setLoadingAccounts(true);
     try {
-      const [accs, catRes] = await Promise.all([
+      const [allAccounts, catRes] = await Promise.all([
         fetchMySafeMlAccounts(),
         supabase.from('categories').select('id, name, slug, parent_id').order('name'),
       ]);
+      if (scope.current.generation !== initialGeneration) return;
+      const accs = mode === 'vendor' ? allAccounts.filter(a => a.vendor_id === user?.id) : allAccounts;
       setAccounts(accs);
       setCategories(catRes.data || []);
 
       if (accs.length > 0) {
         const preferred = mode === 'admin' ? accs.find((a) => a.is_platform) || accs[0] : accs[0];
-        setSelectedSellerId(preferred.seller_id);
+        changeSeller(preferred.seller_id, preferred.default_store_id || '');
       }
 
+      const accountGeneration = scope.current.generation;
       if (user?.id) {
         const { data: st } = await supabase
           .from('vendor_stores')
           .select('id, store_name, status')
           .eq('vendor_id', user.id)
           .order('store_name');
+        if (scope.current.generation !== accountGeneration) return;
         const activeStores = (st || []).filter((s) => s.status === 'active');
         setStores(activeStores);
-        if (activeStores.length > 0 && !selectedStoreId) {
+        if (mode === 'vendor' && activeStores.length > 0 && !accs[0]?.default_store_id) {
           setSelectedStoreId(activeStores[0].id);
         }
       }
@@ -183,8 +206,10 @@ export default function MLSyncWorkspace({
   }
 
   async function loadPublications() {
-    if (!selectedSellerId) return;
+    if (!selectedSellerId || !isCurrent()) return;
     setPubLoading(true);
+    const ticket = ++requestSeq.current.publications;
+    const currentRequest = () => isCurrent() && requestSeq.current.publications === ticket;
     try {
       const res = await callMlSyncV2({
         action: 'list_publications_index',
@@ -196,18 +221,23 @@ export default function MLSyncWorkspace({
         ml_status: pubMlStatus,
         import_state: pubImportState,
       });
+      if (!currentRequest()) return;
+      if (res.seller_id !== selectedSellerId || (res.items || []).some((row: any) => row.seller_id !== selectedSellerId)) throw new Error("Respuesta de otra cuenta de Mercado Libre rechazada.");
       setPubItems(res.items || []);
       setPubTotal(res.total || 0);
     } catch (err: any) {
+      if (!currentRequest()) return;
       toast(err.message, 'error');
     } finally {
-      setPubLoading(false);
+      if (currentRequest()) setPubLoading(false);
     }
   }
 
   async function loadLinked() {
-    if (!selectedSellerId) return;
+    if (!selectedSellerId || !isCurrent()) return;
     setLinkedLoading(true);
+    const ticket = ++requestSeq.current.linked;
+    const currentRequest = () => isCurrent() && requestSeq.current.linked === ticket;
     try {
       const res = await callMlSyncV2({
         action: 'list_linked_v2',
@@ -217,56 +247,50 @@ export default function MLSyncWorkspace({
         page_size: 25,
         search: linkedSearch,
       });
+      if (!currentRequest()) return;
+      if (res.seller_id !== selectedSellerId || (res.items || []).some((row: any) => row.seller_id !== selectedSellerId)) throw new Error("Respuesta de otra cuenta de Mercado Libre rechazada.");
       setLinkedItems(res.items || []);
       setLinkedTotal(res.total || 0);
     } catch (err: any) {
+      if (!currentRequest()) return;
       toast(err.message, 'error');
     } finally {
-      setLinkedLoading(false);
+      if (currentRequest()) setLinkedLoading(false);
     }
   }
 
   async function loadCategoryMappings() {
+    if (!selectedSellerId || !isCurrent()) return;
+    const ticket = ++requestSeq.current.mappings;
+    const currentRequest = () => isCurrent() && requestSeq.current.mappings === ticket;
     try {
-      const res = await callMlSyncV2({ action: 'manage_category_mappings', operation: 'list' });
+      const res = await callMlSyncV2({ action: 'manage_category_mappings', operation: 'list', seller_id: selectedSellerId });
+      if (!currentRequest()) return;
       setCatMappings(res.mappings || []);
       setUnmappedCats(res.unmapped_categories || []);
     } catch (err: any) {
+      if (!currentRequest()) return;
       console.error('Error loading category mappings:', err.message);
     }
   }
 
   async function loadActivity() {
-    if (!selectedSellerId) return;
+    if (!selectedSellerId || !isCurrent()) return;
     setActivityLoading(true);
+    const ticket = ++requestSeq.current.activity;
+    const currentRequest = () => isCurrent() && requestSeq.current.activity === ticket;
     try {
-      const [jobsRes, logsRes, auditRes] = await Promise.all([
-        supabase
-          .from('ml_import_jobs')
-          .select('*')
-          .eq('seller_id', selectedSellerId)
-          .order('created_at', { ascending: false })
-          .limit(15),
-        supabase
-          .from('ml_import_logs')
-          .select('*')
-          .eq('seller_id', selectedSellerId)
-          .order('created_at', { ascending: false })
-          .limit(25),
-        supabase
-          .from('ml_price_audit_log')
-          .select('*')
-          .eq('seller_id', selectedSellerId)
-          .order('created_at', { ascending: false })
-          .limit(25),
-      ]);
-      setImportJobs(jobsRes.data || []);
-      setActivityLogs(logsRes.data || []);
-      setPriceAuditLogs(auditRes.data || []);
+      const res = await callMlSyncV2({ action: 'list_activity_v2', seller_id: selectedSellerId });
+      if (!currentRequest()) return;
+      if (res.seller_id !== selectedSellerId) throw new Error("Respuesta de otra cuenta de Mercado Libre rechazada.");
+      setImportJobs(res.jobs || []);
+      setActivityLogs(res.logs || []);
+      setPriceAuditLogs(res.audit || []);
     } catch (err: any) {
+      if (!currentRequest()) return;
       toast(err.message, 'error');
     } finally {
-      setActivityLoading(false);
+      if (currentRequest()) setActivityLoading(false);
     }
   }
 
@@ -283,6 +307,7 @@ export default function MLSyncWorkspace({
         max_items: 1000,
       });
       toast.success(`Detectadas y actualizadas ${res.synced_count} publicaciones (Total en ML: ${res.total_on_ml}).`);
+      if (!isCurrent()) return;
       setPubPage(1);
       await loadPublications();
     } catch (err: any) {
@@ -303,6 +328,7 @@ export default function MLSyncWorkspace({
         url_or_id: urlImportInput.trim(),
       });
       toast(`Publicación ${res.item.ml_item_id} cargada en la bandeja.`, 'success');
+      if (!isCurrent()) return;
       setUrlImportInput('');
       setPubImportState('all');
       await loadPublications();
@@ -322,6 +348,7 @@ export default function MLSyncWorkspace({
         ml_item_id: mlItemId,
         overrides: patch,
       });
+      if (!isCurrent()) return;
       setPubItems((prev) =>
         prev.map((it) =>
           it.ml_item_id === mlItemId
@@ -368,6 +395,7 @@ export default function MLSyncWorkspace({
         `Importación completada: ${res.imported} publicados, ${res.skipped} omitidos, ${res.errors} errores.`,
         res.errors > 0 ? 'warning' : 'success'
       );
+      if (!isCurrent()) return;
       setSelectedPubIds(new Set());
       await loadPublications();
     } catch (err: any) {
@@ -387,6 +415,7 @@ export default function MLSyncWorkspace({
         link_ids: Array.from(selectedLinkIds),
         updates,
       });
+      if (!isCurrent()) return;
       if (res.batch_id) setLastPriceBatchId(res.batch_id);
       toast(`Actualizados ${res.updated_count} productos vinculados.`, 'success');
       setSelectedLinkIds(new Set());
@@ -404,6 +433,7 @@ export default function MLSyncWorkspace({
         batch_id: batchId,
       });
       toast(`Revertidos ${res.reverted_count} cambios de precio.`, 'success');
+      if (!isCurrent()) return;
       if (batchId === lastPriceBatchId) setLastPriceBatchId(null);
       await loadLinked();
       if (activeTab === 'activity') await loadActivity();
@@ -459,12 +489,14 @@ export default function MLSyncWorkspace({
       await callMlSyncV2({
         action: 'manage_category_mappings',
         operation: 'create',
+        seller_id: selectedSellerId,
         ml_category_id: newMapMlId.trim(),
         ml_category_name: newMapMlId.trim(),
         internal_category_id: newMapInternalId,
         brand_filter: newMapBrand.trim() || null,
       });
       toast('Equivalencia de categoría creada.', 'success');
+      if (!isCurrent()) return;
       setNewMapMlId('');
       setNewMapBrand('');
       await loadCategoryMappings();
@@ -475,7 +507,7 @@ export default function MLSyncWorkspace({
 
   async function handleDeleteCategoryMapping(id: string) {
     try {
-      await callMlSyncV2({ action: 'manage_category_mappings', operation: 'delete', id });
+      await callMlSyncV2({ action: 'manage_category_mappings', operation: 'delete', seller_id: selectedSellerId, id });
       toast('Regla eliminada.', 'success');
       await loadCategoryMappings();
     } catch (err: any) {
@@ -557,12 +589,10 @@ export default function MLSyncWorkspace({
             <select
               aria-label="Cuenta de Mercado Libre"
               value={selectedSellerId}
+              disabled={publishing || syncingRecent || savingCfg || runningRecovery}
               onChange={(e) => {
-                setSelectedSellerId(e.target.value);
-                setPubPage(1);
-                setLinkedPage(1);
-                setSelectedPubIds(new Set());
-                setSelectedLinkIds(new Set());
+                const account = accounts.find(a => a.seller_id === e.target.value);
+                changeSeller(e.target.value, account?.default_store_id || '');
               }}
               className="border border-gray-300 rounded-lg px-3 py-2 text-xs font-medium bg-white"
             >
@@ -589,7 +619,7 @@ export default function MLSyncWorkspace({
             </select>
           )}
 
-          {onConnectOAuth && (
+          {onConnectOAuth && (mode === 'vendor' || !activeAccount || activeAccount.is_platform) && (
             <button
               onClick={onConnectOAuth}
               className="px-3 py-2 rounded-lg text-xs font-semibold bg-amber-400 hover:bg-amber-500 text-gray-900 transition-colors"
@@ -616,10 +646,10 @@ export default function MLSyncWorkspace({
             <AlertTriangle className="w-5 h-5 shrink-0" />
             <div>
               <strong>Reconectá la cuenta {activeAccount.nickname || activeAccount.seller_id}:</strong>{' '}
-              Las credenciales OAuth vencieron. La sincronización de esta cuenta está pausada de forma segura sin afectar a las demás.
+              Las credenciales OAuth vencieron. La sincronización de esta cuenta está pausada de forma segura sin afectar a las demás. {mode === 'admin' && !activeAccount.is_platform && 'El vendedor debe reconectarla desde su propio panel.'}
             </div>
           </div>
-          {onConnectOAuth && (
+          {onConnectOAuth && (mode === 'vendor' || !activeAccount || activeAccount.is_platform) && (
             <button
               onClick={onConnectOAuth}
               className="px-3 py-1.5 bg-red-600 text-white rounded-lg text-xs font-semibold shrink-0"
@@ -890,7 +920,7 @@ export default function MLSyncWorkspace({
                   ) : (
                     pubItems.map((it) => {
                       const d = it.draft_overrides || {};
-                      const webPrice = d.web_price ?? it.price;
+                      const webPrice = d.web_price ?? (it.currency_id === 'UYU' ? it.price : '');
                       const catId = d.category_id ?? it.suggested_category_id ?? '';
                       const isLinked = Boolean(it.link) || it.import_state === 'linked';
                       return (
@@ -932,10 +962,12 @@ export default function MLSyncWorkspace({
                             </div>
                           </td>
                           <td className="p-3 text-gray-600">{d.sku || it.sku || '—'}</td>
-                          <td className="p-3 font-medium text-gray-700">${Number(it.price || 0).toLocaleString('es-UY')}</td>
+                          <td className="p-3 font-medium text-gray-700">{it.currency_id || 'Moneda desconocida'} {Number(it.price || 0).toLocaleString('es-UY')}</td>
                           <td className="p-3">
                             <input
                               type="number"
+                              key={String(webPrice)}
+                              placeholder="UYU"
                               defaultValue={webPrice}
                               onBlur={(e) => {
                                 const v = Number(e.target.value);
@@ -970,6 +1002,7 @@ export default function MLSyncWorkspace({
                               >
                                 ML: {STATUS_BADGES[it.ml_status || 'active']?.label || it.ml_status}
                               </span>
+                              {it.possible_duplicate && <span className="text-[10px] text-amber-700">Posible duplicado (SKU compartido)</span>}
                               <span className="text-[10px] text-gray-500">
                                 {isLinked ? '✅ Vinculado' : '⏳ Sin importar'}
                               </span>
@@ -997,7 +1030,7 @@ export default function MLSyncWorkspace({
             {/* Pagination */}
             <div className="p-3 border-t border-gray-200 flex items-center justify-between text-xs text-gray-600">
               <span>
-                Total: {pubTotal} publicaciones (Página {pubPage})
+                {activeAccount?.nickname || selectedSellerId}: {pubTotal} publicaciones (Página {pubPage})
               </span>
               <div className="flex gap-2">
                 <button
@@ -1206,7 +1239,7 @@ export default function MLSyncWorkspace({
                           </div>
                         </td>
                         <td className="p-3 text-gray-600">
-                          ${Number(l.ml_price || 0).toLocaleString('es-UY')}
+                          {l.ml_currency || 'Moneda desconocida'} {Number(l.ml_price || 0).toLocaleString('es-UY')}
                         </td>
                         <td className="p-3 font-medium">
                           {stockCount}
@@ -1386,7 +1419,7 @@ export default function MLSyncWorkspace({
           <div className="bg-white border border-gray-200 rounded-2xl p-5 space-y-4 shadow-sm">
             <h3 className="font-bold text-gray-900 text-sm flex items-center gap-2">
               <Layers className="w-4 h-4 text-blue-600" />
-              Correspondencia de Categorías
+              Correspondencia de Categorías (reglas globales y de esta cuenta)
             </h3>
 
             {mode === 'admin' && (
@@ -1439,7 +1472,7 @@ export default function MLSyncWorkspace({
                       <span className="mx-1.5 text-gray-400">→</span>
                       <span className="font-semibold text-blue-700">{cat?.name || m.internal_category_id}</span>
                     </div>
-                    {mode === 'admin' && (
+                    {mode === 'admin' && (m.vendor_id === activeAccount?.vendor_id) && (
                       <button
                         onClick={() => handleDeleteCategoryMapping(m.id)}
                         className="text-red-500 hover:text-red-700 p-1"
@@ -1464,7 +1497,7 @@ export default function MLSyncWorkspace({
             <div className="lg:col-span-2 bg-white border border-gray-200 rounded-2xl p-5 space-y-3 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="font-bold text-gray-900 text-sm">Recuperación de Vinculaciones Históricas</h3>
+                  <h3 className="font-bold text-gray-900 text-sm">Recuperación de Vinculaciones Históricas (global, no limitada a la cuenta)</h3>
                   <p className="text-xs text-gray-500">
                     Unifica productos con `ml_item_id` antiguo hacia `ml_catalog_links` de forma idempotente sin alterar slugs ni precios web.
                   </p>

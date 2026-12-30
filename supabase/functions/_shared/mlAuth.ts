@@ -66,8 +66,15 @@ export async function resolveAuthorizedSellerContext(
     throw new Error('No se encontró una cuenta de Mercado Libre autorizada para esta operación.');
   }
 
+  if (requestedVendorId && acc.vendor_id !== requestedVendorId) {
+    throw new Error('La cuenta no corresponde al vendedor solicitado.');
+  }
+  if (!acc.vendor_id && requestedStoreId) {
+    throw new Error('Una cuenta propia no puede operar con una tienda de vendor.');
+  }
+
   // Validate target store if vendor or requestedStoreId is provided
-  const effectiveStoreId = requestedStoreId || acc.default_store_id || null;
+  let effectiveStoreId = acc.vendor_id ? requestedStoreId || acc.default_store_id || null : null;
   if (acc.vendor_id) {
     let storeQuery = supabase
       .from('vendor_stores')
@@ -80,6 +87,7 @@ export async function resolveAuthorizedSellerContext(
     if (!store) {
       throw new Error('La tienda destino no pertenece al vendedor autorizado.');
     }
+    effectiveStoreId = store.id;
     if (store.status !== 'active') {
       throw new Error(`La tienda destino está "${store.status}" y no puede operar con Mercado Libre.`);
     }
