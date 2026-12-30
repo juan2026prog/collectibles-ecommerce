@@ -195,11 +195,79 @@ export function checkVariantCompatibility(a: ExtractedIdentity, b: ExtractedIden
   return null;
 }
 
+export interface StockResolutionInput {
+  traditionalStock: number | null | undefined;
+  traditionalFetchFailed?: boolean;
+  lastVerifiedTraditionalStock?: number | null;
+  catalogStock: number | null | undefined;
+  hasTraditionalListing: boolean;
+}
+
+export interface StockResolutionResult {
+  resolvedStock: number;
+  source: 'traditional' | 'catalog_only' | 'last_verified_fallback';
+  hasInconsistency: boolean;
+  warning: string | null;
+}
+
+/**
+ * Mandatory stock rule (Section 4):
+ * - Traditional listing is always the primary inventory source when present.
+ * - Never sum traditional + catalog stock.
+ * - Zero on traditional is valid (0 beats catalog > 0).
+ * - Catalog-only uses catalog stock.
+ * - Temporary fetch failure on traditional preserves last verified stock + warning.
+ */
+export function resolveTraditionalCatalogStock(input: StockResolutionInput): StockResolutionResult {
+  if (input.hasTraditionalListing) {
+    if (input.traditionalFetchFailed || input.traditionalStock === null || input.traditionalStock === undefined) {
+      const fallback = Math.max(0, Number(input.lastVerifiedTraditionalStock ?? 0));
+      return {
+        resolvedStock: fallback,
+        source: 'last_verified_fallback',
+        hasInconsistency: true,
+        warning: 'Fallo temporal al consultar publicación tradicional; se conserva último stock verificado.',
+      };
+    }
+
+    const trad = Math.max(0, Number(input.traditionalStock));
+    const hasDiff = input.catalogStock !== null && input.catalogStock !== undefined && Number(input.catalogStock) !== trad;
+    return {
+      resolvedStock: trad,
+      source: 'traditional',
+      hasInconsistency: hasDiff,
+      warning: hasDiff
+        ? `Diferencia de inventario (Tradicional: ${trad} vs Catálogo: ${input.catalogStock}); se conserva stock tradicional.`
+        : null,
+    };
+  }
+
+  return {
+    resolvedStock: Math.max(0, Number(input.catalogStock ?? 0)),
+    source: 'catalog_only',
+    hasInconsistency: false,
+    warning: null,
+  };
+}
+
+/**
+ * Selects the primary listing from a compatible group, always preferring
+ * the traditional listing over catalog_listing=true.
+ */
+export function resolvePrimaryListing<T extends { catalog_listing?: boolean }>(items: T[]): T | null {
+  if (!items.length) return null;
+  const traditional = items.find((it) => !it.catalog_listing);
+  return traditional || items[0];
+}
+
 /**
  * Verifies on the backend that all items in a frontend-submitted group genuinely
  * represent the same commercial product & shared inventory.
  */
-export function verifySubmittedGroup(items: MLListingItem[]): {
+export function verifySubmittedGroup(
+  items: MLListingItem[],
+  options?: { allowStockDiscrepancyWithTraditionalPriority?: boolean }
+): {
   valid: boolean;
   conflictReasons: string[];
 } {
@@ -232,9 +300,11 @@ export function verifySubmittedGroup(items: MLListingItem[]): {
     conflicts.push('Modalidades logísticas distintas (ej. Full vs Flex/Propia)');
   }
 
-  const stocks = new Set(items.map((x) => Number(x.available_quantity || 0)));
-  if (stocks.size > 1) {
-    conflicts.push(`Stock diferente entre publicaciones (${Array.from(stocks).join(' vs ')})`);
+  if (!options?.allowStockDiscrepancyWithTraditionalPriority) {
+    const stocks = new Set(items.map((x) => Number(x.available_quantity || 0)));
+    if (stocks.size > 1) {
+      conflicts.push(`Stock diferente entre publicaciones (${Array.from(stocks).join(' vs ')})`);
+    }
   }
 
   return {

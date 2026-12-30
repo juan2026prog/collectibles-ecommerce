@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useToast } from '../../components/admin/Toast';
 import { useConfirmModal } from '../../components/admin/ConfirmModal';
+import { AdminDuplicatesCenter } from '../../components/admin/AdminDuplicatesCenter';
 
 export interface CatalogStatus {
   qualityScore: number;
@@ -3096,8 +3097,15 @@ export default function AdminCatalogCenter() {
         <BrandGovernanceDashboard />
       )}
 
-      {activeSubTab === 'duplicates' && <DuplicateReviewPanel openId={duplicateReviewId} onChanged={() => {setDuplicateReviewId(null);void fetchInitialData();}} />}
-
+      {/* --- TAB 8: DUPLICATE ENGINE --- */}
+      {activeSubTab === 'duplicates' && !loading && !loadError && (
+        <AdminDuplicatesCenter
+          allProducts={allProducts}
+          localDuplicates={localDuplicates}
+          onRefresh={fetchInitialData}
+          onInspectProduct={(prod) => setSelectedProduct(prod)}
+        />
+      )}
       {/* --- GMAIL-STYLE FLOATING ACTIONS BAR (Problem 4) --- */}
       {selectedProductIds.length > 0 && (
         <div className="fixed bottom-6 left-1/2 -translate-x-1/2 bg-slate-900 border border-slate-800 text-white rounded-full shadow-2xl px-6 py-3.5 flex items-center gap-6 z-40 animate-slide-up" style={{ backgroundColor: '#0f172a', borderColor: '#334155' }}>

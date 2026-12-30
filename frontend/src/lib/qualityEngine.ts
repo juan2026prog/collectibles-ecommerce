@@ -365,10 +365,16 @@ export function runQualityEngineCheck(
   let duplicateResult = 'Sin duplicados';
   let duplicateError = '';
 
-  const activeDup = localDuplicates.find(d => 
-    (d.product_id === p.id || d.related_product_id === p.id) && 
-    d.status === 'confirmado'
-  );
+  const activeDup = localDuplicates.find(d => {
+    if (!(d.product_id === p.id || d.related_product_id === p.id)) return false;
+    if (d.status !== 'confirmado') return false;
+    const otherId = d.product_id === p.id ? d.related_product_id : d.product_id;
+    const other = allProducts.find(x => x.id === otherId);
+    if (other && ((other.vendor_id || null) !== (p.vendor_id || null) || (other.vendor_store_id || null) !== (p.vendor_store_id || null))) {
+      return false;
+    }
+    return true;
+  });
 
   if (activeDup) {
     duplicateResult = 'Duplicado';

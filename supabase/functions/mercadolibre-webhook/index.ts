@@ -434,10 +434,11 @@ async function processEvent(supabase: any, eventId: string, fetchFn: typeof fetc
       // Sync stock and channel metadata back to linked variants (respecting sync_stock & out-of-order timestamps)
       const { data: links } = await supabase
         .from('ml_catalog_links')
-        .select('id, variant_id, vendor_product_id, vendor_product_variant_id, ml_variation_id, sync_stock, last_ml_event_at, last_local_stock_sync_at')
+        .select('id, product_id, variant_id, vendor_product_id, vendor_product_variant_id, ml_variation_id, listing_type_ml, is_primary, sync_stock, last_ml_event_at, last_local_stock_sync_at, last_verified_stock')
         .eq('ml_item_id', mlItemId);
 
       const eventSentAtMs = event.sent_at ? new Date(event.sent_at).getTime() : Date.now();
+      const isCatalogItemPayload = Boolean(mlItem.catalog_listing);
 
       for (const link of (links || [])) {
         // Update channel metadata on ml_catalog_links (never auto-pause Collectibles product!)
@@ -454,10 +455,10 @@ async function processEvent(supabase: any, eventId: string, fetchFn: typeof fetc
           continue; // Respect selective stock sync switch
         }
 
-        // Out-of-order event guard
+        // Out-of-order / duplicate event guard
         const lastEventMs = link.last_ml_event_at ? new Date(link.last_ml_event_at).getTime() : 0;
         const lastLocalSyncMs = link.last_local_stock_sync_at ? new Date(link.last_local_stock_sync_at).getTime() : 0;
-        if (lastEventMs > eventSentAtMs || lastLocalSyncMs > eventSentAtMs) {
+        if (lastEventMs >= eventSentAtMs || lastLocalSyncMs > eventSentAtMs) {
           continue;
         }
 
@@ -466,6 +467,57 @@ async function processEvent(supabase: any, eventId: string, fetchFn: typeof fetc
           const matchedVar = mlItem.variations.find((v: any) => String(v.id) === String(link.ml_variation_id));
           if (matchedVar && typeof matchedVar.available_quantity === 'number') {
             newMlStock = matchedVar.available_quantity;
+          }
+        }
+
+        // Mandatory Stock Rule (Section 4):
+        // A catalog listing MUST NEVER overwrite the inventory of a traditional sibling.
+        if ((isCatalogItemPayload || link.listing_type_ml === 'catalog') && link.variant_id) {
+          let tradQuery = supabase
+            .from('ml_catalog_links')
+            .select('ml_item_id, last_verified_stock')
+            .eq('seller_id', sellerId)
+            .eq('variant_id', link.variant_id)
+            .eq('listing_type_ml', 'traditional')
+            .neq('ml_item_id', mlItemId)
+            .limit(1);
+          if (link.vendor_product_variant_id) {
+            tradQuery = tradQuery.eq('vendor_product_variant_id', link.vendor_product_variant_id);
+          }
+          const { data: tradSibling } = await tradQuery.maybeSingle();
+
+          if (tradSibling) {
+            const { data: currVar } = link.vendor_product_variant_id
+              ? await supabase.from('vendor_product_variants').select('inventory_count').eq('id', link.vendor_product_variant_id).maybeSingle()
+              : await supabase.from('product_variants').select('inventory_count').eq('id', link.variant_id).maybeSingle();
+            const currentTradStock = Number(currVar?.inventory_count ?? tradSibling.last_verified_stock ?? 0);
+
+            if (currentTradStock !== newMlStock) {
+              await supabase.from('ml_catalog_links').update({
+                stock_inconsistency_detected: true,
+                stock_inconsistency_details: {
+                  traditional_ml_item_id: tradSibling.ml_item_id,
+                  traditional_stock: currentTradStock,
+                  catalog_stock: newMlStock,
+                  detected_at: new Date().toISOString(),
+                },
+              }).eq('id', link.id);
+
+              await supabase.from('ml_stock_inconsistencies').insert({
+                seller_id: sellerId,
+                product_id: link.product_id,
+                variant_id: link.variant_id,
+                traditional_ml_item_id: tradSibling.ml_item_id,
+                catalog_ml_item_id: mlItemId,
+                traditional_stock: currentTradStock,
+                catalog_stock: newMlStock,
+                resolved_stock: currentTradStock,
+                inconsistency_type: 'trad_vs_catalog_diff',
+                details: { source: 'webhook_items_catalog_ignored' },
+              });
+            }
+            // Never overwrite traditional inventory from catalog webhook
+            continue;
           }
         }
         

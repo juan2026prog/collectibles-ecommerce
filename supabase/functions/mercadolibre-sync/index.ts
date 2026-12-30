@@ -3006,7 +3006,30 @@ Deno.serve(async (req) => {
 
             let targetStock = 0;
             if (target === 'ml_to_all') {
-              targetStock = rawItem?.available_quantity ?? 0;
+              // Mandatory rule: if this link is catalog and has a traditional sibling, use traditional stock
+              let tradStock: number | null = null;
+              if (link.listing_type_ml === 'catalog' && link.variant_id) {
+                const { data: tradLink } = await supabase
+                  .from('ml_catalog_links')
+                  .select('ml_item_id')
+                  .eq('seller_id', link.seller_id)
+                  .eq('variant_id', link.variant_id)
+                  .eq('listing_type_ml', 'traditional')
+                  .neq('ml_item_id', link.ml_item_id)
+                  .limit(1)
+                  .maybeSingle();
+                if (tradLink) {
+                  const { data: tradRaw } = await supabase
+                    .from('ml_raw_items')
+                    .select('available_quantity')
+                    .eq('ml_item_id', tradLink.ml_item_id)
+                    .maybeSingle();
+                  if (tradRaw && typeof tradRaw.available_quantity === 'number') {
+                    tradStock = tradRaw.available_quantity;
+                  }
+                }
+              }
+              targetStock = tradStock !== null ? tradStock : (rawItem?.available_quantity ?? 0);
             } else {
               targetStock = variant?.inventory_count ?? 0;
             }
