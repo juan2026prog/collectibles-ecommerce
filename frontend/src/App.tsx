@@ -59,33 +59,28 @@ const AffiliateDashboard = lazy(() => import('./pages/AffiliateDashboard'));
 const Star2FanDashboard = lazy(() => import('./pages/Star2FanDashboard'));
 
 // Admin (Lazy)
+const AdminCatalogAttributes = lazy(() => import('./pages/admin/AdminCatalogAttributes'));
+const AdminContentManager = lazy(() => import('./pages/admin/AdminContentManager'));
+const AdminPromotionsCenter = lazy(() => import('./pages/admin/AdminPromotionsCenter'));
+const AdminVisibilityCenter = lazy(() => import('./pages/admin/AdminVisibilityCenter'));
 const AdminDashboard = lazy(() => import('./pages/AdminDashboard'));
 const AdminProducts = lazy(() => import('./pages/admin/AdminProducts'));
 const AdminOrders = lazy(() => import('./pages/admin/AdminOrders'));
-const AdminPages = lazy(() => import('./pages/admin/AdminPages'));
 const AdminCategories = lazy(() => import('./pages/admin/AdminCategories'));
 const AdminLicenses = lazy(() => import('./pages/admin/AdminLicenses'));
-const AdminThemes = lazy(() => import('./pages/admin/AdminThemes'));
 const AdminCustomers = lazy(() => import('./pages/admin/AdminCustomers'));
-const AdminCoupons = lazy(() => import('./pages/admin/AdminCoupons'));
-const AdminBanners = lazy(() => import('./pages/admin/AdminBanners'));
 const AdminSettings = lazy(() => import('./pages/admin/AdminSettings'));
 const AdminMedia = lazy(() => import('./pages/admin/AdminMedia'));
 const AdminBrands = lazy(() => import('./pages/admin/AdminBrands'));
-const AdminGroups = lazy(() => import('./pages/admin/AdminGroups'));
-const AdminBadges = lazy(() => import('./pages/admin/AdminBadges'));
-const AdminPromotions = lazy(() => import('./pages/admin/AdminPromotions'));
 const AdminAffiliates = lazy(() => import('./pages/admin/AdminAffiliates'));
 const AdminMailing = lazy(() => import('./pages/admin/AdminMailing'));
 const AdminMercadoLibre = lazy(() => import('./pages/admin/AdminMercadoLibre'));
 const AdminReports = lazy(() => import('./pages/admin/AdminReports'));
-const AdminSeo = lazy(() => import('./pages/admin/AdminSeo'));
 const AdminUsers = lazy(() => import('./pages/admin/AdminUsers'));
 const AdminFinances = lazy(() => import('./pages/admin/AdminFinances'));
 const AdminLogistics = lazy(() => import('./pages/admin/AdminLogistics'));
 const AdminLogisticsConnections = lazy(() => import('./pages/admin/AdminLogisticsConnections'));
 const AdminArtists = lazy(() => import('./pages/admin/AdminArtists'));
-const AdminTags = lazy(() => import('./pages/admin/AdminTags'));
 const AdminAutomations = lazy(() => import('./pages/admin/AdminAutomations'));
 const AdminVendors = lazy(() => import('./pages/admin/AdminVendors'));
 const AdminVendorPayouts = lazy(() => import('./pages/admin/AdminVendorPayouts'));
@@ -111,7 +106,6 @@ const AdminAISystemTest = lazy(() => import('./pages/superadmin/AdminAISystemTes
 // Collector Plugins (6 official modules)
 // 01. AI Search
 const AISearchPage = lazy(() => import('./pages/AISearchPage'));
-const AdminAISearch = lazy(() => import('./pages/admin/AdminAISearch'));
 const AdminSupport = lazy(() => import('./pages/admin/AdminSupport'));
 
 // 02. Radar & Release Calendar
@@ -368,7 +362,8 @@ function App() {
                 }>
                   <Route index element={<AdminDashboard />} />
                   <Route path="compare" element={<ProtectedRoute requireSuperAdmin><AdminCompare /></ProtectedRoute>} />
-                  <Route path="ai-search" element={<ProtectedRoute requireSuperAdmin><AdminAISearch /></ProtectedRoute>} />
+                  <Route path="ai-search" element={<ProtectedRoute requireSuperAdmin><AdminVisibilityCenter defaultTab="ai-search" /></ProtectedRoute>} />
+                  <Route path="visibility" element={<AdminVisibilityCenter defaultTab="seo" />} />
                   <Route path="support" element={<ProtectedRoute requireAdmin><AdminSupport /></ProtectedRoute>} />
                   <Route path="radar" element={<ProtectedRoute requireSuperAdmin><AdminRadar /></ProtectedRoute>} />
                   <Route path="vault" element={<ProtectedRoute requireSuperAdmin><AdminVault /></ProtectedRoute>} />
@@ -376,25 +371,28 @@ function App() {
                   <Route path="import-hub" element={<ProtectedRoute requireSuperAdmin><AdminImportHub /></ProtectedRoute>} />
                   <Route path="products" element={<AdminProducts />} />
                   <Route path="products/catalog-review" element={<MarketplaceGuard><AdminCatalogCenter /></MarketplaceGuard>} />
-                  <Route path="pages" element={<AdminPages />} />
+                  <Route path="pages" element={<AdminContentManager defaultTab="pages" />} />
+                  <Route path="content" element={<AdminContentManager defaultTab="banners" />} />
                   <Route path="orders" element={<AdminOrders />} />
                   <Route path="categories" element={<AdminCategories />} />
                   <Route path="licenses" element={<AdminLicenses />} />
-                  <Route path="themes" element={<AdminThemes />} />
+                  <Route path="themes" element={<AdminCatalogAttributes defaultTab="themes" />} />
+                  <Route path="catalog-attributes" element={<AdminCatalogAttributes defaultTab="themes" />} />
                   <Route path="customers" element={<AdminCustomers />} />
                   <Route path="questions" element={<AdminQuestions />} />
                   <Route path="notifications" element={<AdminNotifications />} />
-                  <Route path="coupons" element={<AdminCoupons />} />
-                  <Route path="banners" element={<AdminBanners />} />
+                  <Route path="coupons" element={<AdminPromotionsCenter defaultTab="coupons" />} />
+                  <Route path="banners" element={<AdminContentManager defaultTab="banners" />} />
                   <Route path="brands" element={<AdminBrands />} />
-                  <Route path="groups" element={<AdminGroups />} />
-                  <Route path="badges" element={<AdminBadges />} />
-                  <Route path="promotions" element={<AdminPromotions />} />
+                  <Route path="groups" element={<AdminCatalogAttributes defaultTab="groups" />} />
+                  <Route path="badges" element={<AdminCatalogAttributes defaultTab="badges" />} />
+                  <Route path="promotions" element={<AdminPromotionsCenter defaultTab="promotions" />} />
+                  <Route path="promotions-coupons" element={<AdminPromotionsCenter defaultTab="promotions" />} />
                   <Route path="affiliates" element={<AdminAffiliates />} />
                   <Route path="mailing" element={<AdminMailing />} />
                   <Route path="mercadolibre" element={<MarketplaceGuard><AdminMercadoLibre /></MarketplaceGuard>} />
                   <Route path="reports" element={<AdminReports />} />
-                  <Route path="seo" element={<AdminSeo />} />
+                  <Route path="seo" element={<AdminVisibilityCenter defaultTab="seo" />} />
                   <Route path="media" element={<AdminMedia />} />
                   <Route path="settings" element={<AdminSettings />} />
                   <Route path="users" element={<AdminUsers />} />
@@ -403,7 +401,7 @@ function App() {
                   <Route path="logistics" element={<AdminLogistics />} />
                   <Route path="logistics-connections" element={<Navigate to="/admin/logistics?tab=settings" replace />} />
                   <Route path="artists" element={<AdminArtists />} />
-                  <Route path="tags" element={<AdminTags />} />
+                  <Route path="tags" element={<AdminCatalogAttributes defaultTab="tags" />} />
                   <Route path="automations" element={<AdminAutomations />} />
                   <Route path="marketplace" element={<MarketplaceGuard><AdminMarketplace /></MarketplaceGuard>} />
                   <Route path="vendors" element={<Navigate to="/admin/marketplace?tab=vendors" replace />} />
