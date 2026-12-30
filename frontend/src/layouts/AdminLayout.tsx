@@ -48,7 +48,7 @@ export default function AdminLayout() {
     ...(features.marketplaceEnabled ? [
       { name: 'Marketplace', path: '/admin/marketplace', icon: Store },
     ] : []),
-    ...(features.marketplaceEnabled ? [{ name: 'Mercado Libre', path: '/admin/marketplace?tab=conexiones', icon: Handshake }] : []),
+    ...(features.marketplaceEnabled ? [{ name: 'Mercado Libre', path: '/admin/mercadolibre', icon: Handshake }] : []),
     { name: 'Afiliados', path: '/admin/affiliates', icon: Megaphone },
     { name: 'Pedidos', path: '/admin/orders', icon: ShoppingBag },
     { name: 'Notificaciones', path: '/admin/notifications', icon: Bell },
@@ -83,10 +83,7 @@ export default function AdminLayout() {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }));
   };
 
-  const isMercadoLibre = location.pathname === '/admin/marketplace' && new URLSearchParams(location.search).get('tab') === 'conexiones';
   const isNavActive = (path: string) => {
-    if (path === '/admin/marketplace?tab=conexiones') return isMercadoLibre;
-    if (path === '/admin/marketplace' && isMercadoLibre) return false;
     return location.pathname === path || (location.pathname.startsWith(path) && path !== '/admin');
   };
   const currentTitle = navItems.find(item => isNavActive(item.path))?.name || 'Admin';

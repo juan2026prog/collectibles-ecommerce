@@ -91,6 +91,7 @@ const AdminVendors = lazy(() => import('./pages/admin/AdminVendors'));
 const AdminVendorPayouts = lazy(() => import('./pages/admin/AdminVendorPayouts'));
 const AdminVendorKyc = lazy(() => import('./pages/admin/AdminVendorKyc'));
 const AdminBuyBox = lazy(() => import('./pages/admin/AdminBuyBox'));
+const AdminCatalogCenter = lazy(() => import('./pages/admin/AdminCatalogCenter'));
 const AdminMarketplace = lazy(() => import('./pages/admin/AdminMarketplace'));
 const AdminSourcingImport = lazy(() => import('./pages/admin/AdminSourcingImport'));
 const AdminInternationalAmazon = lazy(() => import('./pages/admin/AdminInternationalAmazon'));
@@ -374,6 +375,7 @@ function App() {
                   <Route path="academy" element={<ProtectedRoute requireSuperAdmin><AdminAcademy /></ProtectedRoute>} />
                   <Route path="import-hub" element={<ProtectedRoute requireSuperAdmin><AdminImportHub /></ProtectedRoute>} />
                   <Route path="products" element={<AdminProducts />} />
+                  <Route path="products/catalog-review" element={<MarketplaceGuard><AdminCatalogCenter /></MarketplaceGuard>} />
                   <Route path="pages" element={<AdminPages />} />
                   <Route path="orders" element={<AdminOrders />} />
                   <Route path="categories" element={<AdminCategories />} />
@@ -390,7 +392,7 @@ function App() {
                   <Route path="promotions" element={<AdminPromotions />} />
                   <Route path="affiliates" element={<AdminAffiliates />} />
                   <Route path="mailing" element={<AdminMailing />} />
-                  <Route path="mercadolibre" element={<Navigate to="/admin/marketplace?tab=conexiones" replace />} />
+                  <Route path="mercadolibre" element={<MarketplaceGuard><AdminMercadoLibre /></MarketplaceGuard>} />
                   <Route path="reports" element={<AdminReports />} />
                   <Route path="seo" element={<AdminSeo />} />
                   <Route path="media" element={<AdminMedia />} />
@@ -399,7 +401,7 @@ function App() {
                   <Route path="finances" element={<AdminFinances />} />
                   <Route path="refunds" element={<AdminRefunds />} />
                   <Route path="logistics" element={<AdminLogistics />} />
-                  <Route path="logistics-connections" element={<Navigate to="/admin/marketplace?tab=conexiones" replace />} />
+                  <Route path="logistics-connections" element={<Navigate to="/admin/logistics?tab=settings" replace />} />
                   <Route path="artists" element={<AdminArtists />} />
                   <Route path="tags" element={<AdminTags />} />
                   <Route path="automations" element={<AdminAutomations />} />

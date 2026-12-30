@@ -68,7 +68,8 @@ describe('Marketplace administrativo unificado', () => {
     render(<MemoryRouter initialEntries={['/admin/marketplace?tab=kyc']}><AdminMarketplace/><Location/></MemoryRouter>);
     expect(screen.getByText('KYC')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button',{name:'Configuración',exact:true}));
-    expect(screen.getByTestId('location')).toHaveTextContent('tab=taxonomias');
-    expect(screen.getByText('Catálogo',{selector:'div'})).toBeInTheDocument();
+    expect(screen.getByTestId('location')).toHaveTextContent('tab=configuracion');
+    expect(screen.getByRole('link',{name:/Revisión de catálogo/})).toHaveAttribute('href','/admin/products/catalog-review');
+    expect(screen.getByRole('button',{name:'Finanzas'})).toBeInTheDocument();
   });
 });

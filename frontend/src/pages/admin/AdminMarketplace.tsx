@@ -1,13 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { useSearchParams, useNavigate, Link } from 'react-router-dom';
+import { useSearchParams, useNavigate, Link, Navigate } from 'react-router-dom';
 import { Store, ShieldCheck, CreditCard, Link2, Trophy, Tag, Truck, Award, Sliders, AlertTriangle, FileText, Sparkles, ExternalLink } from 'lucide-react';
 import AdminVendors from './AdminVendors';
 import AdminVendorKyc from './AdminVendorKyc';
 import AdminVendorsOnboarding from '../../components/admin/AdminVendorsOnboarding';
 import AdminVendorPayouts from './AdminVendorPayouts';
-import AdminMercadoLibre from './AdminMercadoLibre';
 import AdminBuyBox from './AdminBuyBox';
-import AdminCatalogCenter from './AdminCatalogCenter';
 import AdminOfficialStores from './AdminOfficialStores';
 import AdminLegalDocuments from '../../components/admin/AdminLegalDocuments';
 import { useFeatures } from '../../contexts/FeatureToggleContext';
@@ -67,9 +65,8 @@ export default function AdminMarketplace() {
   const groups = [
     { key: 'vendors', label: 'Vendedores', children: [{ key: 'vendors', label: 'Vendedores' }, { key: 'stores', label: 'Tiendas oficiales' }] },
     { key: 'onboarding', label: 'Solicitudes', children: [{ key: 'onboarding', label: 'Registro y aprobación' }, { key: 'kyc', label: 'Documentación (KYC)' }] },
-    { key: 'liquidaciones', label: 'Liquidaciones', children: [{ key: 'liquidaciones', label: 'Liquidaciones' }] },
-    { key: 'taxonomias', label: 'Configuración', children: [{ key: 'taxonomias', label: 'Catálogo' }, { key: 'logistica', label: 'Logística' }, { key: 'conexiones', label: 'Integraciones' }, { key: 'legal', label: 'Términos y legal' }] },
-    { key: 'analytics', label: 'Estadísticas', children: [{ key: 'analytics', label: 'Estadísticas' }] }
+    { key: 'liquidaciones', label: 'Finanzas', children: [{ key: 'liquidaciones', label: 'Liquidaciones' }, { key: 'analytics', label: 'Estadísticas' }] },
+    { key: 'configuracion', label: 'Configuración', children: [{ key: 'configuracion', label: 'Configuración' }, { key: 'legal', label: 'Términos y legal' }] }
   ];
   const activeGroup = groups.find(g => g.children.some(t => t.key === currentTab)) || groups[0];
   const tabs = groups.map(({key,label}) => ({key,label}));
@@ -100,41 +97,22 @@ export default function AdminMarketplace() {
         {currentTab === 'onboarding' && <AdminVendorsOnboarding />}
         {currentTab === 'kyc' && <AdminVendorKyc />}
         {currentTab === 'stores' && <AdminOfficialStores />}
-        {currentTab === 'taxonomias' && <AdminCatalogCenter />}
-        {currentTab === 'logistica' && (
-          <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-pink-50 text-[#f00856] flex items-center justify-center shrink-0">
-                <Truck className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="font-black text-gray-900 text-base">Logística y Etiquetas Centralizadas</h3>
-                <p className="text-xs text-gray-500 mt-0.5">
-                  La gestión de etiquetas, políticas comerciales y transportistas de vendedores se centralizó en el módulo de Logística.
-                </p>
-              </div>
-            </div>
-            <Link
-              to="/admin/logistics?tab=settings"
-              className="px-4 py-2.5 bg-[#f00856] hover:bg-[#d6074c] text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shrink-0 self-start sm:self-auto"
-            >
-              Ir a Logística & Envíos <ExternalLink className="w-3.5 h-3.5" />
-            </Link>
+        {currentTab === 'taxonomias' && <Navigate to="/admin/products/catalog-review" replace />}
+        {currentTab === 'logistica' && <Navigate to="/admin/logistics?tab=settings" replace />}
+        {currentTab === 'conexiones' && <Navigate to="/admin/mercadolibre" replace />}
+        {currentTab === 'configuracion' && (
+          <div className="grid gap-3 sm:grid-cols-2">
+            {[
+              { title: 'Términos y legal', description: 'Documentos y condiciones para vendedores.', path: '/admin/marketplace?tab=legal' },
+              { title: 'Revisión de catálogo', description: 'Corregir marcas, categorías y duplicados de productos.', path: '/admin/products/catalog-review' },
+              { title: 'Categorías', description: 'Administrar las categorías del sitio.', path: '/admin/categories' },
+              { title: 'Logística', description: 'Transportistas y políticas de envío.', path: '/admin/logistics?tab=settings' },
+              { title: 'Mercado Libre', description: 'Conexiones e importación de productos.', path: '/admin/mercadolibre' }
+            ].map(item => <Link key={item.path} to={item.path} className="bg-white border border-gray-200 rounded-xl p-4 flex items-center justify-between gap-3 hover:border-pink-400"><div><h3 className="font-bold text-gray-900">{item.title}</h3><p className="text-sm text-gray-500 mt-1">{item.description}</p></div><ExternalLink className="w-4 h-4 shrink-0 text-gray-400" /></Link>)}
           </div>
         )}
         {currentTab === 'liquidaciones' && <AdminVendorPayouts />}
         {currentTab === 'legal' && <AdminLegalDocuments />}
-        {currentTab === 'conexiones' && (
-          <div className="space-y-8">
-            <section className="border-t border-gray-200 pt-8">
-              <h2 className="text-xl font-bold text-gray-900 mb-4 flex items-center gap-2">
-                <Store className="w-5 h-5 text-gray-500" />
-                Conexión Mercado Libre
-              </h2>
-              <AdminMercadoLibre />
-            </section>
-          </div>
-        )}
         {currentTab === 'analytics' && (
           <div className="space-y-8">
              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">

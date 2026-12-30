@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import AdminVendorCommercialSettings from './AdminVendorCommercialSettings';
 import { BackofficeTabs } from '../../components/backoffice';
 import { supabase } from '../../lib/supabase';
@@ -720,7 +720,7 @@ export default function AdminVendors() {
               <span className="text-sm font-medium">{selectedVendor.status === 'active' ? 'Tienda activa' : ['inactive','suspended'].includes(selectedVendor.status) ? 'Tienda pausada' : 'Pendiente de revisión'}</span>
               {selectedVendor.slug !== 'collectibles' && ['active','inactive','suspended'].includes(selectedVendor.status) && <button disabled={statusSaving} onClick={() => updateVendorStatus(selectedVendor)} className={`px-4 py-2 rounded-lg text-xs font-bold disabled:opacity-50 ${selectedVendor.status === 'active' ? 'bg-amber-100 text-amber-900' : 'bg-emerald-600 text-white'}`}>{statusSaving ? 'Procesando...' : selectedVendor.status === 'active' ? 'Pausar vendedor' : 'Reactivar vendedor'}</button>}
             </div>
-            <div className="px-4 sm:px-6 py-2"><BackofficeTabs tabs={[{key:'general',label:'Resumen'},{key:'stores',label:'Tiendas y productos'},{key:'finance',label:'Finanzas'},{key:'shipping',label:'Logística'},{key:'settings',label:'Configuración'}]} activeTab={detailTab} onChange={setDetailTab}/></div>
+            <div className="px-4 sm:px-6 py-2"><BackofficeTabs tabs={[{key:'general',label:'General'},{key:'settings',label:'Permisos'},{key:'finance',label:'Finanzas'}]} activeTab={detailTab} onChange={setDetailTab}/></div>
             <div className="p-4 sm:p-6 space-y-6 min-h-0 overflow-y-auto flex-1">
               {detailTab === 'general' && <>
               {/* Datos del Vendor */}
@@ -858,7 +858,7 @@ export default function AdminVendors() {
               </div>
 
               </>}
-              {detailTab === 'stores' && <>
+              {detailTab === 'general' && <details className="border rounded-xl p-4"><summary className="cursor-pointer font-bold text-sm">Tiendas asociadas</summary><div className="mt-4"><Link to={`/admin/products?vendor=${selectedVendor.id}`} className="inline-block text-indigo-700 font-semibold text-sm mb-3">Ver productos del vendedor →</Link>
               {/* Tiendas del Vendor */}
               <div>
                 <h4 className="font-bold text-sm text-gray-900 uppercase tracking-wider border-b pb-2 mb-4">Tiendas del Vendor</h4>
@@ -968,8 +968,8 @@ export default function AdminVendors() {
                 </div>
               </div>
 
-              </>}
-              {detailTab === 'shipping' && <>
+              </div></details>}
+              {detailTab === 'settings' && <details className="border rounded-xl p-4"><summary className="cursor-pointer font-bold text-sm">Permisos de envío</summary><div className="space-y-4 mt-4">
               {/* Política de Envío y Envío Gratuito */}
               <AdminVendorShippingPolicyPanel
                 vendor={selectedVendor}
@@ -982,7 +982,7 @@ export default function AdminVendors() {
                 onNotify={(type, msg) => (type === 'success' ? toast.success(msg) : toast.error(msg))}
               />
               <div className="text-sm flex justify-between items-center border rounded-lg p-3"><span>Envíos a Argentina: {selectedVendor.ships_to_argentina ? 'Habilitados' : 'Deshabilitados'}</span>{selectedVendor.slug !== 'collectibles' && <button disabled={updatingArgentinaVendorId === selectedVendor.id} onClick={() => toggleVendorArgentinaOptIn(selectedVendor)} className="btn-secondary text-xs">{selectedVendor.ships_to_argentina ? 'Deshabilitar' : 'Habilitar'}</button>}</div>
-              </>}
+              </div></details>}
               {detailTab === 'settings' && <AdminVendorCommercialSettings key={selectedVendor.id} userId={selectedVendor.id} onUpdated={() => {void fetchVendors();void fetchStats();}} onClose={() => setDetailTab('general')} />}
 
             </div>

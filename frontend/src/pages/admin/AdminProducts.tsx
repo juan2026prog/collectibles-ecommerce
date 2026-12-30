@@ -2,7 +2,7 @@ import CategoryTreePicker from '../../components/CategoryTreePicker';
 import { useCategoryModules } from '../../hooks/useCategoryModules';
 import { selectableCategories, orderedCategoryOptions } from '../../config/categoryModules';
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { supabase } from '../../lib/supabase';
 import { Plus, Pencil, Trash2, Search, Eye, X, Upload, Download, Save, AlertCircle, Check, Loader2, ImageIcon, ChevronUp, ChevronDown, Trash, Copy, AlertTriangle, ExternalLink, CheckCircle2, Truck } from 'lucide-react';
 import { MediaPickerModal } from '../../components/MediaPickerModal';
@@ -1504,6 +1504,7 @@ export default function AdminProducts() {
         <div className="flex items-center justify-between sm:justify-start gap-3">
           <div className="flex items-center gap-2">
              <h2 className="text-xl sm:text-2xl font-black text-dark-900">Productos</h2>
+             <Link to="/admin/products/catalog-review" className="text-xs font-semibold text-indigo-700 border border-indigo-200 rounded-lg px-3 py-2 whitespace-nowrap hover:bg-indigo-50">Revisar catálogo</Link>
              {!loading && (
                <span className="bg-gray-100 border border-gray-200 text-gray-600 text-xs font-bold px-2 py-0.5 rounded-full">
                  {totalProductsCount}

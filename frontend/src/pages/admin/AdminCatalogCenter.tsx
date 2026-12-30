@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import { supabase } from '../../lib/supabase';
 import { relatedRecord } from '../../lib/relatedRecord';
 import { 
@@ -177,7 +178,7 @@ export default function AdminCatalogCenter() {
   const [activeSubTab, setActiveSubTab] = useState<TabType>('inbox');
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
-  const [activeStatsMode, setActiveStatsMode] = useState<'catalog' | 'quality'>('catalog');
+  const [loadError, setLoadError] = useState(false);
 
   // Core Lists
   const [allProducts, setAllProducts] = useState<any[]>([]);
@@ -198,7 +199,7 @@ export default function AdminCatalogCenter() {
   const [confidenceFilter, setConfidenceFilter] = useState<string>('all'); // 'all' | 'high' | 'medium' | 'low'
   const [sourceFilter, setSourceFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [homologationFilter, setHomologationFilter] = useState<string>('all');
+  const [homologationFilter, setHomologationFilter] = useState<string>('needs_attention');
   const [showScopeFilter, setShowScopeFilter] = useState<'all' | 'pending' | 'homologated' | 'published'>('all');
   
   const [groupBy, setGroupBy] = useState<'none' | 'vendor' | 'brand' | 'ml_category' | 'category'>('none');
@@ -363,58 +364,38 @@ export default function AdminCatalogCenter() {
 
   async function fetchInitialData() {
     setLoading(true);
+    setLoadError(false);
     try {
-      // 1. Fetch ALL products (unified inbox preview) using our updated RPC
-      const { data: allProds, error: rpcErr } = await supabase.rpc('get_batch_classification_preview', { p_vendor_id: null });
-      if (rpcErr) throw rpcErr;
-      setAllProducts(allProds || []);
-
-      // 2. Fetch Rules
-      const { data: rulesData } = await supabase.from('taxonomy_rules').select('*').order('priority', { ascending: false });
-      setRules(rulesData || []);
-
-      // 3. Fetch Dictionaries
-      const { data: dictsData } = await supabase.from('taxonomy_dictionaries').select('*, taxonomy_dictionary_words(word)');
-      setDictionaries(dictsData || []);
-
-      // 4. Fetch ML Category Mappings
-      const { data: mapData } = await supabase.from('ml_category_mapping').select('*').order('ml_category_name');
-      setMlMappings(mapData || []);
-
-      // 5. Fetch History
-      const { data: histData } = await supabase.from('taxonomy_history').select('*').order('applied_at', { ascending: false }).limit(20);
-      setHistory(histData || []);
-
-      // Fetch product duplicates (Duplicate Engine V2)
-      const { data: dupData } = await supabase.from('product_duplicates').select('*');
-      setLocalDuplicates(dupData || []);
-
-      // Fetch product duplicate history (Duplicate Engine V2)
-      const { data: dupHistData } = await supabase.from('product_duplicate_history').select('*').order('created_at', { ascending: false });
-      setDupHistory(dupHistData || []);
-
-      // 6. Fetch Vendors, Categories, Brands
-      const [vList, cList, bList] = await Promise.all([
+      const results = await Promise.all([
+        supabase.rpc('get_batch_classification_preview', { p_vendor_id: null }),
+        supabase.from('taxonomy_rules').select('*').order('priority', { ascending: false }),
+        supabase.from('taxonomy_dictionaries').select('*, taxonomy_dictionary_words(word)'),
+        supabase.from('ml_category_mapping').select('*').order('ml_category_name'),
+        supabase.from('taxonomy_history').select('*').order('applied_at', { ascending: false }).limit(20),
+        supabase.from('product_duplicates').select('*'),
+        supabase.from('product_duplicate_history').select('*').order('created_at', { ascending: false }),
         supabase.from('vendors').select('id, store_name'),
         supabase.from('categories').select('id, name, parent_id').order('name'),
-        supabase.from('brands').select('id, name').eq('status', 'approved').order('name')
+        supabase.from('brands').select('id, name').eq('status', 'approved').order('name'),
+        supabase.rpc('get_affected_products', { p_vendor_id: null, p_taxonomy_type: 'category', p_ml_category_id: null, p_proposed_name: null })
       ]);
-      setVendorsList(vList.data || []);
-      setCategoriesList(cList.data || []);
-      setBrandsList(bList.data || []);
-
-      // 7. Fetch active conflicts
-      const { data: conflicts } = await supabase.rpc('get_affected_products', {
-        p_vendor_id: null,
-        p_taxonomy_type: 'category',
-        p_ml_category_id: null,
-        p_proposed_name: null
-      });
-      const conflictsFiltered = (conflicts || []).filter((p: any) => p.has_conflict);
-      setConflictsList(conflictsFiltered);
-
+      const failed = results.find(result => result.error);
+      if (failed?.error) throw failed.error;
+      const [products, ruleRows, dicts, maps, hist, dups, dupHist, vendors, categories, brands, conflicts] = results;
+      setAllProducts(products.data || []);
+      setRules(ruleRows.data || []);
+      setDictionaries(dicts.data || []);
+      setMlMappings(maps.data || []);
+      setHistory(hist.data || []);
+      setLocalDuplicates(dups.data || []);
+      setDupHistory(dupHist.data || []);
+      setVendorsList(vendors.data || []);
+      setCategoriesList(categories.data || []);
+      setBrandsList(brands.data || []);
+      setConflictsList((conflicts.data || []).filter((p: any) => p.has_conflict));
     } catch (err: any) {
-      toast.error('Error al cargar Centro de Catalogación: ' + err.message);
+      setLoadError(true);
+      toast.error('No se pudo cargar la catalogación: ' + (err.message || 'Error desconocido'));
     } finally {
       setLoading(false);
     }
@@ -1506,6 +1487,8 @@ export default function AdminCatalogCenter() {
       if (showScopeFilter === 'homologated' && p.status === 'Curation Queue') return false;
       if (showScopeFilter === 'published' && p.status !== 'published') return false;
 
+      if (homologationFilter === 'needs_attention' && p.status !== 'Curation Queue' && p.catalogStatus.isPublicable) return false;
+
       // 2. Homologation Status / Quality Engine Filter (Fase 8)
       if (homologationFilter !== 'all') {
         if (homologationFilter === 'completo' && p.catalogStatus.homologationStatus !== 'completa') return false;
@@ -1629,28 +1612,7 @@ export default function AdminCatalogCenter() {
     return groups;
   }, [sortedProducts, groupBy]);
 
-  const completeCount = productsWithHStatus.filter(p => p.catalogStatus.homologationStatus === 'completa').length;
-  const partialCount = productsWithHStatus.filter(p => p.catalogStatus.homologationStatus === 'parcial').length;
-  const revisionCount = productsWithHStatus.filter(p => p.catalogStatus.homologationStatus === 'revision').length;
-  
-  const publicablesCount = productsWithHStatus.filter(p => p.catalogStatus.isPublicable).length;
-
-  const catalogQuality = allProducts.length > 0 
-    ? Math.round(productsWithHStatus.reduce((acc, p) => acc + p.catalogStatus.qualityScore, 0) / allProducts.length)
-    : 100;
-
-  const dashboardStats = {
-    pending: allProducts.filter(p => p.status === 'Curation Queue').length,
-    complete: completeCount,
-    partial: partialCount,
-    revision: revisionCount,
-    publicables: publicablesCount,
-    conflicts: conflictsList.length,
-    duplicates: localDuplicates.length,
-    precision: 98.7,
-    quality: catalogQuality,
-    learnings: 4
-  };
+  const needsAttentionCount = productsWithHStatus.filter(p => p.status === 'Curation Queue' || !p.catalogStatus.isPublicable).length;
 
   // Quality Engine stats aggregates (Fase 7)
   const qExcellentCount = productsWithHStatus.filter(p => p.catalogStatus.qualityLevel === 'Excelente').length;
@@ -1691,7 +1653,7 @@ export default function AdminCatalogCenter() {
 
   const qAverageScore = allProducts.length > 0
     ? Math.round(productsWithHStatus.reduce((acc, p) => acc + p.catalogStatus.qualityScore, 0) / allProducts.length)
-    : 100;
+    : null;
 
   async function handleDeleteRule(id: string) {
     if (!(await confirm('¿Eliminar regla?'))) return;
@@ -1732,448 +1694,98 @@ export default function AdminCatalogCenter() {
 
   // Render product row helper
   function renderProductRow(p: any) {
-    const isSelected = selectedProductIds.includes(p.id);
-    const isActive = selectedProduct?.id === p.id;
+    const needsReview = p.status === 'Curation Queue' || !p.catalogStatus.isPublicable;
     return (
-      <tr 
-        key={p.id} 
-        onClick={() => selectProductForDetail(p)}
-        className={`hover:bg-slate-50/70 transition-colors cursor-pointer ${
-          p.is_exception ? 'bg-red-50/10' : ''
-        } ${isSelected ? 'bg-indigo-50/20' : ''} ${isActive ? 'bg-indigo-50/50 border-l-4 border-indigo-600' : ''}`}
-      >
-        <td className="px-6 py-4" onClick={e => e.stopPropagation()}>
-          <input 
-            type="checkbox" 
-            checked={isSelected}
-            onChange={e => {
-              if (e.target.checked) {
-                setSelectedProductIds(curr => [...curr, p.id]);
-              } else {
-                setSelectedProductIds(curr => curr.filter(id => id !== p.id));
-              }
-            }}
-            className="rounded text-indigo-600 focus:ring-indigo-500 w-4 h-4 cursor-pointer"
-          />
+      <tr key={p.id} className="hover:bg-slate-50 border-b border-slate-100">
+        <td className="px-3 py-3">
+          <input type="checkbox" aria-label={`Seleccionar ${p.title}`} checked={selectedProductIds.includes(p.id)}
+            onChange={e => setSelectedProductIds(curr => e.target.checked ? [...curr, p.id] : curr.filter(id => id !== p.id))}
+            className="rounded text-indigo-600 w-4 h-4" />
         </td>
-        <td className="px-6 py-4">
-          <div className="w-9 h-9 rounded-lg border bg-slate-50 flex items-center justify-center overflow-hidden shadow-sm">
-            {p.thumbnail ? <img src={p.thumbnail} alt="" className="w-full h-full object-contain" /> : <ImageIcon className="w-4 h-4 text-slate-300" />}
-          </div>
-        </td>
-        <td className="px-6 py-4 font-bold text-slate-900 max-w-sm truncate">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <span>{p.title}</span>
-            {p.status === 'published' && (
-              <span className="text-[8.5px] bg-green-50 text-green-700 border border-green-200 px-1.5 py-0.5 rounded font-black tracking-wider uppercase">
-                Catalogado
-              </span>
-            )}
-          </div>
-          {p.is_exception && (
-            <span className="text-[8.5px] bg-red-50 text-red-650 px-1.5 py-0.5 rounded font-black block mt-0.5 w-max border border-red-200">
-              EXCEPCIÓN: {p.conflict_reason}
-            </span>
-          )}
-        </td>
-        <td className="px-6 py-4 text-slate-550 font-bold">{p.vendor_name || 'Desconocido'}</td>
-        <td className="px-6 py-4 font-medium text-slate-500">{p.ml_brand || '—'}</td>
-        
-        {/* Marca Collectibles */}
-        <td className="px-6 py-4 font-bold" onClick={e => e.stopPropagation()}>
-          {(() => {
-            const isBrandConflict = p.catalogStatus.brandStatus === 'Conflicto';
-            const assignedBrand = p.brand_name || '';
-            if (assignedBrand) {
-              if (isBrandConflict) {
-                return (
-                  <div className="relative group">
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-50 text-red-700 font-extrabold text-[11px] border border-red-200 cursor-help">
-                      {assignedBrand} <AlertTriangle className="w-3 h-3 text-red-500" />
-                    </span>
-                    <div className="absolute z-30 hidden group-hover:block bg-slate-900 border border-slate-800 text-white rounded-xl p-3 shadow-xl w-60 -top-2 right-full mr-2 text-[11px] pointer-events-none text-left font-medium">
-                      {p.catalogStatus.validators.brand.error}
-                    </div>
-                  </div>
-                );
-              } else {
-                return (
-                  <span className="inline-flex px-2 py-0.5 rounded bg-green-50 text-green-700 border border-green-200 font-extrabold text-[11px]">
-                    {assignedBrand}
-                  </span>
-                );
-              }
-            } else {
-              return (
-                <span className="inline-flex px-2 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 font-extrabold text-[11px]">
-                  Sin marca
-                </span>
-              );
-            }
-          })()}
-        </td>
-
-        <td className="px-6 py-4 font-medium text-slate-400 max-w-[150px] truncate" title={p.ml_category}>{p.ml_category || '—'}</td>
-        <td className="px-6 py-4 font-bold text-indigo-700">
-          {p.suggested_category_name || 'Sin clasificar'}
-        </td>
-
-        {/* Categoría Collectibles */}
-        <td className="px-6 py-4 font-bold text-slate-800">
-          {p.category_id ? (
-            <span className="text-green-700 bg-green-50 border border-green-200 px-2 py-0.5 rounded text-[11px] font-extrabold block w-max max-w-[200px] truncate" title={getCategoryPath(p.category_id)}>
-              {categoriesList.find(c => c.id === p.category_id)?.name || getCategoryPath(p.category_id)}
-            </span>
-          ) : (
-            <span className="text-red-700 bg-red-50 border border-red-200 px-2 py-0.5 rounded text-[11px] font-extrabold block w-max">
-              Sin categoría
-            </span>
-          )}
-        </td>
-
-        <td className="px-6 py-4">
-          <span className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-black ${
-            p.confidence >= 75 ? 'bg-green-50 text-green-700 border border-green-200' : 'bg-amber-50 text-amber-700 border border-amber-200'
-          }`}>
-            {p.confidence}%
-          </span>
-        </td>
-        
-        <td className="px-6 py-4">
-          <span className={`inline-flex px-2.5 py-1 rounded-lg text-[10px] font-black border ${p.hStatus.origenColor}`}>
-            {p.hStatus.origenBadge}
-          </span>
-        </td>
-
-        {/* Quality Score / Homologación */}
-        <td className="px-6 py-4 relative group" onClick={e => e.stopPropagation()}>
-          <div className="flex items-center gap-1.5 cursor-help">
-            <span className="font-mono font-black text-slate-800 text-[11px]">{p.catalogStatus.qualityScore}%</span>
-            <div>
-              {p.catalogStatus.homologationStatus === 'completa' && <span className="bg-green-50 border border-green-200 text-green-700 text-[10px] font-black px-2 py-0.5 rounded">🟢 Completa</span>}
-              {p.catalogStatus.homologationStatus === 'parcial' && <span className="bg-amber-50 border border-amber-200 text-amber-700 text-[10px] font-black px-2 py-0.5 rounded">🟡 Parcial</span>}
-              {p.catalogStatus.homologationStatus === 'revision' && <span className="bg-orange-50 border border-orange-200 text-orange-700 text-[10px] font-black px-2 py-0.5 rounded">🟠 Revisar</span>}
-              {p.catalogStatus.homologationStatus === 'sin_homologar' && <span className="bg-red-50 border border-red-200 text-red-700 text-[10px] font-black px-2 py-0.5 rounded">🔴 Sin homologar</span>}
+        <td className="px-3 py-3 min-w-0">
+          <div className="flex gap-3 items-center">
+            <div className="w-10 h-10 shrink-0 rounded border bg-slate-50 overflow-hidden flex items-center justify-center">
+              {p.thumbnail ? <img src={p.thumbnail} alt="" className="w-full h-full object-contain" /> : <ImageIcon className="w-4 h-4 text-slate-400" />}
             </div>
-            
-            {/* Custom Tooltip */}
-            <div className="absolute z-30 hidden group-hover:block bg-slate-900 border border-slate-800 text-white rounded-xl p-3.5 shadow-xl w-64 -top-2 right-full mr-2 space-y-2 text-[11px] pointer-events-none text-left">
-              <span className="font-extrabold block border-b border-slate-800 pb-1 text-slate-450 tracking-wider uppercase text-[9px]">Validación Collectibles</span>
-              
-              <div className="flex justify-between items-center font-medium">
-                <span className="text-slate-350">Categoría homologada</span>
-                <span className={p.category_id ? 'text-green-400 font-bold' : 'text-red-400 font-bold'}>
-                  {p.category_id ? '✔ Asignada' : '✗ Sin asignar'}
-                </span>
-              </div>
-
-              <div className="flex justify-between items-center font-medium">
-                <span className="text-slate-350">Marca homologada</span>
-                <span className={(p.brand_id && p.catalogStatus.brandStatus === 'Consistente') ? 'text-green-400 font-bold' : 'text-red-400 font-bold'}>
-                  {(p.brand_id && p.catalogStatus.brandStatus === 'Consistente') ? '✔ Asignada' : '✗ Sin asignar'}
-                </span>
-              </div>
-
-              <div className="flex justify-between items-center font-medium">
-                <span className="text-slate-350">Sin conflictos</span>
-                <span className={p.catalogStatus.validators.rules.result !== 'Conflicto' ? 'text-green-400 font-bold' : 'text-red-400 font-bold'}>
-                  {p.catalogStatus.validators.rules.result !== 'Conflicto' ? '✔ Coherente' : '✗ Con conflicto'}
-                </span>
-              </div>
-
-              <div className="flex justify-between items-center font-medium">
-                <span className="text-slate-350">Sin duplicados</span>
-                <span className={p.catalogStatus.validators.duplicate.result !== 'Duplicado' ? 'text-green-400 font-bold' : 'text-red-400 font-bold'}>
-                  {p.catalogStatus.validators.duplicate.result !== 'Duplicado' ? '✔ Único' : '✗ Duplicado'}
-                </span>
-              </div>
-
-              <div className="flex justify-between items-center font-medium border-t border-slate-800/50 pt-1.5 pb-1">
-                <span className="text-slate-300 font-bold">Publicable</span>
-                <span className={p.catalogStatus.isPublicable ? 'text-green-400 font-black' : 'text-amber-400 font-black'}>
-                  {p.catalogStatus.isPublicable ? '✔ Sí' : '✗ No'}
-                </span>
-              </div>
-
-              <span className="font-extrabold block border-b border-slate-800 pb-1 pt-1 text-slate-450 tracking-wider uppercase text-[9px]">Importación ML</span>
-
-              <div className="flex justify-between items-center font-medium">
-                <span className="text-slate-350">Categoría ML</span>
-                <span className={p.ml_category ? 'text-green-400 font-bold' : 'text-amber-400 font-bold'}>
-                  {p.ml_category ? '✔ Detectada' : '⚠ No detectada'}
-                </span>
-              </div>
-
-              <div className="flex justify-between items-center font-medium">
-                <span className="text-slate-350">Marca ML</span>
-                <span className={(p.ml_brand && p.ml_brand !== '—') ? 'text-green-400 font-bold' : 'text-amber-400 font-bold'}>
-                  {(p.ml_brand && p.ml_brand !== '—') ? '✔ Detectada' : '⚠ No detectada'}
-                </span>
-              </div>
-
-              <div className="flex justify-between items-center font-medium border-b border-slate-800/50 pb-1.5">
-                <span className="text-slate-350">Confidence</span>
-                <span className={(p.confidence || 0) >= 70 ? 'text-green-400 font-bold' : 'text-amber-400 font-bold'}>
-                  {p.confidence ? `${p.confidence}%` : '0%'}
-                </span>
-              </div>
+            <div className="min-w-0">
+              <button onClick={() => selectProductForDetail(p)} className="text-left font-semibold text-slate-900 break-words hover:underline">{p.title}</button>
+              <p className="text-slate-500 mt-0.5">{p.vendor_name || 'Sin vendedor'}</p>
+              <p className="text-slate-500 md:hidden">{p.brand_name || 'Sin marca'} · {p.category_id ? getCategoryPath(p.category_id) : 'Sin categoría'}</p>
             </div>
           </div>
         </td>
-
-        {/* Estado publicación */}
-        <td className="px-6 py-4">
-          {(() => {
-            const qualifies = p.catalogStatus.isPublicable;
-            
-            if (p.status === 'published') {
-              if (qualifies) {
-                return (
-                  <span className="inline-flex px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-100 text-blue-700 border border-blue-200">
-                    Publicado
-                  </span>
-                );
-              } else {
-                return (
-                  <span className="inline-flex px-2 py-0.5 rounded-full text-[10px] font-black bg-orange-100 text-orange-700 border border-orange-200" title="El producto está publicado pero actualmente no cumple los requisitos mínimos">
-                    Publicado con inconsistencias
-                  </span>
-                );
-              }
-            }
-            if (qualifies) {
-              return (
-                <span className="inline-flex px-2 py-0.5 rounded-full text-[10px] font-black bg-green-100 text-green-700 border border-green-200">
-                  ✓ Publicable
-                </span>
-              );
-            } else {
-              return (
-                <span className="inline-flex px-2 py-0.5 rounded-full text-[10px] font-black bg-red-100 text-red-700 border border-red-200">
-                  ✗ No publicable
-                </span>
-              );
-            }
-          })()}
+        <td className="hidden md:table-cell px-3 py-3">{p.brand_name || <span className="text-amber-700">Sin asignar</span>}</td>
+        <td className="hidden md:table-cell px-3 py-3">{p.category_id ? getCategoryPath(p.category_id) : <span className="text-amber-700">Sin asignar</span>}</td>
+        <td className="px-3 py-3">
+          <span className={`inline-block rounded-full px-2 py-1 font-medium ${needsReview ? 'bg-amber-50 text-amber-800' : 'bg-emerald-50 text-emerald-800'}`}>{needsReview ? 'Por revisar' : 'Correcto'}</span>
+          <p className="text-slate-500 mt-1">{p.status === 'published' ? 'Publicado' : p.catalogStatus.isPublicable ? 'Publicable' : 'No publicable'}</p>
         </td>
+        <td className="px-3 py-3 text-right"><button onClick={() => selectProductForDetail(p)} className="px-3 py-2 border rounded-lg font-semibold text-indigo-700 hover:bg-indigo-50">Revisar</button></td>
       </tr>
     );
   }
 
+  const primaryTabs: { id: TabType; label: string }[] = [
+    { id: 'inbox', label: 'Revisar productos' }, { id: 'brand_governance', label: 'Marcas' },
+    { id: 'conflicts', label: 'Conflictos' }, { id: 'duplicates', label: 'Duplicados' }
+  ];
+  const advancedTabs: { id: TabType; label: string }[] = [
+    { id: 'rules', label: 'Reglas de clasificación' }, { id: 'dictionary', label: 'Diccionario' },
+    { id: 'ml_categories', label: 'Equivalencias Mercado Libre' }, { id: 'history', label: 'Auditoría' },
+    { id: 'quality_dashboard', label: 'Control de calidad' }
+  ];
+  const switchTab = (tab: TabType) => { setActiveSubTab(tab); setSelectedProduct(null); };
+
   return (
-    <div className="space-y-6 max-w-full px-4 pb-24">
-      
-      {/* 1. Dashboard Vivo Header (Problem 16 / 17) */}
-      <div className="bg-slate-900 text-white rounded-2xl p-6 shadow-xl border border-slate-800 space-y-6">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <h1 className="text-3xl font-black tracking-tight flex items-center gap-2 text-white" style={{ color: '#ffffff' }}>
-              <Sparkles className="w-8 h-8 text-indigo-400" style={{ color: '#818cf8' }} />
-              Centro Inteligente de Catalogación
-            </h1>
-            <p className="text-slate-300 text-sm mt-1.5 font-medium" style={{ color: '#cbd5e1' }}>
-              Evolución inteligente del motor de catalogación de productos y equivalencias Mercado Libre.
-            </p>
-          </div>
-          
-          {/* Navigation Tabs */}
-          <div className="flex flex-wrap gap-1 bg-slate-800/80 p-1.5 rounded-xl border border-slate-700">
-            {[
-              { id: 'inbox', label: 'Bandeja de Productos' },
-              { id: 'brand_governance', label: 'Gobernanza Marcas Vendor' },
-              { id: 'rules', label: 'Reglas V3' },
-              { id: 'dictionary', label: 'Diccionario Inteligente' },
-              { id: 'ml_categories', label: 'Equivalencias ML' },
-              { id: 'conflicts', label: 'Conflictos' },
-              { id: 'history', label: 'Auditoría' },
-              { id: 'quality_dashboard', label: 'Quality Dashboard' },
-              { id: 'duplicates', label: 'Duplicate Engine' }
-            ].map(tab => (
-              <button 
-                key={tab.id}
-                onClick={() => { setActiveSubTab(tab.id as any); setSelectedProduct(null); }}
-                className={`px-4 py-2 rounded-lg text-xs font-bold transition-all ${
-                  activeSubTab === tab.id 
-                    ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-500/20' 
-                    : 'text-slate-200 hover:text-white hover:bg-slate-700/50'
-                }`}
-                style={activeSubTab === tab.id ? {} : { color: '#e2e8f0' }}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
+    <div className="space-y-4 max-w-full min-w-0 pb-12">
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <Link to="/admin/products" className="text-sm font-medium text-indigo-700 hover:underline">← Productos</Link>
+          <h1 className="text-2xl font-bold text-slate-900 mt-2">Revisión de catálogo</h1>
+          <p className="text-sm text-slate-500 mt-1">Revisa las marcas, categorías y problemas de catalogación antes de publicar.</p>
         </div>
-
-        {/* Switcher & Dynamic Metric Cards */}
-        <div className="space-y-4 pt-2">
-          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center bg-slate-800/40 p-2.5 rounded-xl border border-slate-700 gap-2">
-            <span className="text-xs text-slate-300 font-bold">Ver métricas de:</span>
-            <div className="flex gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800">
-              <button
-                onClick={() => setActiveStatsMode('catalog')}
-                className={`px-3 py-1 rounded text-[11px] font-black transition-all ${
-                  activeStatsMode === 'catalog' 
-                    ? 'bg-indigo-600 text-white shadow' 
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Categorización (Motor Catalog.)
-              </button>
-              <button
-                onClick={() => setActiveStatsMode('quality')}
-                className={`px-3 py-1 rounded text-[11px] font-black transition-all ${
-                  activeStatsMode === 'quality' 
-                    ? 'bg-indigo-600 text-white shadow' 
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Control de Calidad (Quality Engine)
-              </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 md:grid-cols-5 lg:grid-cols-10 gap-3">
-            {activeStatsMode === 'catalog' ? (
-              [
-                { label: 'Homolog. Completa', value: dashboardStats.complete, color: '!text-green-400 bg-green-500/10 border-green-500/20', rawColor: '#34d399' },
-                { label: 'Homolog. Parcial', value: dashboardStats.partial, color: '!text-amber-400 bg-amber-500/10 border-amber-500/20', rawColor: '#fbbf24' },
-                { label: 'Revisión Necesaria', value: dashboardStats.revision, color: '!text-orange-400 bg-orange-500/10 border-orange-500/20', rawColor: '#f97316' },
-                { label: 'Pendientes', value: dashboardStats.pending, color: '!text-slate-400 bg-slate-500/10 border-slate-500/20', rawColor: '#94a3b8' },
-                { label: 'Publicables', value: dashboardStats.publicables, color: '!text-emerald-400 bg-emerald-500/10 border-emerald-500/20', rawColor: '#10b981' },
-                { label: 'Conflictos', value: dashboardStats.conflicts, color: '!text-red-400 bg-red-500/10 border-red-500/20', rawColor: '#f87171' },
-                { label: 'Duplicados', value: dashboardStats.duplicates, color: '!text-pink-400 bg-pink-500/10 border-pink-500/20', rawColor: '#f472b6' },
-                { label: 'Precisión IA', value: `${dashboardStats.precision}%`, color: '!text-cyan-400 bg-cyan-500/10 border-cyan-500/20', rawColor: '#22d3ee' },
-                { label: 'Calidad Catálogo', value: `${dashboardStats.quality}%`, color: '!text-indigo-400 bg-indigo-500/10 border-indigo-500/20', rawColor: '#818cf8' },
-                { label: 'Aprendido Hoy', value: `${dashboardStats.learnings} reglas`, color: '!text-purple-400 bg-purple-500/10 border-purple-500/20', rawColor: '#c084fc' }
-              ].map((stat, idx) => (
-                <div key={idx} className={`p-3 rounded-xl border flex flex-col items-center text-center ${stat.color}`} style={{ borderColor: stat.rawColor + '33' }}>
-                  <span className="text-[9px] uppercase font-black tracking-wider opacity-75" style={{ color: stat.rawColor }}>{stat.label}</span>
-                  <span className="text-base font-black mt-1" style={{ color: stat.rawColor }}>{stat.value}</span>
-                </div>
-              ))
-            ) : (
-              [
-                { label: 'Excelente (95+)', value: qExcellentCount, color: '!text-green-400 bg-green-500/10 border-green-500/20', rawColor: '#34d399' },
-                { label: 'Calidad Alta', value: qAltaCount, color: '!text-emerald-400 bg-emerald-500/10 border-emerald-500/20', rawColor: '#10b981' },
-                { label: 'Calidad Media', value: qMediaCount, color: '!text-amber-400 bg-amber-500/10 border-amber-500/20', rawColor: '#fbbf24' },
-                { label: 'Calidad Baja', value: qBajaCount, color: '!text-orange-400 bg-orange-500/10 border-orange-500/20', rawColor: '#f97316' },
-                { label: 'Crítica (Bloqueado)', value: qCriticaCount, color: '!text-red-400 bg-red-500/10 border-red-500/20', rawColor: '#f87171' },
-                { label: 'Q. Publicables', value: qPublicablesCount, color: '!text-teal-400 bg-teal-500/10 border-teal-500/20', rawColor: '#2dd4bf' },
-                { label: 'Q. Bloqueados', value: qBlockedCount, color: '!text-rose-400 bg-rose-500/10 border-rose-500/20', rawColor: '#fb7185' },
-                { label: 'Q. Promedio', value: `${qAverageScore}%`, color: '!text-indigo-400 bg-indigo-500/10 border-indigo-500/20', rawColor: '#818cf8' },
-                { label: 'Conf. Marca', value: qBrandConflicts, color: '!text-yellow-400 bg-yellow-500/10 border-yellow-500/20', rawColor: '#facc15' },
-                { label: 'Conf. Categ.', value: qCategoryConflicts, color: '!text-cyan-400 bg-cyan-500/10 border-cyan-500/20', rawColor: '#22d3ee' }
-              ].map((stat, idx) => (
-                <div key={idx} className={`p-3 rounded-xl border flex flex-col items-center text-center ${stat.color}`} style={{ borderColor: stat.rawColor + '33' }}>
-                  <span className="text-[9px] uppercase font-black tracking-wider opacity-75" style={{ color: stat.rawColor }}>{stat.label}</span>
-                  <span className="text-base font-black mt-1" style={{ color: stat.rawColor }}>{stat.value}</span>
-                </div>
-              ))
-            )}
-          </div>
+        <button onClick={fetchInitialData} disabled={loading} className="btn-secondary flex items-center gap-2 text-sm"><RefreshCw className="w-4 h-4" /> Actualizar</button>
+      </header>
+      <nav aria-label="Revisión de catálogo" className="flex flex-wrap gap-2 border-b border-slate-200 pb-2">
+        {primaryTabs.map(tab => <button key={tab.id} onClick={() => switchTab(tab.id)} aria-pressed={activeSubTab === tab.id} className={`px-3 py-2 text-sm rounded-lg font-medium ${activeSubTab === tab.id ? 'bg-indigo-50 text-indigo-800 font-bold' : 'text-slate-600 hover:bg-slate-100'}`}>{tab.label}</button>)}
+        <select aria-label="Herramientas avanzadas" value={advancedTabs.some(tab => tab.id === activeSubTab) ? activeSubTab : ''} onChange={e => { if (e.target.value) switchTab(e.target.value as TabType); }} className="ml-auto border rounded-lg px-3 py-2 text-sm bg-white text-slate-700">
+          <option value="">Herramientas avanzadas</option>
+          {advancedTabs.map(tab => <option key={tab.id} value={tab.id}>{tab.label}</option>)}
+        </select>
+      </nav>
+      {loadError && <div role="alert" className="bg-amber-50 text-amber-900 border border-amber-200 rounded-lg p-4 text-sm">No se pudo cargar la información completa. <button onClick={fetchInitialData} className="font-bold underline">Reintentar</button></div>}
+      {activeSubTab !== 'inbox' && loading && <p className="p-4 text-sm text-slate-500">Cargando información…</p>}
+      {activeSubTab === 'inbox' && !loading && !loadError && (
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          <button className="border rounded-lg px-3 py-2 bg-white" onClick={() => {setHomologationFilter('needs_attention');setShowScopeFilter('all');setCurrentPage(1);}}><strong className="text-amber-700">{needsAttentionCount}</strong> por revisar</button>
+          <button className="border rounded-lg px-3 py-2 bg-white" onClick={() => {setHomologationFilter('all');setShowScopeFilter('all');setCurrentPage(1);}}><strong>{allProducts.length}</strong> productos cargados</button>
         </div>
-
-        {/* 2. Qué aprendió hoy el sistema Widget (Problem 17) */}
-        <div className="bg-gradient-to-r from-emerald-950/40 to-slate-900 border border-emerald-500/30 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="p-2 rounded-lg bg-emerald-500/20 text-emerald-400" style={{ color: '#34d399' }}>
-              <Sparkles className="w-5 h-5" />
-            </div>
-            <div>
-              <h4 className="text-sm font-bold text-white" style={{ color: '#ffffff' }}>Aprendizaje continuo activo hoy</h4>
-              <p className="text-xs text-slate-300 mt-0.5" style={{ color: '#cbd5e1' }}>El motor de clasificación inteligente sigue optimizando el catálogo en base a tu curación.</p>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-6 text-xs font-bold">
-            <span style={{ color: '#6ee7b7' }}>⚡ 4 reglas nuevas</span>
-            <span style={{ color: '#6ee7b7' }}>📝 17 palabras</span>
-            <span style={{ color: '#6ee7b7' }}>🔗 2 equiv. ML</span>
-            <span style={{ color: '#6ee7b7' }}>🤖 98 productos auto-clasificados</span>
-            <span className="px-2 py-0.5 rounded text-[10px] font-black" style={{ backgroundColor: '#ecfdf5', color: '#065f46' }}>98.7% precisión</span>
-          </div>
-        </div>
-      </div>
+      )}
 
       {/* --- TAB 1: BANDEJA DE PRODUCTOS (MAIN SCREEN) --- */}
       {activeSubTab === 'inbox' && (
         <div className="flex flex-col lg:flex-row gap-6 items-start">
           
           {/* Main Grid/Tray List */}
-          <div className="flex-1 bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden flex flex-col min-h-[600px] w-full">
+          <div className="flex-1 bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col min-h-[300px] min-w-0 w-full">
             
             {/* Filter Panel (Problem 2 / 3) */}
             <div className="p-4 border-b border-slate-150 bg-slate-50/50 space-y-4">
               
-              {/* Top row: Status Filter Tabs (Fase 10) */}
-              <div className="flex flex-wrap items-center justify-between gap-4 border-b pb-3 border-slate-200">
-                <div className="flex items-center gap-3">
-                  <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest mr-1">Mostrar:</span>
-                  <div className="flex flex-wrap gap-1 bg-slate-200/60 p-1 rounded-xl">
-                    {[
-                      { id: 'all', label: 'Todos' },
-                      { id: 'pending', label: 'Solo pendientes' },
-                      { id: 'homologated', label: 'Solo homologados' },
-                      { id: 'published', label: 'Solo publicados' }
-                    ].map(tab => (
-                      <button
-                        key={tab.id}
-                        onClick={() => { setShowScopeFilter(tab.id as any); setCurrentPage(1); }}
-                        className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                          showScopeFilter === tab.id ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-800'
-                        }`}
-                      >
-                        {tab.label}
-                      </button>
-                    ))}
-                  </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm items-end">
+                <div className="space-y-1">
+                  <label className="block text-xs font-semibold text-slate-600" htmlFor="catalog-search">Buscar producto</label>
+                  <input id="catalog-search" type="search" placeholder="Título, SKU, marca..." value={searchQuery} onChange={e => { setSearchQuery(e.target.value); setCurrentPage(1); }} className="w-full border border-slate-200 rounded-lg px-3 py-2.5 bg-white" />
                 </div>
-
-                {/* Free search & Quality Engine Recalculate Buttons (Fase 10 & 11) */}
-                <div className="flex flex-wrap items-center gap-3">
-                  <button
-                    onClick={async () => {
-                      toast.info('Recalculando calidad local de productos mostrados...');
-                      fetchInitialData();
-                      toast.success('Calidad local recalculada');
-                    }}
-                    className="flex items-center gap-1.5 px-3 py-2 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 rounded-xl text-xs font-black transition-all border border-indigo-150"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" /> Recalcular Calidad
-                  </button>
-                  <button
-                    onClick={handleRecalculateQualityAll}
-                    disabled={recalculating}
-                    className="flex items-center gap-1.5 px-3 py-2 bg-slate-900 text-white hover:bg-slate-800 rounded-xl text-xs font-black transition-all disabled:opacity-50"
-                  >
-                    <Sliders className="w-3.5 h-3.5 text-indigo-400" />
-                    {recalculating ? `Recalculando ${recalcProgress}%` : 'Recalcular Todo (Fondo)'}
-                  </button>
-                  
-                  <div className="relative">
-                    <input 
-                      type="text" 
-                      placeholder="Buscar por título, SKU, marca..."
-                      value={searchQuery}
-                      onChange={e => { setSearchQuery(e.target.value); setCurrentPage(1); }}
-                      className="bg-white border border-slate-200 rounded-xl px-3 pl-9 py-2 text-xs outline-none focus:ring-2 focus:ring-indigo-500 w-64 shadow-sm"
-                    />
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  </div>
-                </div>
-              </div>
-
-              {/* Bottom row: Multi dropdown filters */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 text-xs">
-                
                 {/* Homologation Status Filter (Fase 7) */}
                 <div className="space-y-1">
-                  <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider">Estado de Homologación</label>
+                  <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider">Estado de revisión</label>
                   <select
                     value={homologationFilter}
                     onChange={e => { setHomologationFilter(e.target.value); setCurrentPage(1); }}
                     className="w-full border border-slate-200 rounded-xl px-3 py-2.5 bg-slate-50/50 hover:bg-white hover:border-indigo-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition-all text-xs outline-none cursor-pointer shadow-xs font-black text-indigo-700"
                   >
+                    <option value="needs_attention">Por revisar</option>
                     <option value="all">Todos los estados</option>
                     <option value="completo">🟢 Solo homologados</option>
                     <option value="parcial">🟡 Solo parcialmente homologados</option>
@@ -2195,17 +1807,27 @@ export default function AdminCatalogCenter() {
 
                 {/* Vendor Filter */}
                 <div className="space-y-1">
-                  <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider">Vendor</label>
+                  <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider">Vendedor</label>
                   <select
                     value={vendorFilter}
                     onChange={e => { setVendorFilter(e.target.value); setCurrentPage(1); }}
                     className="w-full border border-slate-200 rounded-xl px-3 py-2.5 bg-slate-50/50 hover:bg-white hover:border-indigo-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition-all text-xs outline-none cursor-pointer shadow-xs font-semibold text-slate-800"
                   >
-                    <option value="all">Todos los Vendors</option>
+                    <option value="all">Todos los vendedores</option>
                     {vendorsList.map(v => <option key={v.id} value={v.id}>{v.store_name}</option>)}
                   </select>
                 </div>
 
+              </div>
+              <details className="text-sm">
+                <summary className="cursor-pointer font-medium text-slate-600">Más filtros</summary>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-3 text-xs">
+                  <div className="space-y-1">
+                    <label className="block text-xs font-semibold text-slate-600">Publicación</label>
+                    <select value={showScopeFilter} onChange={e => {setShowScopeFilter(e.target.value as any);setCurrentPage(1);}} className="w-full border rounded-lg p-2.5 bg-white">
+                      <option value="all">Todos</option><option value="pending">Pendientes de catalogar</option><option value="homologated">Catalogados</option><option value="published">Publicados</option>
+                    </select>
+                  </div>
                 {/* Brand Filter */}
                 <div className="space-y-1">
                   <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider">Marca ML</label>
@@ -2305,6 +1927,11 @@ export default function AdminCatalogCenter() {
                   </select>
                 </div>
 
+                </div>
+              </details>
+              <div className="flex justify-between items-center text-xs text-slate-500">
+                <span>{loading || loadError ? '' : `${sortedProducts.length} resultados`}</span>
+                <button className="font-medium text-indigo-700 underline" onClick={() => {setSearchQuery('');setHomologationFilter('needs_attention');setVendorFilter('all');setShowScopeFilter('all');setBrandFilter('all');setMlCategoryFilter('all');setCollectiblesCategoryFilter('all');setConfidenceFilter('all');setSourceFilter('all');setGroupBy('none');setSortField(null);setCurrentPage(1);}}>Restablecer filtros</button>
               </div>
             </div>
 
@@ -2312,7 +1939,9 @@ export default function AdminCatalogCenter() {
             <div className="flex-1 overflow-y-auto max-h-[1400px]">
               
               {loading ? (
-                <div className="py-24 text-center text-slate-400 font-bold animate-pulse text-xs">Cargando bandeja inteligente de productos...</div>
+                <div className="py-24 text-center text-slate-400 font-bold animate-pulse text-xs">Cargando productos…</div>
+              ) : loadError ? (
+                <div className="py-16 text-center text-slate-500">Información no disponible.</div>
               ) : sortedProducts.length === 0 ? (
                 <div className="py-24 text-center text-slate-400 text-xs">No hay productos en esta bandeja que cumplan con los filtros activos.</div>
               ) : groupBy !== 'none' && groupedProducts ? (
@@ -2362,18 +1991,11 @@ export default function AdminCatalogCenter() {
                                       title="Seleccionar todos en este grupo"
                                     />
                                   </th>
-                                  <th className="px-6 py-2.5 w-10">Imagen</th>
-                                  <th className="px-6 py-2.5">Producto</th>
-                                  <th className="px-6 py-2.5">Vendor</th>
-                                  <th className="px-6 py-2.5">Marca ML</th>
-                                  <th className="px-6 py-2.5">Marca Collectibles</th>
-                                  <th className="px-6 py-2.5">Categoría ML</th>
-                                  <th className="px-6 py-2.5">Categoría Sugerida</th>
-                                  <th className="px-6 py-2.5">Categoría Collectibles</th>
-                                  <th className="px-6 py-2.5">Confianza IA</th>
-                                  <th className="px-6 py-2.5">Origen Decisión</th>
-                                  <th className="px-6 py-2.5">Homologación</th>
-                                  <th className="px-6 py-2.5">Publicación</th>
+                                  <th className="px-3 py-3">Producto / vendedor</th>
+                        <th className="hidden md:table-cell px-3 py-3">Marca</th>
+                        <th className="hidden md:table-cell px-3 py-3">Categoría</th>
+                        <th className="px-3 py-3">Estado</th>
+                        <th className="px-3 py-3 text-right">Acción</th>
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-slate-100 text-slate-700">
@@ -2416,18 +2038,11 @@ export default function AdminCatalogCenter() {
                             title="Seleccionar todos los productos filtrados"
                           />
                         </th>
-                        <th className="px-6 py-3.5 w-10">Imagen</th>
-                        <th className="px-6 py-3.5">Producto</th>
-                        <th className="px-6 py-3.5">Vendor</th>
-                        <th className="px-6 py-3.5">Marca ML</th>
-                        <th className="px-6 py-3.5">Marca Collectibles</th>
-                        <th className="px-6 py-3.5">Categoría ML</th>
-                        <th className="px-6 py-3.5">Categoría Sugerida</th>
-                        <th className="px-6 py-3.5">Categoría Collectibles</th>
-                        <th className="px-6 py-3.5">Confianza IA</th>
-                        <th className="px-6 py-3.5">Origen Decisión</th>
-                        <th className="px-6 py-3.5">Homologación</th>
-                        <th className="px-6 py-3.5">Publicación</th>
+                        <th className="px-3 py-3">Producto / vendedor</th>
+                        <th className="hidden md:table-cell px-3 py-3">Marca</th>
+                        <th className="hidden md:table-cell px-3 py-3">Categoría</th>
+                        <th className="px-3 py-3">Estado</th>
+                        <th className="px-3 py-3 text-right">Acción</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-slate-700">
@@ -2467,7 +2082,9 @@ export default function AdminCatalogCenter() {
           </div>
 
           {/* Smart Side Panel (Problem 3 / 9 / 10 / 14 / 15) */}
-          <div className="w-full lg:w-96 bg-white border border-slate-200 rounded-2xl shadow-sm p-5 space-y-6 flex-shrink-0 self-start">
+          {selectedProduct && <button aria-label="Cerrar revisión" onClick={() => setSelectedProduct(null)} className="fixed inset-0 bg-black/30 z-30" />}
+          <div role="dialog" aria-label="Revisión del producto" className={selectedProduct ? "fixed right-0 top-0 bottom-0 z-40 w-full max-w-lg overflow-y-auto bg-white shadow-xl p-5 space-y-6" : "hidden"}>
+            <div className="flex items-center justify-between border-b pb-3"><h2 className="text-base font-bold">Revisar producto</h2><button aria-label="Cerrar detalle" onClick={() => setSelectedProduct(null)} className="p-2 hover:bg-slate-100 rounded-lg"><X className="w-5 h-5" /></button></div>
             {selectedProduct ? (
               <div className="space-y-6 text-xs">
                 
@@ -3027,7 +2644,7 @@ export default function AdminCatalogCenter() {
       )}
 
       {/* --- TAB 2: REGLAS V3 (Problem 3 / 5) --- */}
-      {activeSubTab === 'rules' && (
+      {activeSubTab === 'rules' && !loading && !loadError && (
         <div className="space-y-6">
           <div className="flex justify-between items-center bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
             <div>
@@ -3145,7 +2762,7 @@ export default function AdminCatalogCenter() {
       )}
 
       {/* --- TAB 3: DICCIONARIO INTELIGENTE (Problem 6) --- */}
-      {activeSubTab === 'dictionary' && (
+      {activeSubTab === 'dictionary' && !loading && !loadError && (
         <div className="space-y-6">
           <div className="flex justify-between items-center bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
             <div>
@@ -3223,7 +2840,7 @@ export default function AdminCatalogCenter() {
       )}
 
       {/* --- TAB 4: EQUIVALENCIAS ML (Problem 7) --- */}
-      {activeSubTab === 'ml_categories' && (
+      {activeSubTab === 'ml_categories' && !loading && !loadError && (
         <div className="space-y-6">
           <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
             <h2 className="text-lg font-black text-slate-900">Módulo de Equivalencias de Mercado Libre</h2>
@@ -3339,7 +2956,7 @@ export default function AdminCatalogCenter() {
       )}
 
       {/* --- TAB 5: CONFLICTOS --- */}
-      {activeSubTab === 'conflicts' && (
+      {activeSubTab === 'conflicts' && !loading && !loadError && (
         <div className="space-y-6">
           <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
             <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
@@ -3389,7 +3006,7 @@ export default function AdminCatalogCenter() {
       )}
 
       {/* --- TAB 6: HISTORIAL / AUDITORIA --- */}
-      {activeSubTab === 'history' && (
+      {activeSubTab === 'history' && !loading && !loadError && (
         <div className="space-y-6">
           <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
             <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
@@ -3436,7 +3053,7 @@ export default function AdminCatalogCenter() {
       )}
 
       {/* --- TAB 7: QUALITY DASHBOARD (Fase 7) --- */}
-      {activeSubTab === 'quality_dashboard' && (
+      {activeSubTab === 'quality_dashboard' && !loading && !loadError && (
         <div className="space-y-6">
           <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div>
@@ -3467,7 +3084,7 @@ export default function AdminCatalogCenter() {
               <div className="absolute top-0 right-0 w-24 h-24 bg-indigo-500/10 rounded-full translate-x-6 -translate-y-6" />
               <span className="text-[10px] text-slate-400 font-black uppercase tracking-widest block">Quality Score Promedio</span>
               <div className="mt-4 flex items-baseline gap-2">
-                <span className="text-4xl font-black text-white">{qAverageScore}%</span>
+                <span className="text-4xl font-black text-white">{qAverageScore === null ? '—' : qAverageScore + '%'}</span>
                 <span className="text-xs text-indigo-400 font-bold">Excelente</span>
               </div>
               <p className="text-[11px] text-slate-400 mt-2">Puntaje promedio obtenido en los 7 validadores de calidad.</p>
@@ -3635,7 +3252,7 @@ export default function AdminCatalogCenter() {
       )}
 
       {/* --- TAB 8: DUPLICATE ENGINE --- */}
-      {activeSubTab === 'duplicates' && (
+      {activeSubTab === 'duplicates' && !loading && !loadError && (
         <div className="space-y-6">
           <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div>
