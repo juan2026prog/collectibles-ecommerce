@@ -14,5 +14,10 @@
 - 19 pruebas Vitest en 4 archivos: OK, incluyendo cambio rápido de cuenta, autorización vendor, selecciones mixtas, moneda, historial y mapeos.
 - La Edge Function mercadolibre-sync se desplegó en producción v143, preservando el entrypoint y sus controles de autenticación y worker.
 - Staging no contiene el RPC V2 update_ml_account_settings; no es un entorno equivalente. No se hicieron llamadas de importación, escritura de precio o stock contra Mercado Libre.
-## Pendiente de aprobación de migración
-La auditoría detectó acceso directo a la vista de cuentas seguras y permisos anon para el RPC de configuración. La migración de control de permisos y RLS se solicitó, pero la confirmación caducó y no fue aplicada. SQL preparado en ML_SYNC_ACCOUNT_SCOPE_PENDING.sql (fuera del directorio automático de migraciones a propósito). Antes de aprobar, revisar dependencias externas de la vista. La corrección del frontend y de la Edge Function no depende de dicha migración.
+## Cierre de permisos — 30/12/2026
+- Migración `20261230200152_ml_sync_account_scope_hardening` aplicada con éxito en producción y registrada en supabase_migrations.schema_migrations. SQL exacto versionado en `supabase/migrations/20261230200152_ml_sync_account_scope_hardening.sql`.
+- Verificación: anon sin ejecución de get_my_ml_accounts ni update_ml_account_settings; anon y authenticated sin SELECT directo de ml_seller_accounts_safe; ambos RPC accesibles a authenticated, sujetos a autorización interna; vista security_invoker=true.
+- Prueba de lectura transaccional con rollback y rol authenticated simulado: administrador ve las 3 cuentas, una propia; cada vendor probado ve 1 cuenta propia y 0 ajenas, 0 de plataforma. Sin sesión real de navegador.
+- Supabase Security Advisor: 0 hallazgos críticos, chequeo completo.
+- Inventario antes y después de la migración (sin escrituras comerciales): Collectibles 592 publicaciones, 28 USD; FIGURESMASTER 1082, 2 USD; Mandrágora 31, 0 USD. 0 discrepancias con seller_id de payload cuando está presente. 119 grupos SKU propios repetidos (248 publicaciones); FIGURESMASTER 41 (179). No se consideran automáticamente duplicados ni se mezclan tiendas.
+- Vercel: commit 86ef7a461ec16df9c6d504572bb86af1df1ed4c7 READY en producción. No se modificaron componentes frontend ni Edge Functions en este cierre; las 19 pruebas de código corresponden al commit anterior. No se ejecutaron escrituras de sincronización en Mercado Libre.
