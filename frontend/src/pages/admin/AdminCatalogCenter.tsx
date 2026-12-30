@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { Link } from 'react-router-dom';
+import DuplicateReviewPanel from '../../components/admin/DuplicateReviewPanel';
 import { supabase } from '../../lib/supabase';
 import { relatedRecord } from '../../lib/relatedRecord';
 import { 
@@ -209,20 +210,7 @@ export default function AdminCatalogCenter() {
 
   // Duplicate Engine V2 state hooks
   const [dupHistory, setDupHistory] = useState<any[]>([]);
-  const [mergeModal, setMergeModal] = useState<{
-    isOpen: boolean;
-    dup: any;
-    keepProductId: string;
-  } | null>(null);
-  const [deleteWarningModal, setDeleteWarningModal] = useState<{
-    isOpen: boolean;
-    product: any;
-    associatedOrders: number;
-    stock: number;
-    variants: number;
-    historyEvents: number;
-    loading: boolean;
-  } | null>(null);
+  const [duplicateReviewId, setDuplicateReviewId] = useState<string | null>(null);
 
   // Selected Products for Bulk Actions
   const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
@@ -1232,127 +1220,6 @@ export default function AdminCatalogCenter() {
     };
   }
 
-  async function handleUpdateDuplicateStatus(dupId: string, status: string) {
-    setActionLoading(true);
-    try {
-      const { data: { user } } = await supabase.auth.getUser();
-      const { error } = await supabase.rpc('update_duplicate_status', {
-        p_dup_id: dupId,
-        p_status: status,
-        p_admin_id: user?.id || null,
-        p_action_performed: `Cambio de estado manual a ${status} por administrador`
-      });
-      if (error) throw error;
-      toast.success(`Estado del duplicado actualizado a ${status}`);
-      fetchInitialData();
-    } catch (err: any) {
-      toast.error('Error al actualizar estado: ' + err.message);
-    } finally {
-      setActionLoading(false);
-    }
-  }
-
-  function handleOpenMergeModal(dup: any) {
-    setMergeModal({
-      isOpen: true,
-      dup,
-      keepProductId: dup.product_id
-    });
-  }
-
-  async function handleConfirmMerge() {
-    if (!mergeModal) return;
-    const { dup, keepProductId } = mergeModal;
-    const discardProductId = keepProductId === dup.product_id ? dup.related_product_id : dup.product_id;
-    
-    setActionLoading(true);
-    try {
-      const { error } = await supabase.rpc('merge_products', {
-        p_keep_id: keepProductId,
-        p_discard_id: discardProductId
-      });
-      if (error) throw error;
-      
-      toast.success('Productos fusionados exitosamente');
-      setMergeModal(null);
-      fetchInitialData();
-    } catch (err: any) {
-      toast.error('Error al fusionar productos: ' + err.message);
-    } finally {
-      setActionLoading(false);
-    }
-  }
-
-  async function handleOpenDeleteModal(product: any) {
-    setDeleteWarningModal({
-      isOpen: true,
-      product,
-      associatedOrders: 0,
-      stock: 0,
-      variants: 0,
-      historyEvents: 0,
-      loading: true
-    });
-
-    try {
-      const { data: variantsData } = await supabase
-        .from('product_variants')
-        .select('id, inventory_count')
-        .eq('product_id', product.id);
-      
-      const vCount = variantsData?.length || 0;
-      const totalStock = (variantsData || []).reduce((acc, curr) => acc + (curr.inventory_count || 0), 0);
-
-      let ordersCount = 0;
-      if (variantsData && variantsData.length > 0) {
-        const variantIds = variantsData.map(v => v.id);
-        const { count } = await supabase
-          .from('order_items')
-          .select('id', { count: 'exact', head: true })
-          .in('variant_id', variantIds);
-        ordersCount = count || 0;
-      }
-
-      const { count: histCount } = await supabase
-        .from('taxonomy_history')
-        .select('id', { count: 'exact', head: true })
-        .eq('product_id', product.id.toString());
-
-      setDeleteWarningModal(prev => {
-        if (!prev) return null;
-        return {
-          ...prev,
-          variants: vCount,
-          stock: totalStock,
-          associatedOrders: ordersCount,
-          historyEvents: histCount || 0,
-          loading: false
-        };
-      });
-    } catch (err) {
-      console.error('Error fetching deletion warnings:', err);
-      setDeleteWarningModal(prev => prev ? { ...prev, loading: false } : null);
-    }
-  }
-
-  async function handleConfirmDeleteProduct() {
-    if (!deleteWarningModal) return;
-    const { product } = deleteWarningModal;
-    setActionLoading(true);
-    try {
-      const { error } = await supabase.from('products').delete().eq('id', product.id);
-      if (error) throw error;
-      toast.success('Producto eliminado del catálogo');
-      setDeleteWarningModal(null);
-      fetchInitialData();
-    } catch (err: any) {
-      toast.error('Error al eliminar producto: ' + err.message);
-    } finally {
-      setActionLoading(false);
-    }
-  }
-
-
   // Explanations system client-side (Problem 9 / 11)
   function getRulesBreakdown(product: any) {
     if (!product) return [];
@@ -1734,7 +1601,7 @@ export default function AdminCatalogCenter() {
     { id: 'ml_categories', label: 'Equivalencias Mercado Libre' }, { id: 'history', label: 'Auditoría' },
     { id: 'quality_dashboard', label: 'Control de calidad' }
   ];
-  const switchTab = (tab: TabType) => { setActiveSubTab(tab); setSelectedProduct(null); };
+  const switchTab = (tab: TabType) => { setActiveSubTab(tab); setSelectedProduct(null); setDuplicateReviewId(null); };
 
   return (
     <div className="space-y-4 max-w-full min-w-0 pb-12">
@@ -2321,7 +2188,7 @@ export default function AdminCatalogCenter() {
                       {(() => {
                         const duplicateRelation = localDuplicates.find(d => 
 
-                          d.product_id === selectedProduct.id || d.related_product_id === selectedProduct.id
+                          (d.product_id === selectedProduct.id || d.related_product_id === selectedProduct.id) && ['posible','probable','confirmado'].includes(d.status)
                         );
                         if (!duplicateRelation) return null;
 
@@ -2354,29 +2221,7 @@ export default function AdminCatalogCenter() {
                               <span className="text-[9px] text-slate-400 block mt-0.5">SKU: {relatedProd.sku || '—'}</span>
                             </div>
                             
-                            {/* Actions in Sidebar */}
-                            <div className="flex flex-wrap gap-1.5 pt-1.5 border-t border-rose-200">
-                              <button
-                                onClick={() => handleUpdateDuplicateStatus(duplicateRelation.id, 'confirmado')}
-                                disabled={duplicateRelation.status === 'confirmado'}
-                                className="px-2 py-1 bg-red-600 hover:bg-red-700 text-white rounded text-[10px] font-black disabled:opacity-50 transition-all"
-                              >
-                                Confirmar
-                              </button>
-                              <button
-                                onClick={() => handleUpdateDuplicateStatus(duplicateRelation.id, 'ignorado')}
-                                disabled={duplicateRelation.status === 'ignorado'}
-                                className="px-2 py-1 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded text-[10px] font-black disabled:opacity-50 transition-all"
-                              >
-                                Ignorar
-                              </button>
-                              <button
-                                onClick={() => handleOpenMergeModal(duplicateRelation)}
-                                className="px-2 py-1 bg-violet-600 hover:bg-violet-750 text-white rounded text-[10px] font-black transition-all"
-                              >
-                                Fusionar
-                              </button>
-                            </div>
+                            <button onClick={() => {setDuplicateReviewId(duplicateRelation.id);setSelectedProduct(null);setActiveSubTab('duplicates');}} className="w-full border rounded-lg px-3 py-2 font-semibold text-indigo-700 bg-white">Comparar productos</button>
 
                             {/* Duplicate History block in sidebar */}
                             <div className="pt-2 border-t border-rose-200 text-[10px] text-slate-550 font-semibold space-y-1.5 max-h-24 overflow-y-auto">
@@ -3251,148 +3096,8 @@ export default function AdminCatalogCenter() {
         <BrandGovernanceDashboard />
       )}
 
-      {/* --- TAB 8: DUPLICATE ENGINE --- */}
-      {activeSubTab === 'duplicates' && !loading && !loadError && (
-        <div className="space-y-6">
-          <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div>
-              <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
-                <Layers className="w-5 h-5 text-pink-500" />
-                Duplicate Engine Dashboard
-              </h2>
-              <p className="text-xs text-slate-500 mt-1">Gestión centralizada y auditoría de posibles duplicados en tiempo real.</p>
-            </div>
-          </div>
+      {activeSubTab === 'duplicates' && <DuplicateReviewPanel openId={duplicateReviewId} onChanged={() => {setDuplicateReviewId(null);void fetchInitialData();}} />}
 
-          {/* Table list of duplicates */}
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-black text-slate-400 uppercase tracking-wider">
-                    <th className="p-4">Producto Origen</th>
-                    <th className="p-4">Producto Relacionado</th>
-                    <th className="p-4">Motivo de Coincidencia</th>
-                    <th className="p-4">Confianza</th>
-                    <th className="p-4">Estado</th>
-                    <th className="p-4">Fecha Detección</th>
-                    <th className="p-4 text-right">Acciones</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-xs">
-                  {localDuplicates.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="p-8 text-center text-slate-400 font-bold">
-                        No se detectaron duplicados activos en la base de datos.
-                      </td>
-                    </tr>
-                  ) : (
-                    localDuplicates.map((dup) => {
-                      const p1 = getProductDetails(dup.product_id);
-                      const p2 = getProductDetails(dup.related_product_id);
-                      return (
-                        <tr key={dup.id} className="hover:bg-slate-50/50">
-                          <td className="p-4">
-                            <div className="flex items-center gap-3">
-                              {p1.thumbnail && (
-                                <img src={p1.thumbnail} className="w-10 h-10 object-cover rounded-lg border animate-fade-in" alt="" />
-                              )}
-                              <div>
-                                <span className="font-extrabold text-slate-900 block max-w-[200px] truncate">{p1.title}</span>
-                                <span className="text-[10px] text-slate-400 block mt-0.5">SKU: {p1.sku || '—'} | Vendor: {p1.vendor_name || 'Desconocido'}</span>
-                              </div>
-                            </div>
-                          </td>
-                          <td className="p-4">
-                            <div className="flex items-center gap-3">
-                              {p2.thumbnail && (
-                                <img src={p2.thumbnail} className="w-10 h-10 object-cover rounded-lg border animate-fade-in" alt="" />
-                              )}
-                              <div>
-                                <span className="font-extrabold text-slate-900 block max-w-[200px] truncate">{p2.title}</span>
-                                <span className="text-[10px] text-slate-400 block mt-0.5">SKU: {p2.sku || '—'} | Vendor: {p2.vendor_name || 'Desconocido'}</span>
-                              </div>
-                            </div>
-                          </td>
-                          <td className="p-4 font-bold text-slate-700">{dup.match_reason}</td>
-                          <td className="p-4 font-mono font-black text-slate-900">{dup.match_percentage}%</td>
-                          <td className="p-4">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider ${
-                              dup.status === 'confirmado' ? 'bg-red-500/10 text-red-700' :
-                              dup.status === 'probable' ? 'bg-orange-500/10 text-orange-700' :
-                              dup.status === 'posible' ? 'bg-yellow-500/10 text-yellow-700' :
-                              dup.status === 'ignorado' ? 'bg-slate-500/10 text-slate-700' :
-                              dup.status === 'falso_positivo' ? 'bg-slate-500/10 text-slate-700' :
-                              'bg-green-500/10 text-green-700'
-                            }`}>
-                              {dup.status}
-                            </span>
-                          </td>
-                          <td className="p-4 text-slate-455">{new Date(dup.created_at).toLocaleDateString()}</td>
-                          <td className="p-4 text-right space-x-1.5 whitespace-nowrap">
-                            <button
-                              onClick={() => {
-                                const prod = allProducts.find(p => p.id === dup.product_id);
-                                if (prod) setSelectedProduct(prod);
-                              }}
-                              className="px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-705 rounded font-black transition-all"
-                            >
-                              Ver Origen
-                            </button>
-                            <button
-                              onClick={() => {
-                                const prod = allProducts.find(p => p.id === dup.related_product_id);
-                                if (prod) setSelectedProduct(prod);
-                              }}
-                              className="px-2 py-1 bg-slate-50 hover:bg-slate-100 text-slate-700 rounded font-black border transition-all"
-                            >
-                              Ver Relacionado
-                            </button>
-                            <button
-                              onClick={() => handleUpdateDuplicateStatus(dup.id, 'confirmado')}
-                              disabled={dup.status === 'confirmado'}
-                              className="px-2 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded font-black transition-all disabled:opacity-50"
-                            >
-                              Confirmar
-                            </button>
-                            <button
-                              onClick={() => handleUpdateDuplicateStatus(dup.id, 'ignorado')}
-                              disabled={dup.status === 'ignorado'}
-                              className="px-2 py-1 bg-slate-105 hover:bg-slate-200 text-slate-600 rounded font-black transition-all disabled:opacity-50"
-                            >
-                              Ignorar
-                            </button>
-                            <button
-                              onClick={() => handleUpdateDuplicateStatus(dup.id, 'falso_positivo')}
-                              disabled={dup.status === 'falso_positivo'}
-                              className="px-2 py-1 bg-slate-105 hover:bg-slate-200 text-slate-600 rounded font-black transition-all disabled:opacity-50"
-                            >
-                              Falso Positivo
-                            </button>
-                            <button
-                              onClick={() => handleOpenMergeModal(dup)}
-                              className="px-2 py-1 bg-violet-600 hover:bg-violet-700 text-white rounded font-black transition-all"
-                            >
-                              Fusionar
-                            </button>
-                            <button
-                              onClick={() => handleOpenDeleteModal(dup.product_id === p1.id ? p2 : p1)}
-                              className="px-2 py-1 bg-red-600 hover:bg-red-700 text-white rounded font-black transition-all"
-                            >
-                              Eliminar
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
-      
       {/* --- GMAIL-STYLE FLOATING ACTIONS BAR (Problem 4) --- */}
       {selectedProductIds.length > 0 && (
         <div className="fixed bottom-6 left-1/2 -translate-x-1/2 bg-slate-900 border border-slate-800 text-white rounded-full shadow-2xl px-6 py-3.5 flex items-center gap-6 z-40 animate-slide-up" style={{ backgroundColor: '#0f172a', borderColor: '#334155' }}>
@@ -3884,160 +3589,6 @@ export default function AdminCatalogCenter() {
                 <Check className="w-4 h-4" /> Resolver Conflicto
               </button>
             </div>
-          </div>
-        </>
-      )}
-
-      {/* --- DUPLICATE ENGINE: MERGE MODAL --- */}
-      {mergeModal?.isOpen && (
-        <>
-          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs" onClick={() => setMergeModal(null)} />
-          <div className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-lg bg-white z-50 rounded-2xl shadow-2xl p-6 space-y-6 text-xs text-slate-800">
-            <div>
-              <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
-                <Layers className="w-5 h-5 text-violet-600" />
-                Fusión de Productos Duplicados
-              </h3>
-              <p className="text-xs text-slate-500 mt-1">Selecciona qué producto conservar. El otro será eliminado y todas sus variantes, stock, imágenes e historial serán transferidos.</p>
-            </div>
-
-            {(() => {
-              const p1 = getProductDetails(mergeModal.dup.product_id);
-              const p2 = getProductDetails(mergeModal.dup.related_product_id);
-              return (
-                <div className="space-y-4">
-                  <div className="grid grid-cols-2 gap-4">
-                    {/* Option Product A */}
-                    <div 
-                      onClick={() => setMergeModal(prev => prev ? { ...prev, keepProductId: p1.id } : null)}
-                      className={`p-4 rounded-xl border-2 cursor-pointer transition-all ${
-                        mergeModal.keepProductId === p1.id 
-                          ? 'border-violet-600 bg-violet-50/20' 
-                          : 'border-slate-200 hover:border-slate-300'
-                      }`}
-                    >
-                      <span className="text-[9px] text-violet-850 font-black uppercase tracking-wider block mb-2">CONSERVAR PRODUCTO A</span>
-                      {p1.thumbnail && (
-                        <img src={p1.thumbnail} className="w-16 h-16 object-cover rounded-lg border mb-2 animate-fade-in" alt="" />
-                      )}
-                      <span className="font-extrabold text-slate-900 block truncate">{p1.title}</span>
-                      <span className="text-[10px] text-slate-400 block mt-1">SKU: {p1.sku || '—'} | Vendor: {p1.vendor_name}</span>
-                    </div>
-
-                    {/* Option Product B */}
-                    <div 
-                      onClick={() => setMergeModal(prev => prev ? { ...prev, keepProductId: p2.id } : null)}
-                      className={`p-4 rounded-xl border-2 cursor-pointer transition-all ${
-                        mergeModal.keepProductId === p2.id 
-                          ? 'border-violet-600 bg-violet-50/20' 
-                          : 'border-slate-200 hover:border-slate-300'
-                      }`}
-                    >
-                      <span className="text-[9px] text-violet-850 font-black uppercase tracking-wider block mb-2">CONSERVAR PRODUCTO B</span>
-                      {p2.thumbnail && (
-                        <img src={p2.thumbnail} className="w-16 h-16 object-cover rounded-lg border mb-2 animate-fade-in" alt="" />
-                      )}
-                      <span className="font-extrabold text-slate-900 block truncate">{p2.title}</span>
-                      <span className="text-[10px] text-slate-400 block mt-1">SKU: {p2.sku || '—'} | Vendor: {p2.vendor_name}</span>
-                    </div>
-                  </div>
-
-                  <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 text-amber-850 text-[11px] leading-relaxed font-semibold">
-                    <strong>⚠️ ATENCIÓN:</strong> La fusión es irreversible. El producto descartado se eliminará de forma permanente, y todas sus relaciones (como órdenes de venta, variantes de stock, imágenes e historial) se reasignarán al producto conservado.
-                  </div>
-
-                  <div className="flex gap-3 pt-3 border-t">
-                    <button
-                      onClick={() => setMergeModal(null)}
-                      className="flex-1 py-2 font-bold border border-slate-200 rounded-lg hover:bg-slate-50 text-slate-650"
-                    >
-                      Cancelar
-                    </button>
-                    <button
-                      onClick={handleConfirmMerge}
-                      disabled={actionLoading}
-                      className="flex-1 py-2 font-bold bg-violet-600 hover:bg-violet-750 text-white rounded-lg transition-colors flex items-center justify-center gap-1.5 shadow-md shadow-violet-500/10 disabled:opacity-50"
-                    >
-                      Confirmar Fusión
-                    </button>
-                  </div>
-                </div>
-              );
-            })()}
-          </div>
-        </>
-      )}
-
-      {/* --- DUPLICATE ENGINE: DELETE WARNING MODAL --- */}
-      {deleteWarningModal?.isOpen && (
-        <>
-          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs" onClick={() => setDeleteWarningModal(null)} />
-          <div className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-md bg-white z-50 rounded-2xl shadow-2xl p-6 space-y-6 text-xs text-slate-800">
-            <div>
-              <h3 className="text-base font-black text-red-650 flex items-center gap-2">
-                <AlertTriangle className="w-5 h-5 text-red-500" />
-                Advertencia de Eliminación de Producto
-              </h3>
-              <p className="text-xs text-slate-500 mt-1">Estás a punto de eliminar un producto de forma permanente. Audita sus dependencias activas a continuación.</p>
-            </div>
-
-            {deleteWarningModal.loading ? (
-              <div className="py-8 text-center text-slate-400 font-bold">
-                Cargando dependencias del producto...
-              </div>
-            ) : (
-              <div className="space-y-4">
-                <div className="bg-slate-50 border rounded-xl p-4 space-y-2">
-                  <span className="font-extrabold text-slate-900 block truncate">{deleteWarningModal.product.title}</span>
-                  <span className="text-[10px] text-slate-400 block">ID: {deleteWarningModal.product.id}</span>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="p-3 bg-white border border-slate-200 rounded-lg">
-                    <span className="text-slate-400 text-[10px] uppercase font-bold block">Publicado</span>
-                    <span className={`text-xs font-black block mt-1 ${deleteWarningModal.product.status === 'published' ? 'text-green-600' : 'text-slate-500'}`}>
-                      {deleteWarningModal.product.status === 'published' ? 'SÍ (Activo)' : 'NO (Queue)'}
-                    </span>
-                  </div>
-                  <div className="p-3 bg-white border border-slate-200 rounded-lg">
-                    <span className="text-slate-400 text-[10px] uppercase font-bold block">Proveedor</span>
-                    <span className="text-xs font-black text-slate-900 block mt-1 truncate">{deleteWarningModal.product.vendor_name || 'Desconocido'}</span>
-                  </div>
-                  <div className="p-3 bg-white border border-slate-200 rounded-lg">
-                    <span className="text-slate-400 text-[10px] uppercase font-bold block">Variantes / Stock</span>
-                    <span className="text-xs font-black text-slate-900 block mt-1">{deleteWarningModal.variants} var / {deleteWarningModal.stock} unidades</span>
-                  </div>
-                  <div className="p-3 bg-white border border-slate-200 rounded-lg">
-                    <span className="text-slate-400 text-[10px] uppercase font-bold block">Pedidos Históricos</span>
-                    <span className={`text-xs font-black block mt-1 ${deleteWarningModal.associatedOrders > 0 ? 'text-red-500 font-black' : 'text-slate-900'}`}>
-                      {deleteWarningModal.associatedOrders} órdenes
-                    </span>
-                  </div>
-                </div>
-
-                {deleteWarningModal.associatedOrders > 0 && (
-                  <div className="bg-red-50 border border-red-200 rounded-xl p-3 text-red-800 text-[11px] leading-relaxed font-semibold">
-                    <strong>⚠️ CRÍTICO:</strong> Este producto tiene {deleteWarningModal.associatedOrders} pedidos asociados. Si lo eliminas, los pedidos podrían quedar inconsistentes. Se recomienda utilizar la opción de **Fusión** en su lugar.
-                  </div>
-                )}
-
-                <div className="flex gap-3 pt-3 border-t">
-                  <button
-                    onClick={() => setDeleteWarningModal(null)}
-                    className="flex-1 py-2 font-bold border border-slate-200 rounded-lg hover:bg-slate-50 text-slate-650"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    onClick={handleConfirmDeleteProduct}
-                    disabled={actionLoading}
-                    className="flex-1 py-2 font-bold bg-red-600 hover:bg-red-700 text-white rounded-lg transition-colors flex items-center justify-center gap-1.5 shadow-md shadow-red-500/10 disabled:opacity-50"
-                  >
-                    Confirmar Eliminación
-                  </button>
-                </div>
-              </div>
-            )}
           </div>
         </>
       )}
