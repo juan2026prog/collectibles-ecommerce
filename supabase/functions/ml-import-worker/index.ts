@@ -4,6 +4,7 @@ import { fetchWithWorkerReadBackoff } from "../_shared/workerReadBackoff.ts";
 import { runWorkerBatch } from "../_shared/workerBatch.ts";
 import { releaseUnstartedMlItems } from "../_shared/mlImportClaims.ts";
 import { getValidMlToken } from "../_shared/mlAuth.ts";
+import { attachIndexedSibling } from "../_shared/mlAutomaticPair.ts";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.7";
 
@@ -207,13 +208,22 @@ async function importMLItemToStaging(supabase: any, mlId: string, sellerId: stri
     throw error;
   }
 
+  if (String(item.seller_id) !== String(sellerId) || item.id !== mlId) throw new Error('Publicación de otra cuenta.');
+  const { data: account, error: accountErr } = await supabase.from('ml_seller_accounts')
+    .select('seller_id,vendor_id,default_store_id').eq('seller_id',sellerId).maybeSingle();
+  if (accountErr || !account || account.vendor_id !== (vendorId || null)) throw new Error('Cuenta de Mercado Libre incompatible.');
+  let storeId = account.default_store_id || null;
+  if (vendorId && !storeId) {
+    const {data: stores} = await supabase.from('vendor_stores').select('id').eq('vendor_id',vendorId).eq('status','active').limit(2);
+    if (stores?.length === 1) storeId = stores[0].id;
+  }
   // A grouped import owns its curation metadata. Legacy jobs must not recreate
   // secondary candidates or overwrite a category selected in the shared modal.
   const { data: priorRaw, error: priorRawError } = await supabase.from('ml_raw_items')
-    .select('seller_id, raw_payload').eq('ml_item_id', mlId).maybeSingle();
+    .select('seller_id, raw_payload, import_state, status').eq('ml_item_id', mlId).maybeSingle();
   if (priorRawError) throw priorRawError;
   if (priorRaw && String(priorRaw.seller_id) !== String(sellerId)) throw new Error('Publicación de otra cuenta.');
-  if (priorRaw?.raw_payload?.normalized_metadata?.primary_ml_id) {
+  if (priorRaw?.raw_payload?.normalized_metadata?.primary_ml_id || priorRaw?.import_state === 'linked' || ['ignored','rejected'].includes(priorRaw?.status)) {
     return { status: "success", category: "omitido", reason: "already_grouped" };
   }
 
@@ -340,7 +350,8 @@ async function importMLItemToStaging(supabase: any, mlId: string, sellerId: stri
     .select('seller_id')
     .eq('seller_id', originalSellerId)
     .maybeSingle();
-  const safeSellerId = sellerAcc ? originalSellerId : sellerId;
+  if (!sellerAcc) throw new Error('Cuenta de Mercado Libre inexistente.');
+  const safeSellerId = originalSellerId;
 
   const { data: rawRecord, error: rawErr } = await supabase
     .from('ml_raw_items')
@@ -356,12 +367,24 @@ async function importMLItemToStaging(supabase: any, mlId: string, sellerId: stri
        thumbnail: thumbnail,
        raw_payload: rawPayloadObj,
        status: 'analyzing',
+       sku: sellerSku,
+       gtin: item.attributes?.find((a: any) => ['GTIN','EAN','UPC'].includes(a.id))?.value_name || null,
+       brand: rawBrandAttr,
+       ml_status: item.status || 'active',
        updated_at: new Date().toISOString()
     }, { onConflict: 'ml_item_id' })
     .select()
     .single();
 
   if (rawErr) throw new Error(`Failed to save raw item: ${rawErr.message}`);
+
+  // Do not create a second product or variant when a verified counterpart is already imported.
+  if (catalogProductId || item.item_relations?.length || item.parent_item_id) {
+    try {
+      const attached = await attachIndexedSibling(supabase,rawRecord,{sellerId:String(sellerId),vendorId:vendorId || null,defaultStoreId:storeId});
+      if (attached) return {status:'success', category:'omitido', reason:'automatic_pair'};
+    } catch (err:any) { console.warn('[ML auto-pair] worker resolution deferred:',err.message); }
+  }
 
   // Delete existing matches first
   await supabase
@@ -379,7 +402,7 @@ async function importMLItemToStaging(supabase: any, mlId: string, sellerId: stri
       .select('product_id, products!inner(vendor_id)')
       .eq('sku', sellerSku);
     if (vendorId) {
-      skuQ = skuQ.or(`vendor_id.is.null,vendor_id.eq.${vendorId}`, { foreignTable: 'products' });
+      skuQ = skuQ.eq('products.vendor_id',vendorId).eq('products.vendor_store_id',storeId);
     } else {
       skuQ = skuQ.is('products.vendor_id', null);
     }
@@ -405,7 +428,7 @@ async function importMLItemToStaging(supabase: any, mlId: string, sellerId: stri
       .select('product_id, products!inner(vendor_id)')
       .eq('sku', gtinAttr);
     if (vendorId) {
-      gtinQ = gtinQ.or(`vendor_id.is.null,vendor_id.eq.${vendorId}`, { foreignTable: 'products' });
+      gtinQ = gtinQ.eq('products.vendor_id',vendorId).eq('products.vendor_store_id',storeId);
     } else {
       gtinQ = gtinQ.is('products.vendor_id', null);
     }
@@ -427,10 +450,9 @@ async function importMLItemToStaging(supabase: any, mlId: string, sellerId: stri
 
   // Catalog Product ID Match
   if (catalogProductId) {
-    const { data: catMatches } = await supabase
-      .from('products')
-      .select('id')
-      .contains('metadata', { catalog_product_id: catalogProductId });
+    let catQuery = supabase.from('products').select('id').contains('metadata', { catalog_product_id: catalogProductId });
+    catQuery = vendorId ? catQuery.eq('vendor_id',vendorId).eq('vendor_store_id',storeId) : catQuery.is('vendor_id',null);
+    const {data:catMatches} = await catQuery;
     if (catMatches) {
        for (const m of catMatches) {
          if (!matchesToInsert.some(x => x.matched_product_id === m.id)) {
@@ -451,8 +473,12 @@ async function importMLItemToStaging(supabase: any, mlId: string, sellerId: stri
      title_query: cleanTitleText,
      similarity_threshold: 0.3
   });
-  if (!trgmErr && trgmMatches) {
-     for (const m of trgmMatches) {
+  if (!trgmErr && trgmMatches?.length) {
+     let ownerQuery = supabase.from('products').select('id').in('id',trgmMatches.map((m:any)=>m.id));
+     ownerQuery = vendorId ? ownerQuery.eq('vendor_id',vendorId).eq('vendor_store_id',storeId) : ownerQuery.is('vendor_id',null);
+     const {data:owned} = await ownerQuery;
+     const allowed = new Set((owned || []).map((p:any)=>p.id));
+     for (const m of trgmMatches.filter((m:any)=>allowed.has(m.id))) {
         if (!matchesToInsert.some(x => x.matched_product_id === m.id)) {
            const confidence = Number(m.similarity.toFixed(2));
            matchesToInsert.push({

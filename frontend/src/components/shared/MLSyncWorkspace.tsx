@@ -392,7 +392,7 @@ export default function MLSyncWorkspace({
         publish_mode: publishMode,
       });
       toast(
-        `Importación completada: ${res.imported} publicados, ${res.skipped} omitidos, ${res.errors} errores.`,
+        `Importación completada: ${res.imported} productos importados, ${res.auto_linked_count || 0} publicaciones vinculadas automáticamente, ${res.skipped} omitidas, ${res.errors} errores.`,
         res.errors > 0 ? 'warning' : 'success'
       );
       if (!isCurrent()) return;
@@ -1002,7 +1002,10 @@ export default function MLSyncWorkspace({
                               >
                                 ML: {STATUS_BADGES[it.ml_status || 'active']?.label || it.ml_status}
                               </span>
-                              {it.possible_duplicate && <span className="text-[10px] text-amber-700">Posible duplicado (SKU compartido)</span>}
+                              {typeof it.raw_payload?.catalog_listing === 'boolean' && (
+                                <span className="text-[10px] text-gray-600">{it.raw_payload.catalog_listing ? 'Catálogo ML' : 'Publicación tradicional'}</span>
+                              )}
+                              {it.possible_duplicate && <span className="text-[10px] text-gray-500">SKU compartido · comprobación automática al importar</span>}
                               <span className="text-[10px] text-gray-500">
                                 {isLinked ? '✅ Vinculado' : '⏳ Sin importar'}
                               </span>
