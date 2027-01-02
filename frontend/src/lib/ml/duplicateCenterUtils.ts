@@ -20,6 +20,7 @@ export interface DuplicateProductSummary {
   ml_item_id?: string | null;
   thumbnail?: string | null;
   stock: number;
+  variant_count?: number;
   orders_count: number;
   active_reservations_count: number;
   ml_links_count: number;
@@ -39,7 +40,7 @@ export interface MLTradCatalogPair {
   catalogMlId: string | null;
   catalogTitle: string | null;
   catalogStock: number | null;
-  resultingStock: number;
+  resultingStock: number | null;
   keepProduct: DuplicateProductSummary;
   discardProduct: DuplicateProductSummary;
   allLinkedMlIds: string[];
@@ -56,7 +57,7 @@ export interface BulkPreviewItem {
   keepProductTitle?: string;
   discardProductId?: string;
   linkedMlIds: string[];
-  resultingStock?: number;
+  resultingStock?: number | null;
 }
 
 export interface BulkPreviewSummary {
@@ -74,12 +75,11 @@ export interface BulkPreviewSummary {
 export function computePairResultingStock(
   traditionalStock: number | null | undefined,
   catalogStock: number | null | undefined,
-  hasTraditional: boolean
-): number {
-  if (hasTraditional && traditionalStock !== null && traditionalStock !== undefined) {
-    return Math.max(0, Number(traditionalStock));
-  }
-  return Math.max(0, Number(catalogStock ?? 0));
+  hasTraditional: boolean,
+  lastVerifiedTraditionalStock?: number | null
+): number | null {
+  const value = hasTraditional ? (traditionalStock ?? lastVerifiedTraditionalStock) : catalogStock;
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
 }
 
 /**
@@ -129,6 +129,13 @@ export function evaluatePairBlockers(
     reasons.push(`El producto descartado tiene ${discard.active_reservations_count} reserva(s) de stock activa(s)`);
   }
 
+  if (mode === 'unify_ml') {
+    if (keep.active_reservations_count > 0) reasons.push('El producto conservado tiene reservas activas');
+    if ([keep, discard].some(p => p.variant_count !== undefined && p.variant_count !== 1)) {
+      reasons.push('Variantes múltiples o faltantes: requieren revisión manual');
+    }
+  }
+
   if (mode === 'delete') {
     if (discard.stock > 0) {
       reasons.push(`El producto a eliminar tiene ${discard.stock} unidad(es) en stock`);
@@ -161,7 +168,7 @@ export function buildMLTradCatalogPairs(params: {
     catalog_product_id?: string | null;
     title: string;
     price: number;
-    available_quantity: number;
+    available_quantity: number | null;
     ml_status?: string;
     raw_payload?: any;
   }>;
@@ -170,46 +177,52 @@ export function buildMLTradCatalogPairs(params: {
     seller_id: string;
     product_id: string;
     listing_type_ml?: string | null;
+    last_verified_stock?: number | null;
+    last_verified_at?: string | null;
   }>;
   productsById: Map<string, DuplicateProductSummary>;
+  verifiedPairs?: Array<{seller_id: string; traditional_ml_id: string; catalog_ml_id: string; stock: number; verified_at: string}>;
 }): MLTradCatalogPair[] {
-  const { rawItems, links, productsById } = params;
-  const linkByMl = new Map<string, { product_id: string; seller_id: string; listing_type_ml?: string | null }>();
-  for (const l of links) {
-    linkByMl.set(`${l.seller_id}::${l.ml_item_id}`, l);
+  const { rawItems, links, productsById, verifiedPairs = [] } = params;
+  const linksByMl = new Map<string, typeof links>();
+  for (const link of links) {
+    const key = `${link.seller_id}::${link.ml_item_id}`;
+    linksByMl.set(key, [...(linksByMl.get(key) || []), link]);
   }
-
-  // Group linked raw items by seller + catalog_product_id
-  const bySellerCat = new Map<string, typeof rawItems>();
-  for (const r of rawItems) {
-    const link = linkByMl.get(`${r.seller_id}::${r.ml_item_id}`);
-    if (!link?.product_id) continue;
-    const catId = r.catalog_product_id || r.raw_payload?.catalog_product_id;
-    if (!catId) continue;
-    const key = `${r.seller_id}::${catId}`;
-    const arr = bySellerCat.get(key) || [];
-    arr.push(r);
-    bySellerCat.set(key, arr);
+  const legacy = new Map<string, DuplicateProductSummary[]>();
+  for (const p of productsById.values()) {
+    if (p.ml_item_id) legacy.set(p.ml_item_id, [...(legacy.get(p.ml_item_id) || []), p]);
   }
-
+  const resolve = (r: typeof rawItems[number]) => {
+    const candidates = new Set([
+      ...(linksByMl.get(`${r.seller_id}::${r.ml_item_id}`) || []).map(l => l.product_id),
+      ...(legacy.get(r.ml_item_id) || []).map(p => p.id),
+    ]);
+    return candidates.size === 1 ? productsById.get([...candidates][0]) : undefined;
+  };
+  const byId = new Map(rawItems.map(r => [`${r.seller_id}::${r.ml_item_id}`, r]));
+  const direct = (a: typeof rawItems[number], b: typeof rawItems[number]) =>
+    Array.isArray(a.raw_payload?.item_relations) && a.raw_payload.item_relations.some((r: any) =>
+      r?.id === b.ml_item_id && String(r.stock_relation) === '1' && r.variation_id == null);
   const pairs: MLTradCatalogPair[] = [];
   const seenProductPairs = new Set<string>();
-
-  for (const [key, group] of bySellerCat.entries()) {
-    if (group.length < 2) continue;
-    const trads = group.filter((g) => !g.raw_payload?.catalog_listing);
-    const cats = group.filter((g) => Boolean(g.raw_payload?.catalog_listing));
-    if (!trads.length || !cats.length) continue;
-
-    const trad = trads[0];
-    const cat = cats[0];
-    const tradLink = linkByMl.get(`${trad.seller_id}::${trad.ml_item_id}`);
-    const catLink = linkByMl.get(`${cat.seller_id}::${cat.ml_item_id}`);
-    if (!tradLink || !catLink || tradLink.product_id === catLink.product_id) continue;
-
-    const pTrad = productsById.get(tradLink.product_id);
-    const pCat = productsById.get(catLink.product_id);
-    if (!pTrad || !pCat) continue;
+  const relationPairs = new Map<string, [typeof rawItems[number], typeof rawItems[number]]>();
+  for (const raw of rawItems) {
+    if (!Array.isArray(raw.raw_payload?.item_relations)) continue;
+    for (const relation of raw.raw_payload.item_relations) {
+      const other = byId.get(`${raw.seller_id}::${relation?.id}`);
+      if (!other || !direct(raw, other)) continue;
+      const trad = raw.raw_payload?.catalog_listing === false ? raw : other;
+      const cat = trad === raw ? other : raw;
+      if (trad.raw_payload?.catalog_listing !== false || cat.raw_payload?.catalog_listing !== true) continue;
+      relationPairs.set(`${trad.seller_id}::${trad.ml_item_id}::${cat.ml_item_id}`, [trad, cat]);
+    }
+  }
+  for (const [key, [trad, cat]] of relationPairs) {
+    const pTrad = resolve(trad), pCat = resolve(cat);
+    if (!pTrad || !pCat || pTrad.id === pCat.id ||
+        (pTrad.vendor_id || null) !== (pCat.vendor_id || null) ||
+        (pTrad.vendor_store_id || null) !== (pCat.vendor_store_id || null)) continue;
 
     const pairKey = [pTrad.id, pCat.id].sort().join('::');
     if (seenProductPairs.has(pairKey)) continue;
@@ -226,11 +239,15 @@ export function buildMLTradCatalogPairs(params: {
       if (compatErr) blockers.push(compatErr);
     }
 
-    const resultingStock = computePairResultingStock(
-      trad.available_quantity,
-      cat.available_quantity,
-      true
-    );
+    const tradLinks = linksByMl.get(`${trad.seller_id}::${trad.ml_item_id}`) || [];
+    const verified = tradLinks.length === 1 ? tradLinks[0].last_verified_stock : null;
+    const rawQty = trad.raw_payload?.available_quantity;
+    const fresh = verifiedPairs.find(p => p.seller_id === trad.seller_id && p.traditional_ml_id === trad.ml_item_id && p.catalog_ml_id === cat.ml_item_id);
+    const resultingStock = computePairResultingStock(fresh?.stock ?? rawQty, null, true, verified);
+    if ([trad, cat].some(r => r.raw_payload?.variations?.length)) blockers.push('Publicación con variantes: revisión manual');
+    if ([...keep.linked_ml_ids, ...discard.linked_ml_ids].some(id => id !== trad.ml_item_id && id !== cat.ml_item_id)) {
+      blockers.push('Hay otras publicaciones vinculadas: revisión manual');
+    }
 
     const allMlIds = Array.from(new Set([
       ...keep.linked_ml_ids,
@@ -298,3 +315,4 @@ export function buildBulkPreview(params: {
     items: finalItems,
   };
 }
+

@@ -150,18 +150,33 @@ describe('Collectibles 2026 — Corrección integral de duplicados y ML Sync 2.0
     ]);
     const pairs = buildMLTradCatalogPairs({
       rawItems: [
-        { ml_item_id: 'MLU1', seller_id: 'S1', catalog_product_id: 'CAT-DOOM', title: 'Doom Trad', price: 3990, available_quantity: 5, raw_payload: { id: 'MLU1', catalog_listing: false, catalog_product_id: 'CAT-DOOM' } },
-        { ml_item_id: 'MLU2', seller_id: 'S1', catalog_product_id: 'CAT-DOOM', title: 'Doom Cat', price: 3990, available_quantity: 8, raw_payload: { id: 'MLU2', catalog_listing: true, catalog_product_id: 'CAT-DOOM' } },
+        { ml_item_id: 'MLU1', seller_id: 'S1', catalog_product_id: 'CAT-DOOM', title: 'Doom Trad', price: 3990, available_quantity: 5, raw_payload: { id: 'MLU1', catalog_listing: false, catalog_product_id: 'CAT-DOOM', available_quantity: 5, item_relations: [{id:'MLU2', stock_relation:1}] } },
+        { ml_item_id: 'MLU2', seller_id: 'S1', catalog_product_id: 'CAT-DOOM', title: 'Doom Cat', price: 3990, available_quantity: 8, raw_payload: { id: 'MLU2', catalog_listing: true, catalog_product_id: 'CAT-DOOM', available_quantity: 8 } },
       ],
       links: [
         { ml_item_id: 'MLU1', seller_id: 'S1', product_id: 'p1' },
-        { ml_item_id: 'MLU2', seller_id: 'S1', product_id: 'p2' },
+        // Catalog product exists only via legacy products.ml_item_id.
       ],
       productsById,
     });
     expect(pairs).toHaveLength(1);
     expect(pairs[0].resultingStock).toBe(5);
     expect(pairs[0].isSafe).toBe(true);
+  });
+
+  it('Detects only direct same-store pairs and preserves missing/zero traditional stock', () => {
+    const a = makeProduct({ id: 'a', ml_item_id: 'MLU1', linked_ml_ids: ['MLU1'], vendor_id: 'v', vendor_store_id: 's1' });
+    const b = makeProduct({ id: 'b', ml_item_id: 'MLU2', linked_ml_ids: ['MLU2'], vendor_id: 'v', vendor_store_id: 's1' });
+    const traditional = { ml_item_id:'MLU1', seller_id:'123', catalog_product_id:'CAT', title:'A', price:1, available_quantity:0,
+      raw_payload:{id:'MLU1',catalog_listing:false,available_quantity:0,item_relations:[{id:'MLU2',stock_relation:1}]} };
+    const catalog = { ml_item_id:'MLU2', seller_id:'123', catalog_product_id:'CAT', title:'A', price:1, available_quantity:8,
+      raw_payload:{id:'MLU2',catalog_listing:true,available_quantity:8} };
+    const pair = (rawItems:any[], second = b) => buildMLTradCatalogPairs({rawItems, links:[], productsById:new Map([['a',a],['b',second]])});
+    expect(pair([traditional,catalog])[0].resultingStock).toBe(0);
+    expect(pair([traditional,catalog], {...b,vendor_store_id:'s2'})).toHaveLength(0);
+    expect(pair([{...traditional,raw_payload:{...traditional.raw_payload,item_relations:[]}},catalog])).toHaveLength(0);
+    expect(pair([{...traditional,raw_payload:{...traditional.raw_payload,available_quantity:null}},catalog])[0].resultingStock).toBeNull();
+    expect(pair([traditional,catalog], {...b,variant_count:2})[0].isSafe).toBe(false);
   });
 
   it('14 & 15. Eventos duplicados / discrepancias de catálogo nunca sobreescriben stock tradicional', () => {
@@ -205,5 +220,8 @@ describe('Collectibles 2026 — Corrección integral de duplicados y ML Sync 2.0
     expect(computePairResultingStock(8, 3, true)).toBe(8);
     expect(computePairResultingStock(0, 5, true)).toBe(0);
     expect(computePairResultingStock(null, 6, false)).toBe(6);
+    expect(computePairResultingStock(null, 6, true)).toBeNull();
+    expect(computePairResultingStock(null, 6, true, 0)).toBe(0);
   });
 });
+

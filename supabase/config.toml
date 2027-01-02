@@ -169,3 +169,7 @@ verify_jwt = false
 [functions.guest-order-recovery]
 enabled = true
 verify_jwt = true
+
+[functions.ml-duplicate-verify]
+enabled = true
+verify_jwt = false # The handler validates the JWT with auth.getUser and checks admin role.

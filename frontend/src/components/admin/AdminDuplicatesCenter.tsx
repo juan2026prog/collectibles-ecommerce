@@ -57,6 +57,8 @@ export const AdminDuplicatesCenter: React.FC<AdminDuplicatesCenterProps> = ({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   // Backend enriched data
+  const [verifiedPairs, setVerifiedPairs] = useState<any[]>([]);
+  const [actualProducts, setActualProducts] = useState<any[]>([]);
   const [mlRawItems, setMlRawItems] = useState<any[]>([]);
   const [mlLinks, setMlLinks] = useState<any[]>([]);
   const [orderCounts, setOrderCounts] = useState<Record<string, number>>({});
@@ -78,16 +80,20 @@ export const AdminDuplicatesCenter: React.FC<AdminDuplicatesCenterProps> = ({
   const loadAuxData = async () => {
     setLoading(true);
     try {
-      const [rawRes, linksRes, ordersRes, resvRes, histRes] = await Promise.all([
-        supabase
-          .from('ml_raw_items')
-          .select('ml_item_id, seller_id, catalog_product_id, title, price, available_quantity, ml_status, raw_payload')
-          .limit(3000),
-        supabase
-          .from('ml_catalog_links')
-          .select('id, ml_item_id, seller_id, product_id, variant_id, listing_type_ml')
-          .limit(3000),
-        supabase.from('order_items').select('product_id').limit(5000),
+      // The taxonomy preview does not contain store, legacy ML IDs or stock. Fetch actual products.
+      const fetchAll = async (table: string, columns: string) => {
+        const rows: any[] = [];
+        for (let start = 0; ; start += 500) {
+          const { data, error } = await supabase.from(table as any).select(columns).order('id').range(start, start + 499);
+          if (error) throw error;
+          rows.push(...(data || []));
+          if (!data || data.length < 500) return { data: rows };
+        }
+      };
+      const [rawRes, linksRes, ordersRes, resvRes, histRes, productRes, proofRes] = await Promise.all([
+        fetchAll('ml_raw_items', 'ml_item_id, seller_id, catalog_product_id, title, price, available_quantity, ml_status, raw_payload'),
+        fetchAll('ml_catalog_links', 'id, ml_item_id, seller_id, product_id, variant_id, listing_type_ml, last_verified_stock, last_verified_at'),
+        fetchAll('order_items', 'id, product_id'),
         supabase
           .from('stock_reservations')
           .select('variant_id, status, reserved_until')
@@ -98,7 +104,13 @@ export const AdminDuplicatesCenter: React.FC<AdminDuplicatesCenterProps> = ({
           .select('*')
           .order('created_at', { ascending: false })
           .limit(300),
+        fetchAll('products', 'id,title,slug,vendor_id,vendor_store_id,ml_item_id,status,is_active,base_price,condition,product_variants(id,sku,inventory_count),product_images(url)'),
+        supabase.from('ml_duplicate_pair_verifications' as any).select('seller_id,traditional_ml_id,catalog_ml_id,stock,verified_at'),
       ]);
+      if (resvRes.error || histRes.error) throw (resvRes.error || histRes.error);
+      setActualProducts(productRes.data);
+      if (proofRes.error) throw proofRes.error;
+      setVerifiedPairs(proofRes.data || []);
 
       setMlRawItems(rawRes.data || []);
       setMlLinks(linksRes.data || []);
@@ -110,7 +122,7 @@ export const AdminDuplicatesCenter: React.FC<AdminDuplicatesCenterProps> = ({
       setOrderCounts(oCounts);
 
       const variantToProd = new Map<string, string>();
-      for (const p of allProducts) {
+      for (const p of productRes.data) {
         for (const v of p.product_variants || []) {
           variantToProd.set(v.id, p.id);
         }
@@ -149,7 +161,8 @@ export const AdminDuplicatesCenter: React.FC<AdminDuplicatesCenterProps> = ({
     }
 
     const map = new Map<string, DuplicateProductSummary>();
-    for (const p of allProducts) {
+    const labels = new Map(allProducts.map(p => [p.id, p.vendor_name]));
+    for (const p of actualProducts) {
       const variants = p.product_variants || [];
       const stock = variants.reduce((acc: number, v: any) => acc + Number(v.inventory_count || 0), 0);
       const linkedIds = Array.from(
@@ -162,8 +175,8 @@ export const AdminDuplicatesCenter: React.FC<AdminDuplicatesCenterProps> = ({
         sku: variants[0]?.sku || p.sku || null,
         vendor_id: p.vendor_id || null,
         vendor_store_id: p.vendor_store_id || null,
-        vendor_name: p.vendor_name || (p.vendor_id ? 'Vendor' : 'Collectibles'),
-        store_name: p.store_name || p.vendor_name || 'Collectibles (Plataforma)',
+        vendor_name: labels.get(p.id) || (p.vendor_id ? 'Vendedor' : 'Collectibles'),
+        store_name: p.vendor_id ? (labels.get(p.id) || 'Vendedor') : 'Collectibles (Plataforma)',
         status: p.status,
         is_active: p.is_active,
         base_price: Number(p.base_price || 0),
@@ -171,6 +184,7 @@ export const AdminDuplicatesCenter: React.FC<AdminDuplicatesCenterProps> = ({
         ml_item_id: p.ml_item_id || null,
         thumbnail: p.thumbnail || p.product_images?.[0]?.url || null,
         stock,
+        variant_count: variants.length,
         orders_count: orderCounts[p.id] || 0,
         active_reservations_count: reservationCounts[p.id] || 0,
         ml_links_count: (linksByProd.get(p.id) || []).length,
@@ -178,15 +192,16 @@ export const AdminDuplicatesCenter: React.FC<AdminDuplicatesCenterProps> = ({
       });
     }
     return map;
-  }, [allProducts, mlLinks, orderCounts, reservationCounts]);
+  }, [allProducts, actualProducts, mlLinks, orderCounts, reservationCounts]);
 
   const mlPairs = useMemo(() => {
     return buildMLTradCatalogPairs({
       rawItems: mlRawItems,
       links: mlLinks,
       productsById,
+      verifiedPairs,
     });
-  }, [mlRawItems, mlLinks, productsById]);
+  }, [mlRawItems, mlLinks, productsById, verifiedPairs]);
 
   const sameStoreDuplicates = useMemo(() => {
     return localDuplicates
@@ -357,8 +372,16 @@ export const AdminDuplicatesCenter: React.FC<AdminDuplicatesCenterProps> = ({
       for (const item of safeItems) {
         try {
           if (previewModal.actionType === 'unify_ml') {
-            const pair = filteredMlPairs.find((p) => p.pairId === item.id);
+            const pair = mlPairs.find((p) => p.pairId === item.id);
             if (!pair) continue;
+            const { data: proof, error: verificationError } = await supabase.functions.invoke('ml-duplicate-verify', {
+              body: { seller_id: pair.sellerId, traditional_ml_id: pair.traditionalMlId, catalog_ml_id: pair.catalogMlId },
+            });
+            if (verificationError || !proof?.success) {
+              const response = await (verificationError as any)?.context?.json?.().catch(() => null);
+              throw new Error(response?.error || proof?.error || 'No se pudo verificar Mercado Libre; la operación quedó pendiente.');
+            }
+            if (proof.stock !== pair.resultingStock) throw new Error(`Stock actualizado a ${proof.stock}. Revise y confirme nuevamente.`);
             const { error } = await supabase.rpc('unify_ml_product_pair', {
               p_keep_product_id: pair.keepProduct.id,
               p_discard_product_id: pair.discardProduct.id,
@@ -384,7 +407,8 @@ export const AdminDuplicatesCenter: React.FC<AdminDuplicatesCenterProps> = ({
             if (error) throw error;
           }
           okCount++;
-        } catch {
+        } catch (err: any) {
+          toast.error(`${item.label}: ${err?.message || 'Operación bloqueada'}`);
           errCount++;
         }
       }
@@ -405,29 +429,23 @@ export const AdminDuplicatesCenter: React.FC<AdminDuplicatesCenterProps> = ({
     }
   };
 
-  const handleUnifySingleMlPair = async (pair: MLTradCatalogPair) => {
+  const handleUnifySingleMlPair = (pair: MLTradCatalogPair) => {
     if (!pair.isSafe) {
       toast.error(`Bloqueado: ${pair.conflictReasons.join('; ')}`);
       return;
     }
-    setProcessing(true);
-    try {
-      const { error } = await supabase.rpc('unify_ml_product_pair', {
-        p_keep_product_id: pair.keepProduct.id,
-        p_discard_product_id: pair.discardProduct.id,
-        p_traditional_ml_id: pair.traditionalMlId,
-        p_catalog_ml_id: pair.catalogMlId,
-        p_resulting_stock: pair.resultingStock,
-      });
-      if (error) throw error;
-      toast.success(`Unificado en "${pair.keepProduct.title}" (stock: ${pair.resultingStock})`);
-      await onRefresh();
-      await loadAuxData();
-    } catch (err: any) {
-      toast.error('Error unificando par ML: ' + err.message);
-    } finally {
-      setProcessing(false);
-    }
+    setPreviewModal({
+      actionType: 'unify_ml',
+      summary: buildBulkPreview({
+        actionLabel: 'Unificar publicaciones ML',
+        items: [{
+          id: pair.pairId, label: pair.keepProduct.title, safe: pair.isSafe,
+          blockerReason: pair.conflictReasons.join('; ') || null, keepProductId: pair.keepProduct.id,
+          keepProductTitle: pair.keepProduct.title, discardProductId: pair.discardProduct.id,
+          linkedMlIds: pair.allLinkedMlIds, resultingStock: pair.resultingStock,
+        }],
+      }),
+    });
   };
 
   const handleSingleDupAction = async (
@@ -653,7 +671,7 @@ export const AdminDuplicatesCenter: React.FC<AdminDuplicatesCenterProps> = ({
                           <span className="text-slate-400">{pair.catalogStock ?? '—'}</span>
                           {' → '}
                           <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-black">
-                            {pair.resultingStock}
+                            {pair.resultingStock ?? 'Sin verificar'}
                           </span>
                         </td>
                         <td className="p-3 text-center font-bold">
@@ -662,7 +680,7 @@ export const AdminDuplicatesCenter: React.FC<AdminDuplicatesCenterProps> = ({
                         <td className="p-3">
                           {pair.isSafe ? (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-bold text-[10px]">
-                              <CheckCircle2 className="w-3 h-3" /> Apto para unificar
+                              <CheckCircle2 className="w-3 h-3" /> Verificar al unificar
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-50 text-rose-700 font-bold text-[10px]">
@@ -1038,7 +1056,7 @@ export const AdminDuplicatesCenter: React.FC<AdminDuplicatesCenterProps> = ({
                     {it.keepProductTitle && (
                       <div className="text-[11px] text-slate-600">
                         Conservar: <strong>{it.keepProductTitle}</strong>
-                        {it.resultingStock !== undefined && ` · Stock resultante: ${it.resultingStock}`}
+                        {it.resultingStock != null && ` · Stock resultante: ${it.resultingStock}`}
                       </div>
                     )}
                     {it.linkedMlIds.length > 0 && (
@@ -1086,3 +1104,4 @@ export const AdminDuplicatesCenter: React.FC<AdminDuplicatesCenterProps> = ({
     </div>
   );
 };
+
